@@ -15,11 +15,13 @@ build:
 	mkdir -p build-out
 	cp daemon/schedmgrd daemon/schedmgr build-out/
 
-# Run g_test unit tests and the sim-backend e2e test
-# (tests/e2e-sim.sh prints SKIPPED and exits 0 when no private bus is available)
+# Run g_test unit tests, the sim-backend e2e test and the shell extension's
+# gjs tests (both scripts print SKIPPED and exit 0 when what they need is not
+# there: a private session bus, and for the extension gjs as well)
 test: build
 	make -C daemon check
 	tests/e2e-sim.sh
+	bash extension/test/run.sh
 
 # Package the daemon + GNOME app + shell extension into an RPM.
 # packaging/install-destdir.sh stages the full tree under ./build-out/stage/

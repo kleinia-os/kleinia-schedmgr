@@ -5,10 +5,14 @@
 // Quick Settings 面板入口：一个 SystemIndicator（面板象征图标常显）+
 // 三个 QuickMenuToggle（CPU Sched / Page Cache / Disk I/O），全部状态由
 // io.kleinia.SchedMgr DBus 信号驱动（禁止轮询）。
+//
+// 另在 session 总线上以 io.kleinia.Desktop / io.kleinia.Focus1 广播焦点与窗口
+// 可见性信号（发布逻辑在 focus.js）：窗口源只监听 Mutter 信号，同样禁止轮询。
 
 import GObject from 'gi://GObject';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
+import Meta from 'gi://Meta';
 
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
@@ -21,6 +25,7 @@ import {
     ManagerProxy, PolicyProxy, IoListProxy,
     cpuPath, cachePath, ioPath,
 } from './dbus.js';
+import {FocusPublisher} from './focus.js';
 
 const OFFLINE_TEXT = 'service offline';
 const FAIL_FADE_SEC = 4; // StrategyFailed 副标题回落时长（一次性定时器，非轮询）
@@ -63,6 +68,17 @@ function disconnectAll(proxy, {dbusIds = [], propIds = []}) {
     for (const id of propIds) {
         try {
             proxy.disconnect(id);
+        } catch (e) {
+            warn('disconnect', e);
+        }
+    }
+}
+
+/** 断开一组 [对象, 连接 id]：每个 id 都在它当初连接的那个对象上断开 */
+function disconnectPairs(pairs) {
+    for (const [object, id] of pairs) {
+        try {
+            object.disconnect(id);
         } catch (e) {
             warn('disconnect', e);
         }
@@ -190,6 +206,203 @@ class SchedMgrService {
             warn(`construct device proxy ${path}`, e);
             return false;
         }
+    }
+}
+
+/**
+ * 探测窗口源用到的 Mutter JS 接口，返回 {focus, windows} 两个“缺失项名称”数组。
+ * focus 非空 = 连焦点都发不了，调用方放弃发布；windows 非空 = 窗口列表停用，
+ * 降级为只发焦点。
+ *
+ * 原生类型的方法与 GObject 属性都定义在各自的 prototype 上（notify::属性 随属性
+ * 一起由 GObject 提供），GObject 信号经 GType 查询，所以不需要一个活着的窗口
+ * 实例就能完成全部探测。
+ */
+function missingShellInterfaces(display, workspaceManager) {
+    const window = Meta.Window.prototype;
+    const hasSignal = (type, name) => GObject.signal_lookup(name, type.$gtype) !== 0;
+    const checks = {
+        focus: [
+            ['global.display', display],
+            ['global.display.focus_window', 'focus_window' in Meta.Display.prototype],
+            ['window.get_gtk_application_id()',
+                typeof window.get_gtk_application_id === 'function'],
+            ['window.get_wm_class()', typeof window.get_wm_class === 'function'],
+            ['window.get_pid()', typeof window.get_pid === 'function'],
+            ['window.get_title()', typeof window.get_title === 'function'],
+            ['window.fullscreen', 'fullscreen' in window],
+        ],
+        windows: [
+            ['global.display.get_tab_list()',
+                typeof Meta.Display.prototype.get_tab_list === 'function'],
+            ['Meta.TabList.NORMAL_ALL', Meta.TabList.NORMAL_ALL !== undefined],
+            ['global.display window-created',
+                hasSignal(Meta.Display, 'window-created')],
+            ['global.workspace_manager', workspaceManager],
+            ['global.workspace_manager.get_active_workspace()',
+                typeof Meta.WorkspaceManager.prototype.get_active_workspace === 'function'],
+            ['global.workspace_manager active-workspace-changed',
+                hasSignal(Meta.WorkspaceManager, 'active-workspace-changed')],
+            ['window.showing_on_its_workspace()',
+                typeof window.showing_on_its_workspace === 'function'],
+            ['window.minimized', 'minimized' in window],
+            ['window.located_on_workspace()',
+                typeof window.located_on_workspace === 'function'],
+            ['window unmanaged', hasSignal(Meta.Window, 'unmanaged')],
+            ['window workspace-changed', hasSignal(Meta.Window, 'workspace-changed')],
+        ],
+    };
+    const missing = list => list.filter(([, ok]) => !ok).map(([name]) => name);
+    return {focus: missing(checks.focus), windows: missing(checks.windows)};
+}
+
+/**
+ * ShellWindowSource — FocusPublisher 的窗口源在 GNOME Shell 里的实现。
+ *
+ * 把 global.display / global.workspace_manager 的事件收敛成“焦点可能变了”“可见
+ * 窗口集合可能变了”两类通知；状态由 FocusPublisher 在合并定时器到期时回读，
+ * 本类不在信号回调里缓存窗口。
+ *
+ * windows=false 是窗口列表停用的降级模式：只监听焦点，不跟踪任何窗口，
+ * list_windows() 返回 null。
+ */
+class ShellWindowSource {
+    constructor({windows = true} = {}) {
+        this._display = global.display;
+        this._workspaceManager = global.workspace_manager;
+        this._windows = windows;
+        this._nextListenerId = 1;
+        this._focusListeners = new Map();   // 连接 id → 回调
+        this._windowsListeners = new Map();
+        this._shellIds = [];         // global.display / workspace_manager 上的 [对象, 连接 id]
+        this._windowIds = new Map(); // Meta.Window → 该窗口上的 [对象, 连接 id] 数组
+    }
+
+    get focus_window() {
+        return this._display.focus_window;
+    }
+
+    /**
+     * 当前工作区上已展示且未最小化的普通窗口。
+     * showing_on_its_workspace() 回答的是“假如窗口所在的工作区是当前工作区，
+     * 它是否可见”，并不包含“在当前工作区上”这一条，而 get_tab_list() 给出的是
+     * 所有工作区的窗口，所以还要用 located_on_workspace() 限定到当前工作区
+     * （贴在所有工作区上的窗口算在每一个工作区里）。
+     */
+    list_windows() {
+        if (!this._windows)
+            return null;
+        const active = this._workspaceManager.get_active_workspace();
+        return this._display.get_tab_list(Meta.TabList.NORMAL_ALL, null).filter(
+            window => window.showing_on_its_workspace() && !window.minimized &&
+                window.located_on_workspace(active));
+    }
+
+    on_focus_changed(callback) {
+        return this._addListener(this._focusListeners, callback);
+    }
+
+    on_windows_changed(callback) {
+        return this._addListener(this._windowsListeners, callback);
+    }
+
+    disconnect(id) {
+        if (!this._focusListeners.delete(id))
+            this._windowsListeners.delete(id);
+    }
+
+    start() {
+        this._shellIds = [
+            this._connect(this._display, 'notify::focus-window', 'focus change',
+                () => this._onFocusChanged()),
+        ];
+        if (this._windows) {
+            // 逐条“连上即入表”：中途任何一步抛错，已连上的仍会被 stop() 回收
+            this._shellIds.push(
+                this._connect(this._display, 'window-created', 'window created',
+                    (_display, window) => this._track(window)));
+            this._shellIds.push(
+                this._connect(this._workspaceManager, 'active-workspace-changed',
+                    'workspace change', () => this._notifyWindows()));
+            // 本次 start() 之前就已存在的窗口收不到 window-created，在这里补挂；
+            // 焦点窗口不一定在普通窗口列表里，单独再挂一次
+            for (const window of
+                 this._display.get_tab_list(Meta.TabList.NORMAL_ALL, null))
+                this._track(window);
+            this._track(this._display.focus_window);
+        }
+    }
+
+    /** 断开全部 Mutter 信号并清空监听者；可重复调用 */
+    stop() {
+        disconnectPairs(this._shellIds);
+        for (const ids of this._windowIds.values())
+            disconnectPairs(ids);
+        this._shellIds = [];
+        this._windowIds.clear();
+        this._focusListeners.clear();
+        this._windowsListeners.clear();
+    }
+
+    /** 连接 Mutter 信号并返回 [对象, 连接 id]；回调抛错只记日志，不传回 shell 主循环 */
+    _connect(object, signal, context, handler) {
+        const id = object.connect(signal, (...args) => {
+            try {
+                handler(...args);
+            } catch (e) {
+                warn(context, e);
+            }
+        });
+        return [object, id];
+    }
+
+    _addListener(listeners, callback) {
+        const id = this._nextListenerId++;
+        listeners.set(id, callback);
+        return id;
+    }
+
+    _onFocusChanged() {
+        // 焦点窗口自己的全屏变化只有它身上的 notify::fullscreen 会报
+        this._track(this._display.focus_window);
+        this._notifyFocus();
+    }
+
+    /** 给窗口挂上窗口级信号；已挂过的窗口不重复挂 */
+    _track(window) {
+        if (!window || !this._windows || this._windowIds.has(window))
+            return;
+        const ids = [];
+        this._windowIds.set(window, ids);
+        // 逐条“连上即入表”：中途任何一步抛错，已连上的仍会在 unmanaged / stop() 里回收
+        ids.push(this._connect(window, 'unmanaged', 'window unmanaged',
+            () => this._untrack(window)));
+        // 全屏标志同时出现在两个载荷里
+        ids.push(this._connect(window, 'notify::fullscreen', 'window fullscreen',
+            () => {
+                this._notifyFocus();
+                this._notifyWindows();
+            }));
+        ids.push(this._connect(window, 'notify::minimized', 'window minimized',
+            () => this._notifyWindows()));
+        ids.push(this._connect(window, 'workspace-changed', 'window workspace',
+            () => this._notifyWindows()));
+    }
+
+    _untrack(window) {
+        disconnectPairs(this._windowIds.get(window) ?? []);
+        this._windowIds.delete(window);
+        this._notifyWindows();
+    }
+
+    _notifyFocus() {
+        for (const callback of this._focusListeners.values())
+            callback();
+    }
+
+    _notifyWindows() {
+        for (const callback of this._windowsListeners.values())
+            callback();
     }
 }
 
@@ -692,6 +905,7 @@ export default class SchedMgrExtension extends Extension {
         this._indicator = new SchedMgrIndicator(this);
         this._addToQuickSettings(this._indicator);
         console.log(`schedmgr: enabled on ${this._indicator._service?._busType() === Gio.BusType.SESSION ? 'session' : 'system'} bus`);
+        this._startFocusPublisher();
     }
 
     _addToQuickSettings(indicator) {
@@ -723,5 +937,46 @@ export default class SchedMgrExtension extends Extension {
         this._removeFromQuickSettings(this._indicator);
         this._indicator?.destroy();
         this._indicator = null;
+        this._stopFocusPublisher();
+    }
+
+    /**
+     * 接口探测 → session 连接 → 发布器占名 → 窗口源接入 Mutter。
+     * 中途任何一步失败都整体回收；缺哪个 Mutter 接口在日志里写明。
+     */
+    _startFocusPublisher() {
+        try {
+            const unsupported =
+                missingShellInterfaces(global.display, global.workspace_manager);
+            if (unsupported.focus.length > 0)
+                throw new Error(
+                    `Mutter interface missing: ${unsupported.focus.join(', ')}`);
+            if (unsupported.windows.length > 0)
+                warn('focus signals', new Error(
+                    `window list disabled, Mutter interface missing: ${unsupported.windows.join(', ')}`));
+
+            this._windowSource = new ShellWindowSource(
+                {windows: unsupported.windows.length === 0});
+            // 占名内部用的是 GLib 共享的 session 连接，必须传入同一条：
+            // 信号只有从持有总线名的那条连接发出，按总线名订阅的一方才收得到
+            this._focusPublisher = new FocusPublisher(
+                Gio.bus_get_sync(Gio.BusType.SESSION, null), this._windowSource);
+            if (!this._focusPublisher.start()) {
+                this._stopFocusPublisher();
+                return;
+            }
+            this._windowSource.start();
+        } catch (e) {
+            warn('focus signals start', e);
+            this._stopFocusPublisher();
+        }
+    }
+
+    /** 先停发布器（注销窗口源连接、释放对象与总线名），再断开窗口源的 Mutter 信号 */
+    _stopFocusPublisher() {
+        this._focusPublisher?.stop();
+        this._focusPublisher = null;
+        this._windowSource?.stop();
+        this._windowSource = null;
     }
 }
