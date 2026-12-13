@@ -51,10 +51,24 @@ contents:
     dst: /usr/share/icons/hicolor/scalable/apps/io.kleinia.SchedMgr.svg
   - src: build-out/stage/usr/share/icons/hicolor/scalable/apps/io.kleinia.SchedMgr-symbolic.svg
     dst: /usr/share/icons/hicolor/scalable/apps/io.kleinia.SchedMgr-symbolic.svg
-  # explicit entry per language: nfpm globs flatten subdirectories, which would
-  # strip the <lang>/LC_MESSAGES/ hierarchy gettext requires — add new languages
-  # to app/locale/ and list their .mo here
+  # license text, staged verbatim from the repository root
+  - src: build-out/stage/usr/share/licenses/kleinia-schedmgr/LICENSE
+    dst: /usr/share/licenses/kleinia-schedmgr/LICENSE
+    file_info:
+      mode: 0644
+  # explicit entry per language and domain: nfpm globs flatten
+  # subdirectories, which would strip the <lang>/LC_MESSAGES/ hierarchy
+  # gettext requires — add new languages to locale dirs and list their .mo
+  # here (app io.kleinia.SchedMgr and daemon kleinia-schedmgrd in the
+  # system locale tree; the extension domain kleinia-schedmgr rides the
+  # recursive extension directory entry above)
   - src: build-out/stage/usr/share/locale/zh_CN/LC_MESSAGES/io.kleinia.SchedMgr.mo
     dst: /usr/share/locale/zh_CN/LC_MESSAGES/io.kleinia.SchedMgr.mo
+    file_info:
+      mode: 0644
+  - src: build-out/stage/usr/share/locale/zh_CN/LC_MESSAGES/kleinia-schedmgrd.mo
+    dst: /usr/share/locale/zh_CN/LC_MESSAGES/kleinia-schedmgrd.mo
+    file_info:
+      mode: 0644
   - type: dir
     dst: /var/lib/kleinia/schedmgr

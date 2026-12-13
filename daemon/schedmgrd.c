@@ -6,10 +6,12 @@
  * Exposes io.kleinia.SchedMgr on the system bus (or, for testing,
  * the session bus / a direct --bus-address) and manages the three hot-
  * switchable kernel policy domains: CPU scheduling (sched_ext), page
- * cache eviction (cache_ext, v1 placeholder) and per-block-device IO
- * schedulers.  Run with --backend=sim for an in-memory simulation.
+ * cache eviction (cache_ext) and per-block-device IO schedulers.  Run
+ * with --backend=sim for an in-memory simulation.
  */
 #define _GNU_SOURCE
+#include <glib/gi18n.h>
+#include <locale.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -63,7 +65,6 @@ int main(int argc, char **argv)
     const gchar *bus_address = NULL;
     gboolean session = FALSE;
     int i;
-    guint j;
 
     for (i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--help") == 0 || strcmp(argv[i], "-h") == 0) {
@@ -80,6 +81,13 @@ int main(int argc, char **argv)
             state_dir = argv[i] + 12;
         } else if (strncmp(argv[i], "--bus-address=", 14) == 0) {
             bus_address = argv[i] + 14;
+            if (!*bus_address) {
+                fprintf(stderr,
+                        "schedmgrd: --bus-address requires a D-Bus address "
+                        "(e.g. unix:path=/tmp/pm.sock)\n\n");
+                usage(stderr);
+                return 2;
+            }
         } else if (strcmp(argv[i], "--session") == 0) {
             session = TRUE;
         } else if (strcmp(argv[i], "--system") == 0) {
@@ -97,6 +105,15 @@ int main(int argc, char **argv)
         return 2;
     }
 
+    /* honor the ambient locale and bind the daemon's translation domain:
+     * the user-visible data strings (object descriptions, status messages,
+     * strategy descriptions) go through gettext, while DBus error
+     * messages, log lines and CLI output stay untranslated because
+     * clients classify them by the message body */
+    setlocale(LC_ALL, "");
+    bindtextdomain(PM_GETTEXT_DOMAIN, PM_LOCALE_DIR);
+    textdomain(PM_GETTEXT_DOMAIN);
+
     memset(&app, 0, sizeof(app));
     app.loop = g_main_loop_new(NULL, FALSE);
     app.session_bus = session;
@@ -106,10 +123,9 @@ int main(int argc, char **argv)
     app.bus_address = g_strdup(bus_address ? bus_address : "");
     app.kernel_release = pm_kernel_release();
 
-    pm_config_defaults(&app.cfg);
-    /* --config not given: fall back to the documented default path.
-     * pm_config_load(NULL) would silently keep compiled-in defaults
-     * and /etc/kleinia/schedmgr.conf would never be read. */
+    /* pm_config_load applies the compiled-in defaults and then reads
+     * /etc/kleinia/schedmgr.conf (explicitly, because a NULL path
+     * would keep only the compiled-in values) */
     pm_config_load(&app.cfg, config ? config : "/etc/kleinia/schedmgr.conf");
     if (state_dir && *state_dir) {
         g_free(app.cfg.state_dir);
@@ -121,8 +137,12 @@ int main(int argc, char **argv)
     app.graveyard = g_ptr_array_new();  /* removed PmObj objects */
     app.root = pm_obj_new(&app, PM_KIND_ROOT, "SchedMgr");
 
-    app.backend->startup(&app);
+    /* the bus must be up before the backend touches the system: a
+     * failing listen address must exit without spawning any loaders.
+     * Registration callbacks run from the main loop, after startup()
+     * has created the object tree. */
     pm_dbus_setup(&app);
+    app.backend->startup(&app);
 
     g_print("schedmgrd: starting (backend=%s, bus=%s)\n", backend,
             app.direct_mode ? app.bus_address :
@@ -139,22 +159,18 @@ int main(int argc, char **argv)
     g_print("schedmgrd: shutting down\n");
     if (app.backend->shutdown)
         app.backend->shutdown(&app);
+    /* pm_dbus_teardown answers in-flight invocations, unregisters and
+     * frees the whole object tree while the connections are alive,
+     * then releases the connections */
     pm_dbus_teardown(&app);
 
-    pm_obj_free(app.root);
-    pm_obj_free(app.cpu);
-    pm_obj_free(app.cache);
-    pm_obj_free(app.io);
-    for (j = 0; j < app.devices->len; j++)
-        pm_obj_free(g_ptr_array_index(app.devices, j));
-    for (j = 0; j < app.graveyard->len; j++)
-        pm_obj_free(g_ptr_array_index(app.graveyard, j));
     g_ptr_array_free(app.devices, TRUE);
     g_ptr_array_free(app.graveyard, TRUE);
     g_ptr_array_free(app.conns, TRUE);
     pm_config_free(&app.cfg);
     g_free(app.kernel_release);
     g_free(app.bus_address);
+    g_free(app.state_cache);
     g_main_loop_unref(app.loop);
-    return 0;
+    return app.exit_code;
 }

@@ -11,7 +11,9 @@
   KLEINIA_SCHEDMGR_BUS=session   环境变量等效于 --session
   --selftest N            隐藏自检：启动、建窗、realize、主循环跑 N 秒后自动退出 0
                           （期间 0.6s 时经客户端链路真实调用一次 ApplyStrategy，
-                          供 e2e 验证 app→daemon 全链路；无头验证友好）
+                          供 e2e 验证 app→daemon 全链路；无头验证友好。
+                          仅限 --session / KLEINIA_SCHEDMGR_BUS=session——
+                          自检会真实改动策略，默认的 system 总线上直接拒绝）
 """
 
 import os
@@ -21,7 +23,7 @@ import gi
 
 try:
     gi.require_version("Adw", "1.0")
-except ValueError:  # 新 typelib 工具链（如本机 libadwaita 1.10）版本号注册为 "1"
+except ValueError:  # 新 typelib 注册的 Adw 版本号可能是 "1" 而不是 "1.0"，两种都试
     gi.require_version("Adw", "1")
 gi.require_version("Gtk", "4.0")
 from gi.repository import Adw, Gio, GLib  # noqa: E402
@@ -96,6 +98,13 @@ def main():
     if os.environ.get("KLEINIA_SCHEDMGR_BUS", "").strip().lower() == "session":
         bus = "session"
     bus_type = Gio.BusType.SESSION if bus == "session" else Gio.BusType.SYSTEM
+    if selftest and bus_type != Gio.BusType.SESSION:
+        # 自检会真实调用 ApplyStrategy 改动系统策略；system 总线连着真实
+        # daemon，绝不能作为无头测试的改动通道
+        print("kleinia-schedmgr: --selftest performs a real ApplyStrategy; "
+              "refusing to run on the system bus. Pass --session or set "
+              "KLEINIA_SCHEDMGR_BUS=session.", file=sys.stderr)
+        sys.exit(2)
     app = SchedMgrApplication(bus_type=bus_type, selftest=selftest)
     sys.exit(app.run(rest))
 

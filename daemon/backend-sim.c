@@ -3,24 +3,27 @@
 /*
  * backend-sim.c — in-memory fake backend for development, demos and CI.
  *
- * Never touches sysfs, never spawns processes, skips polkit.  Implements
- * the v2 domain model: the global Io object is
- * an iox_* policy domain (single-select — device applies follow it),
- * device objects expose native ∪ iox combined strategy lists with
- * effective CurrentStrategy names, and the Cache domain runs the cax_*
- * fake policy set.  Sim1.Hotplug drives DevicesChanged and
- * Sim1.SetAvailable flips any object's Available flag for rehearsing
- * the unavailable path.
+ * Never touches sysfs, never spawns processes, skips polkit.  The
+ * global Io object is an iox_* policy domain (single-select — device
+ * applies follow it), device objects expose native ∪ iox combined
+ * strategy lists with effective CurrentStrategy names, and the Cache
+ * domain runs the cax_* fake policy set.  Sim1.Hotplug drives
+ * DevicesChanged and Sim1.SetAvailable flips any object's Available
+ * flag for rehearsing the unavailable path.
  */
+#include <glib/gi18n.h>
 #include <string.h>
 
 #include "schedmgr-core.h"
 
+/* descriptions are gettext no-op marked (N_): this table only feeds
+ * pm_cpu_strategy_description() for translation, and its entries double
+ * as fallbacks when a name ever leaves the core table */
 static const struct { const gchar *name, *desc; } sim_cpu[] = {
-    { "none",       "EEVDF (kernel default scheduling class)" },
-    { "scx_agent",  "agent-aware sched_ext scheduler (acb)" },
-    { "scx_simple", "simple sched_ext demo scheduler" },
-    { "scx_central","central-pool sched_ext scheduler" },
+    { "none",       N_("EEVDF (kernel default scheduling class)") },
+    { "scx_agent",  N_("agent-aware sched_ext scheduler (acb)") },
+    { "scx_simple", N_("simple sched_ext demo scheduler") },
+    { "scx_central", N_("central-pool sched_ext scheduler") },
     { NULL, NULL }
 };
 
@@ -82,8 +85,10 @@ static void sim_list(PmApp *app, PmObj *o, GPtrArray *out)
     case PM_KIND_CPU:
         for (i = 0; sim_cpu[i].name; i++) {
             PmStrategy *s = g_new0(PmStrategy, 1);
+            const gchar *d = pm_cpu_strategy_description(sim_cpu[i].name);
+
             s->name = g_strdup(sim_cpu[i].name);
-            s->description = g_strdup(sim_cpu[i].desc);
+            s->description = g_strdup(d ? d : sim_cpu[i].desc);
             g_ptr_array_add(out, s);
         }
         break;
@@ -119,7 +124,7 @@ static void sim_list(PmApp *app, PmObj *o, GPtrArray *out)
             s = g_new0(PmStrategy, 1);
             s->name = g_strdup(sim_iox[i]);
             d = pm_iox_strategy_description(sim_iox[i]);
-            s->description = g_strdup_printf("%s (global eBPF policy)",
+            s->description = g_strdup_printf(_("%s (global eBPF policy)"),
                                              d ? d : sim_iox[i]);
             g_ptr_array_add(out, s);
         }
@@ -134,6 +139,16 @@ static void sim_apply(PmApp *app, PmObj *o, gchar *strategy,
                       gchar **params, PmDoneFn done, gpointer ud)
 {
     gboolean known = FALSE;
+
+    /* "none" applies to every loader domain as "no policy running",
+     * even though the Cache and global Io lists do not contain it */
+    if (pm_apply_none_is_accepted(o->kind) &&
+        g_strcmp0(strategy, "none") == 0) {
+        g_free(strategy);
+        g_strfreev(params);
+        done(app, o, "", NULL, NULL, ud);
+        return;
+    }
 
     switch (o->kind) {
     case PM_KIND_CPU: {
@@ -170,15 +185,8 @@ static void sim_apply(PmApp *app, PmObj *o, gchar *strategy,
     switch (o->kind) {
     case PM_KIND_CPU:
     case PM_KIND_IO:
-        /* "none" means "no policy loaded" -> CurrentStrategy == "" */
-        if (g_strcmp0(strategy, "none") == 0) {
-            g_free(strategy);
-            g_strfreev(params);
-            done(app, o, "", NULL, NULL, ud);
-        } else {
-            done(app, o, strategy, params, NULL, ud);  /* borrowed + owned */
-            g_free(strategy);
-        }
+        done(app, o, strategy, params, NULL, ud);  /* borrowed + owned */
+        g_free(strategy);
         return;
     case PM_KIND_DEVICE:
         if (g_str_has_prefix(strategy, "iox_")) {
@@ -193,9 +201,9 @@ static void sim_apply(PmApp *app, PmObj *o, gchar *strategy,
                 done(app, o, "", NULL, e, ud);
                 return;
             }
-            /* ①global single-select: the iox policy is unique system
-             * wide, the last apply wins ②device sits on
-             * the scx_io elevator ③CurrentStrategy = effective name */
+            /* the global iox policy is single-select system wide (the
+             * last apply wins), the device moves onto the scx_io
+             * elevator, and CurrentStrategy reports the effective name */
             pm_obj_set_current(app->io, strategy, NULL);
             g_free(o->raw);
             o->raw = g_strdup("scx_io");
@@ -239,7 +247,8 @@ static gboolean sim_hotplug(PmApp *app, const gchar *action, const gchar *dev,
                         "invalid device name: %s", dev);
             return FALSE;
         }
-        o = pm_app_add_device(app, dev, "simulated block device (hotplug)",
+        o = pm_app_add_device(app, dev,
+                              _("simulated block device (hotplug)"),
                               TRUE, "", "none", "none");
         pm_app_refresh_io_devices(app);
         pm_app_devices_changed(app);

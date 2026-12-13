@@ -3,8 +3,8 @@
 // Copyright (c) 2026 The Kleinia Authors
 // client-test.js — SchedMgr 扩展 DBus 客户端层端到端测试
 //
-// 在 dbus-run-session 私有总线里跑：
-//   dbus-run-session -- bash -c 'python3 mock-schedmgrd.py & sleep 0.5; gjs -m client-test.js'
+// 由 run.sh 在私有 session 总线上启动，被测服务是仓库唯一一份模拟 daemon
+// app/mock-schedmgrd.py（sim 语义与 C daemon 一致，注入接口 io.kleinia.Mock1）。
 //
 // 复用扩展同源的接口定义（../schedmgr@kleinia.io/dbus.js），覆盖：
 // ListStrategies / ApplyStrategyRemote / StrategyChanged / StrategyFailed /
@@ -19,15 +19,17 @@ import {
     ManagerProxy, PolicyProxy, IoListProxy,
 } from '../schedmgr@kleinia.io/dbus.js';
 
-// TEST-ONLY 控制接口（mock-schedmgrd 独有，见 mock-schedmgrd.py）
+// 测试注入接口（app/mock-schedmgrd.py 独有）：PokeEvent(type, arg) 驱动
+// 热插拔 / 下一次失败，DumpState 返回全部对象状态 JSON
 const MockProxy = Gio.DBusProxy.makeProxyWrapper(`
 <node>
   <interface name="io.kleinia.Mock1">
-    <method name="Hotplug">
-      <arg type="s" direction="in" name="command"/>
+    <method name="PokeEvent">
+      <arg type="s" direction="in" name="type"/>
+      <arg type="s" direction="in" name="arg"/>
     </method>
-    <method name="FailNext">
-      <arg type="s" direction="in" name="reason"/>
+    <method name="DumpState">
+      <arg type="s" direction="out" name="state"/>
     </method>
   </interface>
 </node>`);
@@ -189,9 +191,10 @@ async function main() {
         n => cpuNames.includes(n)), 'Cpu.ListStrategies has all sim strategies',
         `got ${cpuNames}`);
     const cpuNoneDesc = cpuStrats.find(([n]) => n === 'none')?.[1] ?? '';
+    // CPU 的 none = 不加载 sched_ext 策略、留在内核默认调度类（EEVDF）
     check(cpuNoneDesc.includes('EEVDF'),
-        'Cpu none description says EEVDF (§8.1)', `got ${cpuNoneDesc}`);
-    check(!cpuNoneDesc.includes('CFS'), 'Cpu none description drops CFS (§8.1)');
+        'Cpu none description says EEVDF', `got ${cpuNoneDesc}`);
+    check(!cpuNoneDesc.includes('CFS'), 'Cpu none description drops CFS');
 
     // Apply：信号 + 属性缓存
     const evChanged = onceSignal(cpu, 'StrategyChanged');
@@ -215,9 +218,10 @@ async function main() {
     }
     check(cpu.CurrentStrategy === 'scx_simple', 'state unchanged after error');
 
-    // 错误路径：TEST-ONLY FailNext → StrategyFailed + 状态回滚（铁律）
+    // 错误路径：注入的下一次失败 → StrategyFailed + 状态回滚（状态一致性铁律：
+    // 失败只发 StrategyFailed 与方法错误，属性与状态原地不动）
     const mock = await mkProxy(MockProxy, conn, ROOT_PATH);
-    await remote(mock, 'FailNext', 'simulated confirmation failure');
+    await remote(mock, 'PokeEvent', 'fail-next', 'scx_central');
     const evFailed = onceSignal(cpu, 'StrategyFailed');
     try {
         await remote(cpu, 'ApplyStrategy', 'scx_central');
@@ -228,22 +232,19 @@ async function main() {
     }
     const [failStrategy, failReason] = await evFailed;
     check(failStrategy === 'scx_central', 'StrategyFailed.strategy == scx_central');
-    check(failReason === 'simulated confirmation failure',
+    check(failReason.includes('simulated confirmation failure'),
         'StrategyFailed.reason forwarded', `got ${failReason}`);
     check(cpu.CurrentStrategy === 'scx_simple',
         'CurrentStrategy unchanged after StrategyFailed');
 
-    // Stop / Restart（依赖 last_applied）
+    // Stop / Restart：daemon 的 sim 语义——空闲时 Stop 同样成功并重发信号
     await remote(cpu, 'StopStrategy');
     await waitForProp(cpu, 'CurrentStrategy', v => v === '');
     check(cpu.CurrentStrategy === '', 'StopStrategy → CurrentStrategy == ""');
-    try {
-        await remote(cpu, 'StopStrategy');
-        check(false, 'StopStrategy when idle raises NotRunning');
-    } catch (e) {
-        check(errMatches(e, 'NotRunning'),
-            'StopStrategy when idle raises NotRunning', errText(e));
-    }
+    const evIdleStop = onceSignal(cpu, 'StrategyChanged');
+    await remote(cpu, 'StopStrategy');
+    await evIdleStop;
+    check(true, 'idle StopStrategy succeeds and re-emits StrategyChanged');
     await remote(cpu, 'RestartStrategy');
     await waitForProp(cpu, 'CurrentStrategy', v => v === 'scx_simple');
     check(cpu.CurrentStrategy === 'scx_simple',
@@ -258,23 +259,24 @@ async function main() {
         'CurrentParams cache == ["-v","--test"]',
         `got ${JSON.stringify(cpu.CurrentParams)}`);
 
-    // ---- Cache 域（§8.3 cax_* 全链路）-------------------------------------
+    // ---- Cache 域（cax_* 全链路；列表没有 none，停止用 StopStrategy）----
     const cache = await mkProxy(PolicyProxy, conn, `${ROOT_PATH}/Cache`);
     check(cache.Available === true, 'Cache.Available == true (sim)');
     const cacheStrats = unwrapSingle(await remote(cache, 'ListStrategies'));
     const cacheNames = cacheStrats.map(([n]) => n);
     check(['cax_mru', 'cax_lhd', 'cax_s3fifo'].every(n => cacheNames.includes(n)),
         'Cache.ListStrategies == cax_mru/cax_lhd/cax_s3fifo', `got ${cacheNames}`);
+    check(!cacheNames.includes('none'), 'Cache.ListStrategies has no none',
+        `got ${cacheNames}`);
     await remote(cache, 'ApplyStrategy', 'cax_lhd');
     await waitForProp(cache, 'CurrentStrategy', v => v === 'cax_lhd');
     check(cache.CurrentStrategy === 'cax_lhd', 'Cache apply cax_lhd OK');
-    try {
-        await remote(cache, 'ApplyStrategyWithParams', 'cax_mru', ['-x']);
-        check(false, 'Cache ApplyStrategyWithParams(args) raises NotSupported');
-    } catch (e) {
-        check(errMatches(e, 'NotSupported'),
-            'Cache ApplyStrategyWithParams(args) raises NotSupported', errText(e));
-    }
+    await remote(cache, 'ApplyStrategyWithParams', 'cax_mru', ['-x']);
+    await waitForProp(cache, 'CurrentStrategy', v => v === 'cax_mru');
+    check(JSON.stringify(cache.CurrentParams) === JSON.stringify(['-x']),
+        'Cache records ApplyStrategyWithParams args', `got ${cache.CurrentParams}`);
+    // 无默认值时 RestoreDefault → NoDefault；注入默认值后恢复成功
+    await remote(mock, 'PokeEvent', 'default', `${ROOT_PATH}/Cache -`);
     try {
         await remote(cache, 'RestoreDefault');
         check(false, 'RestoreDefault without default raises NoDefault');
@@ -282,8 +284,21 @@ async function main() {
         check(errMatches(e, 'NoDefault'),
             'RestoreDefault without default raises NoDefault', errText(e));
     }
+    await remote(mock, 'PokeEvent', 'default', `${ROOT_PATH}/Cache cax_lhd`);
+    await remote(cache, 'RestoreDefault');
+    await waitForProp(cache, 'CurrentStrategy', v => v === 'cax_lhd');
+    check(cache.CurrentStrategy === 'cax_lhd',
+        'RestoreDefault applies the configured default');
+    // loader domains accept ApplyStrategy("none") even though the cache
+    // list does not advertise it: idle stop semantics, signals re-emitted
+    const evCacheNone = onceSignal(cache, 'StrategyChanged');
+    await remote(cache, 'ApplyStrategy', 'none');
+    const [cacheNoneName] = await evCacheNone;
+    check(cacheNoneName === '', 'cache ApplyStrategy(none) → StrategyChanged("")');
+    await waitForProp(cache, 'CurrentStrategy', v => v === '');
+    check(cache.CurrentStrategy === '', 'cache ApplyStrategy(none) clears the state');
 
-    // ---- Io 全局（§8.2 iox 策略域，与 Cpu 同构）---------------------------
+    // ---- Io 全局（iox 策略域；none = 停止全局加载器）-----------------------
     const ioGlobal = await mkProxy(PolicyProxy, conn, `${ROOT_PATH}/Io`);
     check(ioGlobal.Available === true, 'global Io.Available == true (iox domain)');
     const ioxStrats = unwrapSingle(await remote(ioGlobal, 'ListStrategies'));
@@ -321,7 +336,7 @@ async function main() {
         `got ${sda.Description}`);
     const devStrats = unwrapSingle(await remote(sda, 'ListStrategies')).map(
         ([n]) => n);
-    // §8.2：native ∪ iox 组合列表，iox 项在后
+    // 设备列表 = native elevator ∪ iox 组合项，iox 项排在 native 之后
     check(JSON.stringify(devStrats) === JSON.stringify(
         ['none', 'mq-deadline', 'kyber', 'bfq', 'scx_io',
          'iox_fifo', 'iox_wedf', 'iox_merge']),
@@ -331,7 +346,7 @@ async function main() {
     check(ioxDesc.includes('global eBPF'),
         'sda iox entry flagged as global eBPF policy', `got ${ioxDesc}`);
 
-    // 设备 native apply（v1 语义不变）
+    // 设备 native apply：写 elevator，CurrentStrategy 即 elevator 名
     const evSda = onceSignal(sda, 'StrategyChanged');
     await remote(sda, 'ApplyStrategy', 'bfq');
     const [sdaNew] = await evSda;
@@ -339,7 +354,8 @@ async function main() {
     await waitForProp(sda, 'CurrentStrategy', v => v === 'bfq');
     check(sda.CurrentStrategy === 'bfq', 'sda cache == bfq');
 
-    // §8.2 设备 iox apply：①全局 iox_X 运行 ②设备有效名 = iox_X
+    // 设备 iox apply：拉起全局 iox_X 加载器 + 设备写 scx_io，
+    // 有效名显示为运行中的 iox 名
     const evSdaIox = onceSignal(sda, 'StrategyChanged');
     await remote(sda, 'ApplyStrategy', 'iox_fifo');
     await evSdaIox;
@@ -347,11 +363,11 @@ async function main() {
     check(sda.CurrentStrategy === 'iox_fifo', 'sda iox apply → effective iox_fifo');
     await waitForProp(ioGlobal, 'CurrentStrategy', v => v === 'iox_fifo');
     check(ioGlobal.CurrentStrategy === 'iox_fifo',
-        'device iox apply ensured global iox_fifo (§8.2)');
+        'device iox apply ensured global iox_fifo');
 
     // 热插拔：DevicesChanged + Devices 属性缓存
     const evDevices = onceSignal(ioList, 'DevicesChanged');
-    await remote(mock, 'Hotplug', 'add sdb');
+    await remote(mock, 'PokeEvent', 'hotplug-add', 'sdb');
     await evDevices;
     check(true, 'DevicesChanged received (add sdb)');
     await waitForProp(ioList, 'Devices',
@@ -360,8 +376,8 @@ async function main() {
         'Devices cache includes sdb');
 
     const sdb = await mkProxy(PolicyProxy, conn, `${ROOT_PATH}/Io/sdb`);
-    check(sdb.CurrentStrategy === 'mq-deadline',
-        'sdb initial CurrentStrategy == mq-deadline', `got ${sdb.CurrentStrategy}`);
+    check(sdb.CurrentStrategy === 'none',
+        'sdb initial CurrentStrategy == none', `got ${sdb.CurrentStrategy}`);
     const evSdb = onceSignal(sdb, 'StrategyChanged');
     await remote(sdb, 'ApplyStrategy', 'bfq');
     const [sdbNew] = await evSdb;
@@ -369,7 +385,7 @@ async function main() {
     await waitForProp(sdb, 'CurrentStrategy', v => v === 'bfq');
     check(sdb.CurrentStrategy === 'bfq', 'sdb cache == bfq');
 
-    // §8.2 全局唯一：sdb 后选 iox_merge → sda 有效名自动跟随
+    // 全局 iox 单选：sdb 后选 iox_merge → sda 的有效名自动跟随
     const evSdbMerge = onceSignal(sdb, 'StrategyChanged');
     await remote(sdb, 'ApplyStrategy', 'iox_merge');
     await evSdbMerge;
@@ -377,10 +393,10 @@ async function main() {
     check(sdb.CurrentStrategy === 'iox_merge', 'sdb iox_merge effective');
     await waitForProp(sda, 'CurrentStrategy', v => v === 'iox_merge');
     check(sda.CurrentStrategy === 'iox_merge',
-        'sda effective name follows global iox_merge (§8.2)');
+        'sda effective name follows global iox_merge');
 
     const evRemoved = onceSignal(ioList, 'DevicesChanged');
-    await remote(mock, 'Hotplug', 'remove sda');
+    await remote(mock, 'PokeEvent', 'hotplug-remove', 'sda');
     await evRemoved;
     await waitForProp(ioList, 'Devices',
         d => !d.includes(`${ROOT_PATH}/Io/sda`));

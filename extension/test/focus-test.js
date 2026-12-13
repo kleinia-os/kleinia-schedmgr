@@ -534,7 +534,10 @@ async function main() {
         Gio.DBusConnectionFlags.AUTHENTICATION_CLIENT |
         Gio.DBusConnectionFlags.MESSAGE_BUS_CONNECTION, null, null);
     const squatterOwner = await ownName(squatter);
-    // 下一步的输出里会多出一行 "io.kleinia.Desktop not acquired" 警告，属于预期
+    // 下一步的输出里会多出一行 "io.kleinia.Desktop could not be owned
+    // (already owned, preempted or connection lost); focus signals stopped
+    // until the extension is re-enabled" 警告，属于预期（与 focus.js 的
+    // 占名失败文案一致）
     const blockedSource = new FakeWindowSource();
     blockedSource.focus_window = editor;
     const blocked = new FocusPublisher(conn, blockedSource);

@@ -1,0 +1,13 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright (c) 2026 The Kleinia Authors
+// Bare-gjs stub for resource:///org/gnome/shell/ui/main.js: just the
+// quick-settings panel surface the extension touches at enable()/disable().
+const quickSettingsStub = {
+    added: [],
+    addExternalIndicator(indicator, colSpan) {
+        this.added.push({indicator, colSpan});
+    },
+    _indicators: {contains: () => false, remove_child: () => {}},
+};
+export const main = {quickSettingsStub};
+export const panel = {statusArea: {quickSettings: quickSettingsStub}};

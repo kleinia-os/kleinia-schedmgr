@@ -1,0 +1,258 @@
+# kleinia-schedmgrd — Simplified Chinese translations.
+# 中文译文；由 locale/gen-translations.py 与源码同步合并，
+# 译文请直接编辑本文件。
+
+msgstr ""
+"Project-Id-Version: kleinia-schedmgrd 1.0\n"
+"Report-Msgid-Bugs-To: kleinia@kleinia.io\n"
+"POT-Creation-Date: 2026-10-28 23:59+0800\n"
+"Language: zh_CN\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=1; plural=0;\n"
+"X-Generator: locale/gen-translations.py\n"
+
+#: backend-sim.c:127 backend-system.c:958
+msgid "%s (global eBPF policy)"
+msgstr "%s（全局 eBPF 策略）"
+
+#: schedmgr-core.c:599 schedmgr-core.c:611
+msgid "BPF-threaded multi-domain scheduler (rusty)"
+msgstr "BPF 线程化多域调度器（rusty）"
+
+#: schedmgr-core.c:633
+msgid "Budget Fair Queueing scheduler"
+msgstr "预算公平队列调度器"
+
+#: dbus-server.c:400
+msgid "CPU scheduler"
+msgstr "CPU 调度器"
+
+#: schedmgr-core.c:589 backend-sim.c:23
+msgid "EEVDF (kernel default scheduling class)"
+msgstr "EEVDF（内核默认调度类）"
+
+#: dbus-server.c:412
+msgid "IO policy"
+msgstr "IO 策略"
+
+#: schedmgr-core.c:632
+msgid "Kyber I/O scheduler"
+msgstr "Kyber I/O 调度器"
+
+#: schedmgr-core.c:656
+msgid "Kyber-style iosched_ext policy"
+msgstr "Kyber 风格的 iosched_ext 策略"
+
+#: schedmgr-core.c:683
+msgid "LRU-heap-diff page-eviction policy"
+msgstr "LRU 堆差的页换出策略"
+
+#: dbus-server.c:406
+msgid "Page cache policy"
+msgstr "页缓存策略"
+
+#: schedmgr-core.c:686
+msgid "S3-FIFO page-eviction policy"
+msgstr "S3-FIFO 页换出策略"
+
+#: schedmgr-core.c:594
+msgid "adaptive general-purpose scheduler (locality to deadline under load)"
+msgstr "自适应通用调度器（负载下兼顾局部性与时限）"
+
+#: schedmgr-core.c:591
+msgid "agent-aware sched_ext scheduler (acb build)"
+msgstr "智能体感知的 sched_ext 调度器（acb 构建）"
+
+#: schedmgr-core.c:590 backend-sim.c:24
+msgid "agent-aware sched_ext scheduler (acb)"
+msgstr "智能体感知的 sched_ext 调度器（acb）"
+
+#: schedmgr-core.c:657
+msgid "budget-fair-queueing iosched_ext policy"
+msgstr "预算公平队列的 iosched_ext 策略"
+
+#: backend-system.c:926
+msgid "cache_ext policy (%s)"
+msgstr "cache_ext 策略（%s）"
+
+#: backend-system.c:1008
+msgid "cannot read scheduler file"
+msgstr "无法读取调度器文件"
+
+#: schedmgr-core.c:605 backend-sim.c:26
+msgid "central-pool sched_ext scheduler"
+msgstr "中央池 sched_ext 调度器"
+
+#: schedmgr-core.c:603
+msgid "deadline scheduling with RED admission control (experimental)"
+msgstr "带 RED 准入控制的时限调度（实验性）"
+
+#: schedmgr-core.c:596
+msgid "earliest-deadline-first scheduler (multimedia / realtime audio)"
+msgstr "最早时限优先调度器（多媒体 / 实时音频）"
+
+#: schedmgr-core.c:653
+msgid "first-in-first-out iosched_ext policy"
+msgstr "先进先出的 iosched_ext 策略"
+
+#: schedmgr-core.c:680
+msgid "first-in-first-out page-eviction policy"
+msgstr "先进先出的页换出策略"
+
+#: schedmgr-core.c:606
+msgid "flat-cgroup hierarchical scheduler"
+msgstr "扁平 cgroup 层级调度器"
+
+#: schedmgr-core.c:597
+msgid "gaming-responsiveness-first scheduler (CAKE queueing)"
+msgstr "游戏响应优先的调度器（CAKE 队列）"
+
+#: schedmgr-core.c:685
+msgid "get_scan-rate page-eviction policy"
+msgstr "get_scan 比率的页换出策略"
+
+#: schedmgr-core.c:613
+msgid "hot-core (big-core) scheduler"
+msgstr "热核心（大核）调度器"
+
+#: schedmgr-core.c:592
+msgid "interactive-first vtime scheduler (balanced desktop default)"
+msgstr "交互优先的 vtime 调度器（均衡的桌面默认选择）"
+
+#: backend-system.c:921
+msgid "iosched_ext policy (%s)"
+msgstr "iosched_ext 策略（%s）"
+
+#: backend-system.c:1226
+msgid "kernel lacks iosched_ext (scx_io elevator)"
+msgstr "内核缺少 iosched_ext（scx_io 调度器）"
+
+#: backend-system.c:1193
+msgid "kernel lacks sched_ext support (/sys/kernel/sched_ext/state not found)"
+msgstr "内核缺少 sched_ext 支持（未找到 /sys/kernel/sched_ext/state）"
+
+#: schedmgr-core.c:593
+msgid "latency-criticality aware virtual deadline scheduler"
+msgstr "时延关键度感知的虚拟时限调度器"
+
+#: schedmgr-core.c:612
+msgid "layered user-defined scheduling policy"
+msgstr "用户自定义的分层调度策略"
+
+#: schedmgr-core.c:614
+msgid "minimal sched_ext scheduler"
+msgstr "极简 sched_ext 调度器"
+
+#: schedmgr-core.c:681
+msgid "most-recently-used page-eviction policy"
+msgstr "最近使用的页换出策略"
+
+#: schedmgr-core.c:682
+msgid "multi-gen LRU page-eviction policy"
+msgstr "多代 LRU 页换出策略"
+
+#: schedmgr-core.c:602
+msgid "multi-level feedback queues with burst prediction (experimental)"
+msgstr "带突发预测的多级反馈队列（实验性）"
+
+#: schedmgr-core.c:655
+msgid "multi-queue deadline iosched_ext policy"
+msgstr "多队列时限的 iosched_ext 策略"
+
+#: schedmgr-core.c:631
+msgid "multiqueue deadline scheduler"
+msgstr "多队列时限调度器"
+
+#: backend-system.c:1212
+msgid "no cache policy loaders are installed"
+msgstr "未安装任何缓存策略加载器"
+
+#: schedmgr-core.c:652
+msgid "no global IO policy (kernel elevators only)"
+msgstr "无全局 IO 策略（仅内核调度器）"
+
+#: schedmgr-core.c:630
+msgid "no scheduler"
+msgstr "无调度器"
+
+#: schedmgr-core.c:607
+msgid "paired-core / CCX scheduler"
+msgstr "成对核心 / CCX 调度器"
+
+#: schedmgr-core.c:600
+msgid "per-CPU deadline queues for cache-heavy many-core systems"
+msgstr "面向缓存密集多核系统的每 CPU 时限队列"
+
+#: schedmgr-core.c:598
+msgid "pick-two dumb-queue load balancer (throughput / big.LITTLE)"
+msgstr "二选一简单队列负载均衡器（面向吞吐 / big.LITTLE）"
+
+#: schedmgr-core.c:654
+msgid "priority-ordered iosched_ext policy"
+msgstr "按优先级排序的 iosched_ext 策略"
+
+#: schedmgr-core.c:608
+msgid "queue-map demo scheduler"
+msgstr "queue-map 演示调度器"
+
+#: schedmgr-core.c:660
+msgid "request-merging iosched_ext policy"
+msgstr "请求合并的 iosched_ext 策略"
+
+#: schedmgr-core.c:684
+msgid "sampling-based page-eviction policy"
+msgstr "基于采样的页换出策略"
+
+#: schedmgr-core.c:634
+msgid "sched_ext IO scheduler"
+msgstr "sched_ext IO 调度器"
+
+#: backend-system.c:590
+msgid "sched_ext scheduler (%s)"
+msgstr "sched_ext 调度器（%s）"
+
+#: dbus-server.c:396
+msgid "schedmgr policy manager"
+msgstr "schedmgr 策略管理器"
+
+#: schedmgr-core.c:749
+msgid "scx_io scheduler selected but no iox policy is running"
+msgstr "已选择 scx_io 调度器，但没有正在运行的 iox 策略"
+
+#: schedmgr-core.c:601
+msgid "self-tuning scheduler with zero tuning knobs"
+msgstr "零调节项的自整定调度器"
+
+#: schedmgr-core.c:604 backend-sim.c:25
+msgid "simple sched_ext demo scheduler"
+msgstr "简单的 sched_ext 演示调度器"
+
+#: backend-sim.c:251
+msgid "simulated block device (hotplug)"
+msgstr "模拟块设备（热插拔）"
+
+#: dbus-server.c:1348
+msgid "simulated unavailability"
+msgstr "模拟的不可用状态"
+
+#: schedmgr-core.c:609
+msgid "single-CPU demo scheduler"
+msgstr "单 CPU 演示调度器"
+
+#: schedmgr-core.c:659
+msgid "sporadic-EDF iosched_ext policy"
+msgstr "偶发 EDF 的 iosched_ext 策略"
+
+#: schedmgr-core.c:595
+msgid "user-space port of the kernel EEVDF fair scheduler"
+msgstr "内核 EEVDF 公平调度器的用户态移植"
+
+#: schedmgr-core.c:610
+msgid "user-space-driven scheduler"
+msgstr "用户态驱动调度器"
+
+#: schedmgr-core.c:658
+msgid "weighted-EDF iosched_ext policy"
+msgstr "加权 EDF 的 iosched_ext 策略"

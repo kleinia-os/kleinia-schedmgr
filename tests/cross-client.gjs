@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright (c) 2026 The Kleinia Authors
 // 交叉验证：扩展端 dbus.js 的代理定义（XML/wrapper）+ 原始 DBus 调用
-// → 对接真实 C schedmgrd v2（--backend=sim，会话总线），v2 域模型语义。
+// → 对接真实 C schedmgrd（--backend=sim，会话总线）。
+// 由 tests/e2e-sim.sh 在私有总线上随 daemon 一起调用。
 // 前置：schedmgrd --session --backend=sim 已在同一会话总线上运行。
 // 注：gjs 的 *Remote 方法必须传回调（无回调返回 undefined，不是 Promise），
 //     回调 result 为 out 参数数组（单出参即 [value]）——探针实测。
@@ -59,14 +60,15 @@ async function main() {
     ok(mgr.Version === 1, `Manager1.Version == 1 (got ${mgr.Version})`);
     ok(mgr.Backend === 'sim', `Manager1.Backend == sim (got ${mgr.Backend})`);
 
-    // 2) CPU 域策略发现（v2 命名：EEVDF + scx_agent）
+    // 2) CPU 域策略发现（EEVDF + scx_* 命名）
     const cpu = await initProxy(PolicyProxy, cpuPath());
     const strategies = (await call(cpu, 'ListStrategies'))[0];
     const names = strategies.map(sd => sd[0]);
     ok(names.includes('none'), `cpu strategies include none (${JSON.stringify(names)})`);
     ok(names.includes('scx_agent') && names.includes('scx_central'), 'cpu strategies include scx_agent/scx_central');
     const noneDesc = strategies.find(sd => sd[0] === 'none')[1];
-    ok(noneDesc.includes('EEVDF') && !noneDesc.includes('CFS'), `none described as EEVDF ("${noneDesc}")`);
+    // 只依赖策略名与描述的存在性（描述文案可翻译，不作为断言依据）
+    ok(typeof noneDesc === 'string' && noneDesc.length > 0, `none has a non-empty description ("${noneDesc}")`);
 
     // 3) 带参应用 + StrategyChanged + 属性缓存
     const sigP = waitSignal('io.kleinia.Sched1', 'StrategyChanged');
@@ -87,9 +89,9 @@ async function main() {
     await sleep(300);
     ok(cpu.CurrentStrategy === '', `after Stop CurrentStrategy == "" (got '${cpu.CurrentStrategy}')`);
 
-    // 5) Cache 域（v2：cax 实装）
+    // 5) Cache 域（cax_* 策略集）
     const cache = await initProxy(PolicyProxy, cachePath());
-    ok(cache.Available === true, `cache Available in sim v2 (got ${cache.Available})`);
+    ok(cache.Available === true, `cache Available in sim (got ${cache.Available})`);
     const cacheStrategies = (await call(cache, 'ListStrategies'))[0].map(sd => sd[0]);
     ok(cacheStrategies.includes('cax_mru') && cacheStrategies.includes('cax_s3fifo'),
         `cache strategies include cax_mru/cax_s3fifo (${JSON.stringify(cacheStrategies)})`);
@@ -100,9 +102,9 @@ async function main() {
     await sleep(300);
     ok(cache.CurrentStrategy === 'cax_mru', `cache CurrentStrategy == cax_mru (got '${cache.CurrentStrategy}')`);
 
-    // 6) IO 全局域（v2：iox spawn 域）
+    // 6) IO 全局域（iox 策略域）
     const ioGlobal = await initProxy(PolicyProxy, ioPath());
-    ok(ioGlobal.Available === true, `global Io Available in sim v2 (got ${ioGlobal.Available})`);
+    ok(ioGlobal.Available === true, `global Io Available in sim (got ${ioGlobal.Available})`);
     const ioStrategies = (await call(ioGlobal, 'ListStrategies'))[0].map(sd => sd[0]);
     ok(ioStrategies.includes('none') && ioStrategies.includes('iox_fifo'),
         `global Io strategies include none/iox_fifo (${JSON.stringify(ioStrategies)})`);

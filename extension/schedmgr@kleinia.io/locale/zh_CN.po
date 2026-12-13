@@ -1,0 +1,123 @@
+# kleinia-schedmgr — Simplified Chinese translations.
+# 中文译文；由 locale/gen-translations.py 与源码同步合并，
+# 译文请直接编辑本文件。
+
+msgstr ""
+"Project-Id-Version: kleinia-schedmgr 1.0\n"
+"Report-Msgid-Bugs-To: kleinia@kleinia.io\n"
+"POT-Creation-Date: 2026-10-28 23:59+0800\n"
+"Language: zh_CN\n"
+"MIME-Version: 1.0\n"
+"Content-Type: text/plain; charset=UTF-8\n"
+"Content-Transfer-Encoding: 8bit\n"
+"Plural-Forms: nplurals=1; plural=0;\n"
+"X-Generator: locale/gen-translations.py\n"
+
+#: extension.js:919
+msgid "%d device"
+msgid_plural "%d devices"
+msgstr[0] "%d 个设备"
+
+#: extension.js:1082 extension.js:1085
+msgid "%s — %s"
+msgstr "%s — %s"
+
+#: extension.js:954
+msgid "%s — not available"
+msgstr "%s — 不可用"
+
+#: extension.js:972 extension.js:1067
+msgid "%s: %s"
+msgstr "%s: %s"
+
+#: prefs.js:53
+msgid "About"
+msgstr "关于"
+
+#: extension.js:1135
+msgid "CPU Sched"
+msgstr "CPU 调度"
+
+#: prefs.js:29
+msgid "Connection"
+msgstr "连接"
+
+#: prefs.js:35
+msgid "DBus Bus"
+msgstr "DBus 总线"
+
+#: prefs.js:63
+msgid "DBus interfaces"
+msgstr "DBus 接口"
+
+#: prefs.js:59
+msgid "Daemon"
+msgstr "守护进程"
+
+#: extension.js:1137
+msgid "Disk I/O"
+msgstr "磁盘 I/O"
+
+#: extension.js:1140
+msgid "EEVDF · kernel default"
+msgstr "EEVDF · 内核默认"
+
+#: prefs.js:55
+msgid "Extension"
+msgstr "扩展"
+
+#: extension.js:908
+msgid "Global IO: %s"
+msgstr "全局 IO：%s"
+
+#: extension.js:912
+msgid "Global IO: none"
+msgstr "全局 IO：none"
+
+#: extension.js:906
+msgid "IO policy not available"
+msgstr "IO 策略不可用"
+
+#: extension.js:545 extension.js:784
+msgid "Open SchedMgr"
+msgstr "打开 SchedMgr"
+
+#: extension.js:1136
+msgid "Page Cache"
+msgstr "页缓存"
+
+#: prefs.js:36
+msgid "Use the session bus to develop against mock-schedmgrd; changes apply immediately"
+msgstr "开发时配合 mock-schedmgrd 使用会话总线；更改立即生效"
+
+#: prefs.js:30
+msgid "Where to reach the schedmgr daemon (io.kleinia.SchedMgr)"
+msgstr "schedmgr 守护进程（io.kleinia.SchedMgr）的连接位置"
+
+#: extension.js:106
+msgid "another strategy operation is in progress; wait for it to finish, then try again"
+msgstr "已有策略操作正在进行；请等它完成后再试"
+
+#: extension.js:104
+msgid "authorization denied: %s"
+msgstr "授权被拒绝：%s"
+
+#: prefs.js:60
+msgid "io.kleinia.SchedMgr on the selected bus"
+msgstr "所选总线上的 io.kleinia.SchedMgr"
+
+#: extension.js:705 extension.js:1009 extension.js:1083
+msgid "not available"
+msgstr "不可用"
+
+#: prefs.js:56
+msgid "schedmgr@kleinia.io — Kleinia policy manager"
+msgstr "schedmgr@kleinia.io — Kleinia 策略管理器"
+
+#: extension.js:542 extension.js:609 extension.js:611 extension.js:775 extension.js:780 extension.js:786 extension.js:856 extension.js:857
+msgid "service offline"
+msgstr "服务离线"
+
+#: extension.js:569 extension.js:645 extension.js:811 extension.js:877 extension.js:973
+msgid "strategy failed"
+msgstr "策略失败"

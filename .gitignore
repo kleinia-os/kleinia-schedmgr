@@ -10,8 +10,11 @@ daemon/test-core
 # compiled gsettings schemas (rebuilt by install-dev.sh / install-destdir.sh)
 extension/schedmgr@kleinia.io/schemas/gschemas.compiled
 
-# compiled translations (run app/locale/gen-translations.py)
+# compiled translations (run app/locale/gen-translations.py; one domain
+# per source tree: app, daemon, extension)
 app/locale/*/LC_MESSAGES/
+daemon/locale/*/LC_MESSAGES/
+extension/schedmgr@kleinia.io/locale/*/LC_MESSAGES/
 *.mo
 
 # python

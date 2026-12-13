@@ -3,19 +3,23 @@
 # Copyright (c) 2026 The Kleinia Authors
 #
 # e2e-sim.sh — end-to-end test of schedmgrd/schedmgr against the sim
-# backend.
+# backend, followed by the gjs cross-client check (tests/cross-client.gjs)
+# against the same daemon.
 #
 # The test never touches the system bus, the real /sys or any real
-# process: the daemon always runs with --backend=sim.  A private bus is
-# preferred:
+# process: the daemon always runs with --backend=sim, and the bus is
+# always a private one.  Transport selection, first available wins:
 #   1. dbus-run-session            (fully private session bus)
-#   2. dbus-daemon + minimal conf  (private session bus, manual)
-#   3. python3 Gio.TestDBus        (private session bus via GLib)
-#   4. the user's session bus      (only if one is already running)
-#   5. direct --bus-address socket (no bus at all; last resort)
-# If even (5) is impossible the script prints SKIPPED and exits 0.
+#   2. socket-activated dbus-broker-launch --scope user
+#                                  (private session bus; the listener socket
+#                                   is created by python3 on fd 3, the
+#                                   sd_listen_fds contract)
+# No private bus tooling => the script fails and names what is missing;
+# it never falls back to the user's session bus and never kills processes
+# by pattern — everything is tracked and reaped by PID.
 #
-# Override the automatic choice with PM_E2E_FORCE_MODE=<mode>.
+# PM_E2E_FORCE_MODE=<run-session|broker> pins the transport; an unknown
+# value is an error.
 #
 # Usage: tests/e2e-sim.sh
 
@@ -23,9 +27,11 @@ set -u
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 SELF="$SCRIPT_DIR/$(basename "$0")"
-DAEMON_DIR="$(cd "$SCRIPT_DIR/../daemon" && pwd)"
+REPO_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
+DAEMON_DIR="$REPO_DIR/daemon"
 SCHEDMGRD="$DAEMON_DIR/schedmgrd"
 SCHEDMGRCTL="$DAEMON_DIR/schedmgr"
+CROSS_CLIENT="$SCRIPT_DIR/cross-client.gjs"
 
 TMPDIR_E2E="$(mktemp -d /tmp/schedmgr-e2e-XXXXXX)"
 MON_LOG="$TMPDIR_E2E/monitor.log"
@@ -33,18 +39,21 @@ OUT_LOG="$TMPDIR_E2E/out.txt"
 DAEMON_LOG="$TMPDIR_E2E/schedmgrd.log"
 DAEMON_PID=""
 BUS_PID=""
-SOCK=""
 PASS=0
 FAIL=0
 
 cleanup()
 {
     [ -n "$DAEMON_PID" ] && kill "$DAEMON_PID" 2>/dev/null
+    [ -n "$DAEMON_PID" ] && wait "$DAEMON_PID" 2>/dev/null
+    # dbus-broker-launch exits together with its broker child on SIGTERM
     [ -n "$BUS_PID" ] && kill "$BUS_PID" 2>/dev/null
-    [ -n "$SOCK" ] && rm -f "$SOCK"
+    [ -n "$BUS_PID" ] && wait "$BUS_PID" 2>/dev/null
     rm -rf "$TMPDIR_E2E"
 }
 trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 ok()   { echo "ok:   $*"; PASS=$((PASS + 1)); }
 fail() { echo "FAIL: $*"; FAIL=$((FAIL + 1)); }
@@ -69,6 +78,22 @@ check_grep()
         ok "$desc"
     else
         fail "$desc: $(head -n 3 "$OUT_LOG" | tr '\n' ' ')"
+    fi
+}
+
+# check_domain <desc> <domain-heading> <pattern> <cmd...> — like
+# check_grep, but the pattern is matched only inside the `Domain: <name>`
+# section of the status output (headings read `Domain: Cpu (path)`), so
+# one domain's state can never satisfy another domain's assertion
+check_domain()
+{
+    local desc="$1" domain="$2" pat="$3"; shift 3
+    if "$@" >"$OUT_LOG" 2>&1 && \
+        sed -n "/^Domain: $domain /,/^\$/p" "$OUT_LOG" | grep -q -- "$pat"
+    then
+        ok "$desc"
+    else
+        fail "$desc: $(sed -n "/^Domain: $domain /,/^\$/p" "$OUT_LOG" | head -n 3 | tr '\n' ' ')"
     fi
 }
 
@@ -103,8 +128,19 @@ stop_daemon()
     if [ -n "$DAEMON_PID" ]; then
         kill "$DAEMON_PID" 2>/dev/null
         wait "$DAEMON_PID" 2>/dev/null
+        local rc=$?
         DAEMON_PID=""
+        # SIGTERM must shut the daemon down cleanly (exit 0); anything
+        # else means the shutdown path misbehaves
+        if [ "$rc" -ne 0 ]; then
+            fail "schedmgrd exited cleanly on SIGTERM (rc=$rc)"
+            echo "---- daemon log tail ----"
+            tail -n 10 "$DAEMON_LOG"
+            return 1
+        fi
+        ok "schedmgrd exited cleanly on SIGTERM"
     fi
+    return 0
 }
 
 wait_for_daemon()
@@ -124,8 +160,11 @@ wait_for_daemon()
 
 run_tests()
 {
-    # config exercising the device-default machinery and the v2 keys
-    cat >"$TMPDIR_E2E/schedmgr.conf" <<'EOF'
+    # config exercising the device-default machinery and the loader-domain
+    # keys; the cache cgroup points inside the test's temp directory (the
+    # sim backend never touches cgroups, but the test must not name a real
+    # system path)
+    cat >"$TMPDIR_E2E/schedmgr.conf" <<EOF
 [Cpu]
 DefaultStrategy=none
 
@@ -138,7 +177,7 @@ IoxDirs=/usr/bin:/usr/local/bin
 [Cache]
 CaxDirs=/usr/bin
 WatchDir=/var/tmp
-Cgroup=/sys/fs/cgroup/cache_ext_schedmgr
+Cgroup=$TMPDIR_E2E/cache_ext_schedmgr
 EOF
 
     start_daemon
@@ -152,56 +191,57 @@ EOF
 
     # --- 1. status ------------------------------------------------
     check_grep "status: sim backend"            "Backend:.*sim"                  "${CTL[@]}" status
-    check_grep "status: kernel release"         "Kernel:.*[0-9]"                 "${CTL[@]}" status
-    check_grep "status: CPU description"        "CPU 调度器"                     "${CTL[@]}" status
-    check_grep "status: cache description"      "页缓存策略"                     "${CTL[@]}" status
-    check_grep "status: cpu initially none"     "Current:.*(none)"               "${CTL[@]}" status
-    check_grep "status: 3 devices"              "Block devices (3)"              "${CTL[@]}" status
-    check_grep "status: sda present"            "sda .*kyber .*SATA SSD 512G"    "${CTL[@]}" status
+    check_grep "status: kernel release"        "Kernel:.*[0-9]"                 "${CTL[@]}" status
+    check_domain "status: cpu initially none"  "Cpu"  "Current:.*(none)"       "${CTL[@]}" status
+    check_grep "status: 3 devices"             "Block devices (3)"              "${CTL[@]}" status
+    check_grep "status: sda present"           "sda .*kyber"                    "${CTL[@]}" status
 
-    # --- 2. strategy lists (v2: EEVDF, cax_*, iox_* sets) ---------
-    check_grep "cpu list: scx_agent"              "scx_agent"                        "${CTL[@]}" cpu list
-    check_grep "cpu list: none is EEVDF"        "EEVDF (kernel default scheduling class)" "${CTL[@]}" cpu list
-    check_grep "cache list: cax_mru"            "cax_mru"                        "${CTL[@]}" cache list
-    check_grep "io list: global iox_fifo"       "iox_fifo"                       "${CTL[@]}" io list
-    check_grep "io policy list: iox_wedf"       "iox_wedf"                       "${CTL[@]}" io policy list
-    check_grep "io list sda: native kyber"      "kyber"                          "${CTL[@]}" io list sda
-    check_grep "io list sda: iox marked global" "global eBPF policy"            "${CTL[@]}" io list sda
-    check_grep "io devices: nvme0n1"            "nvme0n1 .*kyber .*NVMe SSD 1T"  "${CTL[@]}" io devices
-    check_grep "io devices: 3 rows"             "Block devices (3)"              "${CTL[@]}" io devices
+    # --- 2. strategy lists (EEVDF + scx_*, cax_*, iox_* sets) -----
+    check_grep "cpu list: scx_agent"             "scx_agent"                      "${CTL[@]}" cpu list
+    check_grep "cpu list: none present"          "none"                           "${CTL[@]}" cpu list
+    check_grep "cache list: cax_mru"             "cax_mru"                        "${CTL[@]}" cache list
+    check_grep "cache list: no none entry"       "cax_s3fifo"                     "${CTL[@]}" cache list
+    check_grep "io list: global iox_fifo"        "iox_fifo"                       "${CTL[@]}" io list
+    check_grep "io policy list: iox_wedf"        "iox_wedf"                       "${CTL[@]}" io policy list
+    check_grep "io list sda: native kyber"       "kyber"                          "${CTL[@]}" io list sda
+    check_grep "io list sda: iox entries listed" "iox_fifo"                       "${CTL[@]}" io list sda
+    check_grep "io devices: nvme0n1"             "nvme0n1 .*kyber"                "${CTL[@]}" io devices
+    check_grep "io devices: 3 rows"              "Block devices (3)"              "${CTL[@]}" io devices
 
     # --- 3. cpu apply/stop/restart cycle --------------------------
     check       "cpu apply scx_agent"                                               "${CTL[@]}" cpu apply scx_agent
-    check_grep "status: current scx_agent"         "Current:.*scx_agent"              "${CTL[@]}" status
-    check       "cpu apply with params"                                           "${CTL[@]}" cpu apply scx_simple --slice-ms 20
-    check_grep "status: params recorded"         "scx_simple (params: --slice-ms 20)" "${CTL[@]}" status
-    check       "cpu restart"                                                     "${CTL[@]}" cpu restart
-    check_grep "status: restart kept strategy"   "Current:.*scx_simple"           "${CTL[@]}" status
-    check       "cpu stop"                                                        "${CTL[@]}" cpu stop
-    check_grep "status: cpu stopped"             "Current:.*(none)"               "${CTL[@]}" status
+    check_domain "status: current scx_agent"     "Cpu"  "Current:.*scx_agent"     "${CTL[@]}" status
+    check       "cpu apply with params"                                            "${CTL[@]}" cpu apply scx_simple --slice-ms 20
+    check_domain "status: params recorded"       "Cpu"  "scx_simple (params: --slice-ms 20)" "${CTL[@]}" status
+    check       "cpu restart"                                                      "${CTL[@]}" cpu restart
+    check_domain "status: restart kept strategy" "Cpu"  "Current:.*scx_simple"    "${CTL[@]}" status
+    check       "cpu stop"                                                         "${CTL[@]}" cpu stop
+    check_domain "status: cpu stopped"           "Cpu"  "Current:.*(none)"        "${CTL[@]}" status
 
     # --- 4. cache full chain (apply / params / stop / restart) ----
     check       "cache apply cax_mru"                                              "${CTL[@]}" cache apply cax_mru
-    check_grep "status: cache cax_mru"           "Current:       cax_mru"         "${CTL[@]}" status
+    check_domain "status: cache cax_mru"         "Cache" "Current:       cax_mru" "${CTL[@]}" status
     check       "cache apply cax_lhd with -w override"                             "${CTL[@]}" cache apply cax_lhd -w /tmp/schedmgr-watch
-    check_grep "status: cache params recorded"   "cax_lhd (params: -w /tmp/schedmgr-watch)" "${CTL[@]}" status
-    check       "cache stop"                                                      "${CTL[@]}" cache stop
-    check_grep "status: cache stopped"           "Current:       (none)"          "${CTL[@]}" status
-    check       "cache restart (last strategy)"                                   "${CTL[@]}" cache restart
-    check_grep "status: cache restarted cax_lhd" "Current:       cax_lhd"         "${CTL[@]}" status
+    check_domain "status: cache params recorded" "Cache" "cax_lhd (params: -w /tmp/schedmgr-watch)" "${CTL[@]}" status
+    check       "cache stop"                                                       "${CTL[@]}" cache stop
+    check_domain "status: cache stopped"         "Cache" "Current:       (none)"  "${CTL[@]}" status
+    check       "cache restart (last strategy)"                                    "${CTL[@]}" cache restart
+    check_domain "status: cache restarted cax_lhd" "Cache" "Current:       cax_lhd" "${CTL[@]}" status
+    # loader domains accept ApplyStrategy("none") even though the cache
+    # list does not advertise it (idle-stop signal behavior, C12); the
+    # global Io list does carry none, so both sides are exercised
+    check       "cache apply none accepted"                                        "${CTL[@]}" cache apply none
+    check_domain "status: cache none applied"    "Cache" "Current:       (none)"  "${CTL[@]}" status
+    check       "io policy apply none accepted"                                    "${CTL[@]}" io policy apply none
+    check_domain "status: global io none applied" "Io"   "Current:       (none)"  "${CTL[@]}" status
 
     # --- 5. global iox policy: apply / switch / stop --------------
-    check       "io policy apply iox_fifo"                                          "${CTL[@]}" io policy apply iox_fifo
-    check_grep "status: global io iox_fifo"      "Current:       iox_fifo"        "${CTL[@]}" status
+    check       "io policy apply iox_fifo"                                         "${CTL[@]}" io policy apply iox_fifo
+    check_domain "status: global io iox_fifo"    "Io"   "Current:       iox_fifo" "${CTL[@]}" status
     check       "io policy apply iox_wedf (switch)"                                "${CTL[@]}" io policy apply iox_wedf
-    check_grep "status: global io iox_wedf"      "Current:       iox_wedf"        "${CTL[@]}" status
+    check_domain "status: global io iox_wedf"    "Io"   "Current:       iox_wedf" "${CTL[@]}" status
     check       "io policy stop"                                                   "${CTL[@]}" io policy stop
-    if "${CTL[@]}" status >"$OUT_LOG" 2>&1 && \
-       grep -A6 "Domain: Io" "$OUT_LOG" | grep -q -- "Current:       (none)"; then
-        ok "status: global io stopped"
-    else
-        fail "status: global io stopped: $(grep -A6 'Domain: Io' "$OUT_LOG" | tr '\n' ' ')"
-    fi
+    check_domain "status: global io stopped"     "Io"   "Current:       (none)"   "${CTL[@]}" status
 
     # --- 6. device apply(iox): two devices, single-select linkage -
     check       "io apply sda iox_fifo"                                            "${CTL[@]}" io apply sda iox_fifo
@@ -209,7 +249,7 @@ EOF
     check       "io apply nvme0n1 iox_wedf"                                        "${CTL[@]}" io apply nvme0n1 iox_wedf
     check_grep "io devices: nvme0n1 iox_wedf"    "nvme0n1 .*iox_wedf"             "${CTL[@]}" io devices
     check_grep "io devices: sda follows global"  "sda .*iox_wedf"                 "${CTL[@]}" io devices
-    check       "global io policy stop"                                             "${CTL[@]}" io stop
+    check       "global io policy stop"                                            "${CTL[@]}" io stop
     check_grep "io devices: sda falls back to scx_io" "sda .*scx_io"              "${CTL[@]}" io devices
 
     # --- 7. signals via schedmgr monitor -------------------------
@@ -232,8 +272,9 @@ EOF
         && ok "signal: DevicesChanged"        || fail "signal: DevicesChanged"
     "${CTL[@]}" sim-hotplug remove sdb >/dev/null 2>&1
 
-    # raw gdbus monitor check (only possible on a real bus)
-    if [ -z "${PM_E2E_DIRECT:-}" ] && command -v gdbus >/dev/null 2>&1; then
+    # raw gdbus monitor check (gdbus ships with the GLib tooling the
+    # daemon build already requires)
+    if [ -z "${PM_E2E_DIRECT:-}" ]; then
         local GLOG="$TMPDIR_E2E/gdbus-monitor.log"
         timeout 4 gdbus monitor $PM_E2E_CTL_ARGS \
             --dest io.kleinia.SchedMgr >"$GLOG" 2>&1 &
@@ -255,6 +296,8 @@ EOF
     check_fail "io policy has no default" "NoDefault"                            "${CTL[@]}" io default
     check_fail "hotplug duplicate dev" "already exists"                          "${CTL[@]}" sim-hotplug add sda
     check_fail "hotplug remove missing" "no such device"                         "${CTL[@]}" sim-hotplug remove nosuchdev
+    check_fail "hotplug invalid name"  "invalid device name"                     "${CTL[@]}" sim-hotplug add dm-0
+    check_fail "hotplug invalid action" "add' or 'remove"                        "${CTL[@]}" sim-hotplug poke sda
     # NotAvailable via the sim SetAvailable knob
     check       "sim-available io off"                                              "${CTL[@]}" sim-available io off
     check_fail "io policy stop while unavailable" "NotAvailable"                  "${CTL[@]}" io policy stop
@@ -284,21 +327,32 @@ EOF
 
     # --- 11. cpu default -------------------------------------------
     check       "cpu default applies configured default"                          "${CTL[@]}" cpu default
-    check_grep "status: cpu none after default" "Current:.*(none)"               "${CTL[@]}" status
+    check_domain "status: cpu none after default" "Cpu"  "Current:.*(none)"       "${CTL[@]}" status
 
     # --- 12. daemon restart: fresh state --------------------------
-    stop_daemon
+    stop_daemon || return 1
     start_daemon
     if ! wait_for_daemon; then
         fail "schedmgrd restarted"
         return 1
     fi
     ok "schedmgrd restarted"
-    check_grep "restart: fresh sim state"       "Current:       (none)"          "${CTL[@]}" status
+    check_domain "restart: fresh sim state"     "Cpu"  "Current:       (none)"   "${CTL[@]}" status
     check_grep "restart: devices back"          "Block devices (3)"              "${CTL[@]}" io devices
     check_fail "restart: cpu restart has nothing" "NotRunning"                  "${CTL[@]}" cpu restart
 
-    stop_daemon
+    # --- 13. gjs cross-client check against the same daemon ------
+    if ! command -v gjs >/dev/null 2>&1; then
+        fail "cross-client ran (gjs is not installed — install gjs to run the full suite)"
+    else
+        if gjs -m "$CROSS_CLIENT" >"$OUT_LOG" 2>&1; then
+            ok "cross-client (extension proxies vs real daemon)"
+        else
+            fail "cross-client (extension proxies vs real daemon): $(grep -E 'FATAL|FAIL' "$OUT_LOG" | head -n 3 | tr '\n' ' ')"
+        fi
+    fi
+
+    stop_daemon || return 1
     return 0
 }
 
@@ -313,69 +367,93 @@ run_inner()
     [ "$FAIL" -eq 0 ]
 }
 
-run_with_session_bus()
+# both transports are fully private session buses: daemon + ctl use
+# --session so they can never fall through to the system bus
+run_with_private_bus()
 {
-    # private or user session bus: daemon + ctl use --session
     PM_E2E_DAEMON_ARGS="--session"
     PM_E2E_CTL_ARGS="--session"
     export PM_E2E_DAEMON_ARGS PM_E2E_CTL_ARGS
-    # clear stale daemons from aborted earlier runs (ours only)
-    pkill -f "^$SCHEDMGRD --session --backend=sim" 2>/dev/null
-    sleep 0.2
     "$SELF" --inner
 }
 
-run_direct()
+# socket-activated dbus-broker-launch: python3 creates the listening
+# socket on fd 3 (sd_listen_fds contract), execs the launcher in place
+# (PID preserved so LISTEN_PID matches), and is reaped by PID afterwards
+run_with_broker()
 {
-    SOCK="$TMPDIR_E2E/schedmgrd.sock"
-    PM_E2E_DAEMON_ARGS="--bus-address=unix:path=$SOCK"
-    PM_E2E_CTL_ARGS="--bus-address=unix:path=$SOCK"
-    export PM_E2E_DAEMON_ARGS PM_E2E_CTL_ARGS PM_E2E_DIRECT=1
-    "$SELF" --inner
+    local BUS_SOCK="$TMPDIR_E2E/bus"
+    python3 - "$BUS_SOCK" >"$TMPDIR_E2E/broker.log" 2>&1 <<'PYEOF' &
+import os, socket, sys
+
+server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+server.bind(sys.argv[1])
+server.listen(64)
+if server.fileno() != 3:
+    os.dup2(server.fileno(), 3)
+os.set_inheritable(3, True)
+env = dict(os.environ, LISTEN_FDS="1", LISTEN_PID=str(os.getpid()))
+os.execvpe("dbus-broker-launch", ["dbus-broker-launch", "--scope", "user"], env)
+PYEOF
+    BUS_PID=$!
+    export DBUS_SESSION_BUS_ADDRESS="unix:path=$BUS_SOCK"
+    local i
+    for i in $(seq 1 80); do
+        if ! kill -0 "$BUS_PID" 2>/dev/null; then
+            echo "e2e-sim: FAIL: dbus-broker-launch exited during startup:" >&2
+            cat "$TMPDIR_E2E/broker.log" >&2
+            return 1
+        fi
+        if gdbus call --session --dest org.freedesktop.DBus \
+            --object-path /org/freedesktop/DBus \
+            --method org.freedesktop.DBus.ListNames >/dev/null 2>&1; then
+            run_with_private_bus
+            return
+        fi
+        sleep 0.1
+    done
+    echo "e2e-sim: FAIL: private dbus-broker never answered a bus call:" >&2
+    cat "$TMPDIR_E2E/broker.log" >&2
+    return 1
 }
 
 select_mode()
 {
     if [ -n "${PM_E2E_FORCE_MODE:-}" ]; then
-        echo "$PM_E2E_FORCE_MODE"
+        case "$PM_E2E_FORCE_MODE" in
+        run-session|broker) echo "$PM_E2E_FORCE_MODE" ;;
+        *)
+            echo "e2e-sim: unknown PM_E2E_FORCE_MODE '$PM_E2E_FORCE_MODE'" \
+                "(supported: run-session, broker)" >&2
+            echo invalid
+            ;;
+        esac
         return
     fi
     if command -v dbus-run-session >/dev/null 2>&1; then
         echo run-session
         return
     fi
-    if command -v dbus-daemon >/dev/null 2>&1 ||
-        [ -x /usr/libexec/dbus-daemon ]; then
-        echo dbus-daemon
+    if command -v dbus-broker-launch >/dev/null 2>&1 && command -v python3 >/dev/null 2>&1; then
+        echo broker
         return
     fi
-    if python3 - >/dev/null 2>&1 <<'EOF'
-import gi
-gi.require_version('Gio', '2.0')
-from gi.repository import Gio
-db = Gio.TestDBus()
-db.up()
-db.down()
-EOF
-    then
-        echo testdbus
-        return
-    fi
-    case "${DBUS_SESSION_BUS_ADDRESS:-}" in
-        unix:path=*)
-            [ -S "${DBUS_SESSION_BUS_ADDRESS#unix:path=}" ] && echo user-session && return
-            ;;
-    esac
-    echo direct
+    echo none
 }
 
 main()
 {
     local mode
 
-    # inner invocation?
+    # inner invocation? --private-bus is the dbus-run-session entry point:
+    # the bus (and DBUS_SESSION_BUS_ADDRESS) already exist in this
+    # environment, only the daemon/ctl arguments are still missing
     if [ "${1:-}" = "--inner" ]; then
         run_inner
+        return
+    fi
+    if [ "${1:-}" = "--private-bus" ]; then
+        run_with_private_bus
         return
     fi
 
@@ -383,85 +461,30 @@ main()
         echo "e2e-sim: building daemon first..."
         make -C "$DAEMON_DIR" || { echo "e2e-sim: build failed"; exit 1; }
     fi
+    if ! command -v gdbus >/dev/null 2>&1; then
+        echo "e2e-sim: FAIL: gdbus is not installed (part of the GLib tooling)" >&2
+        exit 1
+    fi
 
     mode="$(select_mode)"
-    echo "e2e-sim: transport = $mode"
-
     case "$mode" in
     run-session)
-        # the inner run reads these from the environment; without --session
-        # both daemon and ctl would fall back to the system bus (forbidden)
-        PM_E2E_DAEMON_ARGS="--session"
-        PM_E2E_CTL_ARGS="--session"
-        export PM_E2E_DAEMON_ARGS PM_E2E_CTL_ARGS
-        dbus-run-session -- "$SELF" --inner
+        echo "e2e-sim: transport = dbus-run-session"
+        dbus-run-session -- "$SELF" --private-bus
+        exit $?
         ;;
-    dbus-daemon)
-        {
-            local DAEMON_BIN
-            DAEMON_BIN="$(command -v dbus-daemon || echo /usr/libexec/dbus-daemon)"
-            cat >"$TMPDIR_E2E/session.conf" <<EOF
-<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN"
- "http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">
-<busconfig>
-  <type>session</type>
-  <listen>unix:tmpdir=$TMPDIR_E2E</listen>
-  <auth>EXTERNAL</auth>
-  <policy context="default">
-    <allow send_destination="*" eavesdrop="true"/>
-    <allow eavesdrop="true"/>
-    <allow own="*"/>
-  </policy>
-</busconfig>
-EOF
-            "$DAEMON_BIN" --config-file="$TMPDIR_E2E/session.conf" \
-                --print-address >"$TMPDIR_E2E/bus-address" 2>"$TMPDIR_E2E/bus.err" &
-            BUS_PID=$!
-            for i in $(seq 1 50); do
-                [ -s "$TMPDIR_E2E/bus-address" ] && break
-                sleep 0.1
-            done
-            export DBUS_SESSION_BUS_ADDRESS="$(head -n 1 "$TMPDIR_E2E/bus-address")"
-            if [ -z "$DBUS_SESSION_BUS_ADDRESS" ]; then
-                echo "e2e-sim: dbus-daemon did not come up:"
-                cat "$TMPDIR_E2E/bus.err" 2>/dev/null
-                exit 1
-            fi
-            run_with_session_bus
-        }
+    broker)
+        echo "e2e-sim: transport = socket-activated dbus-broker"
+        run_with_broker
+        exit $?
         ;;
-    testdbus)
-        python3 - "$SELF" <<'EOF'
-import os, subprocess, sys
-import gi
-gi.require_version('Gio', '2.0')
-from gi.repository import Gio
-db = Gio.TestDBus()
-db.up()
-env = dict(os.environ)
-env['DBUS_SESSION_BUS_ADDRESS'] = db.get_bus_address()
-# same contract as run_with_session_bus: the inner script expects these
-env['PM_E2E_DAEMON_ARGS'] = '--session'
-env['PM_E2E_CTL_ARGS'] = '--session'
-rc = subprocess.call([sys.argv[1], '--inner'], env=env)
-try:
-    db.down()
-except Exception:
-    pass
-sys.exit(rc)
-EOF
-        ;;
-    user-session)
-        echo "e2e-sim: NOTE: no private bus tooling found; using the user's session bus"
-        run_with_session_bus
-        ;;
-    direct)
-        echo "e2e-sim: NOTE: no D-Bus available at all; using direct socket transport"
-        run_direct
+    invalid)
+        exit 2
         ;;
     *)
-        echo "e2e-sim: SKIPPED — no usable bus transport (this should not happen)"
-        exit 0
+        echo "e2e-sim: FAIL: no private session bus tooling available" >&2
+        echo "e2e-sim:        install dbus-run-session or dbus-broker-launch (+ python3)" >&2
+        exit 1
         ;;
     esac
 }

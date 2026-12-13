@@ -2,9 +2,9 @@
 # -*- coding: utf-8 -*-
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 The Kleinia Authors
-"""pages.py — schedmgr 三页 UI（2026-10 改版：状态优先）。
+"""pages.py — schedmgr 三页 UI。
 
-信息架构（响应用户反馈“状态和启停应该放在比较上面的地方”）：
+信息架构（状态与启停放在每页最上方）：
   * 域页面（CPU / 页缓存），自上而下：
       1. 状态组：大状态行（前缀状态图标 + 当前策略显示名 + 状态短语/参数）、
          “默认策略”行；Available=false 时整组只显示警告行。
@@ -12,38 +12,39 @@
          [仅 CPU] 高级参数 ExpanderRow（折叠，内含参数 EntryRow）、
          按钮行：应用 / 重启 / 停止 / 恢复默认。
       3. 服务信息组（页底低调小字）：后端 / 内核版本 / 接口版本。
-  * 磁盘 IO 页（v2），自上而下：状态组（设备汇总行）、全局 IO
+  * 磁盘 IO 页，自上而下：状态组（设备汇总行）、全局 IO
     策略组（iox 策略选择 + 应用/停止，副标题实时显示当前全局策略与“全局 eBPF
     策略”说明）、批量操作组（全部切换到 scx_io / 全部恢复默认）、每设备一组
     （ComboRow 策略列表 = native elevator ∪ iox 项（描述带“全局 eBPF 策略”
     标记），组副标题显示有效名，随 DevicesChanged 增删）、服务信息组（页尾）。
 
-仍然只用 Adw 1.4 时代稳定 API；所有刷新由客户端信号驱动（零轮询）。
+只使用 Adw 1.4 时已存在的稳定 API；所有刷新由客户端信号驱动（零轮询）。
 
-2026-10-28 i18n + 图标改造：
-  * 文案改为英文源串 + gettext（``i18n._``；zh_CN 翻译在 locale/ 下）。
+文案与图标：
+  * 界面文案为英文源串 + gettext（``i18n._``；zh_CN 翻译在 locale/ 下）；
     daemon 返回的 Description/StatusMessage 是数据面，不经 _()。
   * 图标三原则：
       1. 启动时 ``Gtk.IconTheme.add_search_path(<app>/icons)``（GTK4 API），
          使源码目录运行也能解析 io.kleinia.SchedMgr（零安装兜底）；
-      2. 每个图标名都经 ``has_icon`` 校验 + 备用名清单（缺失回退
-         preferences-system-symbolic 等，回退真实发生而非注释）；
+      2. 每个图标名都经 ``has_icon`` 校验 + 备用名清单，主名缺失时
+         回退 preferences-system-symbolic 等备用名；
       3. 窗口图标 ``io.kleinia.SchedMgr`` 仅在可解析时设置（避免 GTK 对缺失
          图标名渲染红色 image-missing 占位）。
 """
 
 import os
+import shlex
 import sys
 
 import gi
 
 try:
     gi.require_version("Adw", "1.0")
-except ValueError:  # 新 typelib 工具链（如本机 libadwaita 1.10）版本号注册为 "1"
+except ValueError:  # 新 typelib 注册的 Adw 版本号可能是 "1" 而不是 "1.0"，两种都试
     gi.require_version("Adw", "1")
 gi.require_version("Gtk", "4.0")
 gi.require_version("Gdk", "4.0")
-from gi.repository import Gtk, Adw, Gdk  # noqa: E402
+from gi.repository import Gtk, Adw, Gdk, GObject  # noqa: E402
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 if _HERE not in sys.path:
@@ -129,8 +130,9 @@ ICON_SELECT = ("object-select-symbolic", "emblem-ok-symbolic")
 # 离线 StatusPage 图标（window.py 用）
 ICON_SERVICE_DOWN = ("computer-fail-symbolic", "computer-symbolic")
 
-# 图标审计清单：UI 用到的每一个图标名（主名 + 备用名），供
-# uitest 断言（见 icon_audit()）。
+# 图标审计清单：UI 用到的每一个图标名（主名 + 备用名）。icon_audit() /
+# icon_audit_groups() 在真实显示下逐名校验它，供测试断言“每个用途至少
+# 一个名字可解析”。
 _AUDIT_SOURCE = [
     ("window icon", ("io.kleinia.SchedMgr",)),
     ("CPU page", ICON_CPU),
@@ -148,9 +150,9 @@ _AUDIT_SOURCE = [
 def icon_audit():
     """返回 [(用途, 名字, has_icon)]；在真实显示下逐名校验。
 
-    实测（Ubuntu 26.10 开发机）：wayland 会话（Yaru 主题）下全部名字可用；
-    无设置守护进程的显示（如 Xvfb，主题回落 Adwaita）缺 speedometer-symbolic
-    与 emblem-ok-symbolic —— 这正是备用名清单存在的意义（见 icon_audit_groups）。
+    图标主题随环境变化：完整桌面会话的主名一般全部可解析；精简显示
+    （如 Xvfb，主题回落 Adwaita）可能缺 speedometer-symbolic、
+    emblem-ok-symbolic 这类主名——每个用途因此都配了备用名清单。
     """
     install_icon_search_path()
     rows = []
@@ -162,7 +164,7 @@ def icon_audit():
 
 def icon_audit_groups():
     """返回 [(用途, [(名字, has_icon), ...])]；供测试断言“每个用途至少
-    一个名字可解析”（缺失的主名走备用名，回退真实发生）。"""
+    一个名字可解析”（缺失的主名走备用名）。"""
     install_icon_search_path()
     return [(purpose, [(n, _has_icon(n)) for n in names])
             for purpose, names in _AUDIT_SOURCE]
@@ -171,9 +173,9 @@ def icon_audit_groups():
 def strategy_display(kind, name):
     """策略显示名。kind: "cpu"|"cache"|"io"|"device"；name 为 "" 表示未运行。
 
-    v2：CPU 的 "none" = 内核默认调度类 EEVDF（自 Linux 6.6 起
-    CFS 已不存在），全部界面统一 EEVDF 命名；全局 IO（iox 域）的 "none" =
-    未运行全局 eBPF 策略；设备的 "none" 是真实的 native elevator 名，原样显示。
+    CPU 的 "none" = 内核默认调度类 EEVDF（Linux 6.6 起 CFS 已不存在），
+    界面统一用 EEVDF 命名；全局 IO（iox 域）的 "none" = 未运行全局
+    eBPF 策略；设备的 "none" 是真实的 native elevator 名，原样显示。
     """
     if name in ("", None):
         name = "none"
@@ -188,7 +190,24 @@ def strategy_display(kind, name):
 
 
 # ---------------------------------------------------------------------------
-# ComboRow：模型为 StringList（名称），弹出列表自定义 factory 渲染
+# 操作行按钮的换行包装：AdwActionRow/AdwComboRow 的 suffix 区是单个水平盒，
+# 不换行——窗口窄于 ~430px 时四个操作按钮的最小总宽超出可用宽度，按钮被
+# 裁切、行标题被挤压成竖排。FlowBox 按可用宽度把按钮逐行换行，标题保持
+# 正常宽度。
+# ---------------------------------------------------------------------------
+def _wrap_box(*buttons):
+    box = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE,
+                      max_children_per_line=len(buttons),
+                      min_children_per_line=1,
+                      column_spacing=6, row_spacing=6,
+                      valign=Gtk.Align.CENTER)
+    for button in buttons:
+        box.append(button)
+    return box
+
+
+# ---------------------------------------------------------------------------
+# ComboRow：模型为 StringList（名称），弹出项自定义 factory 渲染
 # 「策略名(title) + 描述(subtitle)」两行项，关闭态经 expression 只显示名称。
 # factory 创建失败时自动回退为默认单行项（保守）。
 # ---------------------------------------------------------------------------
@@ -199,13 +218,32 @@ class StrategyCombo(object):
         self.row.set_expression(
             Gtk.PropertyExpression.new(Gtk.StringObject, None, "string"))
         self._items = []          # [(name, description)]
+        self._check_expr = None   # 勾选可见性表达式；None = 回退到 bind 时手动同步
+        self._check_watches = []
         try:
+            self._check_expr = self._make_check_expression()
             factory = Gtk.SignalListItemFactory()
             factory.connect("setup", self._on_item_setup)
             factory.connect("bind", self._on_item_bind)
             self.row.set_list_factory(factory)
         except Exception:
-            pass                  # 回退：默认单行项
+            self._check_expr = None  # 回退：默认单行项 + 手动同步勾选
+
+    def _make_check_expression(self):
+        """勾选可见性表达式：item.position == row.selected。
+
+        勾选必须随选中实时更新——bind 回调只在列表项（重）绑定时执行，
+        而弹出列表的常驻项不会重新 bind，选中变化后勾会留在旧位置或
+        完全消失。表达式把 item 的 position 与 combo 行的 selected 属性
+        绑进一个比较闭包，选中变化时自动重算。
+        """
+        return Gtk.ClosureExpression.new(
+            GObject.TYPE_BOOLEAN,
+            lambda item, position, selected: position == selected,
+            [Gtk.PropertyExpression.new(Gtk.ListItem, None, "position"),
+             Gtk.PropertyExpression.new(
+                 Adw.ComboRow, Gtk.ObjectExpression.new(self.row),
+                 "selected")])
 
     # -- 弹出列表项：两行（title=策略名，subtitle=描述）+ 选中勾。
     #    注意：弹出列表是 GtkListView（GtkListItemWidget 包裹子控件），
@@ -227,6 +265,12 @@ class StrategyCombo(object):
         row.append(check)
         row.append(text)
         item.set_child(row)
+        if self._check_expr is not None:
+            try:
+                self._check_watches.append(
+                    self._check_expr.bind(check, "visible", item))
+            except Exception:
+                self._check_expr = None
 
     def _on_item_bind(self, factory, item):
         try:
@@ -245,7 +289,8 @@ class StrategyCombo(object):
                 obj = item.get_item()
                 title.set_text(obj.get_string() if obj is not None else "")
                 subtitle.set_visible(False)
-            check.set_visible(pos == self.row.get_selected())
+            if self._check_expr is None:
+                check.set_visible(pos == self.row.get_selected())
         except Exception:
             pass
 
@@ -260,13 +305,16 @@ class StrategyCombo(object):
             self._items = items
 
     def sync_selection(self, current):
+        """把选中对齐到当前策略；当前策略为空且列表含 none 时选 none。
+
+        当前策略不在列表中（非空、未知值）时保持原选中不动——强行选
+        第 0 项会让用户误以为第 0 项正在运行。
+        """
         names = [n for n, _ in self._items]
         want = current if current in names else \
             ("none" if current == "" and "none" in names else None)
         if want is not None:
             self.row.set_selected(names.index(want))
-        elif names:
-            self.row.set_selected(0)
 
     def selected_name(self):
         index = self.row.get_selected()
@@ -341,7 +389,8 @@ class StatusSection(object):
         self.state_row.set_subtitle(subtitle)
         default = props.get("default") or ""
         self.default_row.set_subtitle(
-            strategy_display(self.kind, default) if default else "—")
+            strategy_display(self.kind, default) if default
+            else _("No default configured"))
 
 
 # ---------------------------------------------------------------------------
@@ -392,21 +441,28 @@ class OpsSection(object):
         self.buttons = {"apply": self.apply_button, "restart": self.restart_button,
                         "stop": self.stop_button, "restore": self.restore_button}
 
-        box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-        for button in (self.apply_button, self.restart_button,
-                       self.stop_button, self.restore_button):
-            box.append(button)
         row = Adw.ActionRow(
             title=_("Run"),
             subtitle=_("Apply the selected policy, or restart / stop / "
                        "restore the default"))
-        row.add_suffix(box)
+        row.add_suffix(_wrap_box(self.apply_button, self.restart_button,
+                                 self.stop_button, self.restore_button))
         self.group.add(row)
 
         self._enabled = False
         self._busy = False
         self._running = False
         self._has_default = False
+        self._current = ""         # 当前运行中的策略（"" = 未运行）
+        self._current_params = []
+        self.combo.row.connect("notify::selected",
+                               lambda *a: self._apply_sensitivity())
+        if self.params_entry is not None:
+            self.params_entry.connect("notify::text",
+                                      lambda *a: self._apply_sensitivity())
+
+    def is_running(self):
+        return self._running
 
     def params_text(self):
         return self.params_entry.get_text().strip() \
@@ -420,19 +476,45 @@ class OpsSection(object):
             self._enabled = bool(props.get("available"))
             self._running = bool(props.get("strategy"))
             self._has_default = bool(props.get("default"))
+            self._current = props.get("strategy") or ""
+            self._current_params = list(props.get("params") or [])
         else:
             self._enabled = False
+            self._running = False
+            self._has_default = False
+            self._current = ""
+            self._current_params = []
         self._apply_sensitivity()
 
     def set_busy(self, busy):
         self._busy = busy
         self._apply_sensitivity()
 
+    def _apply_would_change(self):
+        """Apply 是否会改变当前状态：选中了不同策略，或（仅 CPU）参数
+        与运行中参数不同。选中 == 当前策略且参数一致时 Apply 是空操作，
+        置灰以免误导（重启/停止各有对应按钮）。参数串解析失败时保持
+        可点，点击后走统一的参数报错。"""
+        selected = self.combo.selected_name()
+        if selected is None:
+            return False
+        if selected != self._current:
+            return True
+        if self.panel.domain == "cpu":
+            text = self.params_text()
+            try:
+                params = shlex.split(text) if text else []
+            except ValueError:
+                return True
+            return params != self._current_params
+        return False
+
     def _apply_sensitivity(self):
         active = self._enabled and not self._busy
         has_names = self.combo.count() > 0
         self.combo.set_sensitive(active and has_names)
-        self.apply_button.set_sensitive(active and has_names)
+        self.apply_button.set_sensitive(active and has_names
+                                        and self._apply_would_change())
         self.restart_button.set_sensitive(active and self._running)
         self.stop_button.set_sensitive(active and self._running)
         self.restore_button.set_sensitive(active and self._has_default)
@@ -463,9 +545,17 @@ class DomainPanel(object):
 
     def update(self, props, strategies):
         self.status.update(props)
-        # Available=false（或离线）时整体隐藏操作组（规格第 1 条）
+        # Available=false 或离线时整体隐藏操作组，状态组只剩警告行
         show_ops = props is not None and bool(props.get("available"))
         self.ops.group.set_visible(show_ops)
+        if strategies is not None and \
+                "none" not in [n for n, _ in strategies]:
+            # daemon 的加载器域列表可能不含 none（如 Cache 只列已安装的
+            # cax_* 可执行文件），但 ApplyStrategy("none") 在任何域都被
+            # 接受为“回到内核默认”。补上该显示项，否则未运行任何策略
+            # 时下拉框会预选第 0 项，看起来像第 0 项正在运行。
+            strategies = [("none", _("Kernel default — no strategy loaded"))] \
+                + list(strategies)
         self.ops.update(props, strategies)
 
     def params_text(self):
@@ -499,20 +589,24 @@ class DevicePanel(object):
 
         self._enabled = False
         self._busy = False
+        self._current = ""         # 当前有效策略名（含 scx_io/iox_ 语义）
+        self.combo.row.connect("notify::selected",
+                               lambda *a: self._apply_sensitivity())
 
     def update(self, props, strategies):
         if props is None:
             self.group.set_description("…")
             self._enabled = False
+            self._current = ""
             self._apply_sensitivity()
             return
         current = props.get("strategy") or ""
         desc = props.get("description") or ""
         shown = current if current else _("None")
-        # v2：CurrentStrategy 已是“有效名”（elevator≠scx_io →
-        # elevator 名；=scx_io → 运行中的 iox 名，无加载器时为 "scx_io"），前端
-        # 直接展示；StatusMessage（如“scx_io 生效但未运行 iox 策略”提示）追加
-        # 在组描述尾，随设备对象 PropertiesChanged 实时联动。
+        # CurrentStrategy 是“有效名”（elevator≠scx_io → elevator 名；
+        # =scx_io → 运行中的 iox 名，无加载器时为 "scx_io"），直接展示；
+        # StatusMessage（如“scx_io 生效但未运行 iox 策略”提示）只追加在
+        # 组描述尾，随设备对象 PropertiesChanged 实时联动。
         text = (_("%s · Current: %s") % (desc, shown) if desc
                 else _("Current: %s") % shown)
         hint = props.get("status_message") or ""
@@ -522,11 +616,12 @@ class DevicePanel(object):
         default = props.get("default") or ""
         self.combo.row.set_subtitle(
             _("Default: %s") % default if default
-            else (props.get("status_message") or _("No default configured")))
+            else _("No default configured"))
         if strategies is not None:
             self.combo.rebuild(strategies)
         self.combo.sync_selection(current)
         self._enabled = bool(props.get("available")) and self.combo.count() > 0
+        self._current = current
         self._apply_sensitivity()
 
     def selected_name(self):
@@ -537,13 +632,17 @@ class DevicePanel(object):
         self._apply_sensitivity()
 
     def _apply_sensitivity(self):
-        sensitive = self._enabled and not self._busy
-        self.combo.set_sensitive(sensitive)
-        self.apply_button.set_sensitive(sensitive)
+        active = self._enabled and not self._busy
+        # 选中 == 当前有效策略时 Apply 是空操作，置灰（组合框保持可用，
+        # 用户仍可打开弹出列表另选其它策略）
+        selected = self.combo.selected_name()
+        self.combo.set_sensitive(active)
+        self.apply_button.set_sensitive(active and selected is not None
+                                        and selected != self._current)
 
 
 # ---------------------------------------------------------------------------
-# 全局 IO 面板（v2）：/Io = iox 策略域（全局 eBPF 策略）。
+# 全局 IO 面板：/Io = iox 策略域（全局 eBPF 策略）。
 # 组内一行 ComboRow（策略选择）+ 内联「应用」「停止」；副标题实时显示当前
 # 全局策略与“全局 eBPF 策略”说明；Available=false 时整组只显示警告行。
 # ---------------------------------------------------------------------------
@@ -573,15 +672,18 @@ class GlobalIoPanel(object):
                                       valign=Gtk.Align.CENTER)
         self.stop_button.add_css_class("destructive-action")
         self.stop_button.connect("clicked", lambda *a: win.io_stop(self))
-        box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-        box.append(self.apply_button)
-        box.append(self.stop_button)
-        self.combo.row.add_suffix(box)
+        self.combo.row.add_suffix(_wrap_box(self.apply_button, self.stop_button))
         self.group.add(self.combo.row)
 
         self._enabled = False
         self._busy = False
         self._running = False
+        self._current = ""         # 当前全局策略（"" = 未运行）
+        self.combo.row.connect("notify::selected",
+                               lambda *a: self._apply_sensitivity())
+
+    def is_running(self):
+        return self._running
 
     def update(self, props, strategies):
         """props=None 表示离线；Available=false 只显示警告行（占位文案）。"""
@@ -591,6 +693,7 @@ class GlobalIoPanel(object):
             self.combo.row.set_subtitle("—")
             self._enabled = False
             self._running = False
+            self._current = ""
         elif not props.get("available"):
             self.alert_row.set_visible(True)
             self.combo.row.set_visible(False)
@@ -599,6 +702,7 @@ class GlobalIoPanel(object):
                 or _("Not supported on this system"))
             self._enabled = False
             self._running = False
+            self._current = ""
         else:
             self.alert_row.set_visible(False)
             self.combo.row.set_visible(True)
@@ -611,6 +715,7 @@ class GlobalIoPanel(object):
                 _("Current: %s · global eBPF policy") % (current or "none"))
             self._enabled = self.combo.count() > 0
             self._running = bool(current)
+            self._current = current
         self._apply_sensitivity()
 
     def set_busy(self, busy):
@@ -620,8 +725,12 @@ class GlobalIoPanel(object):
     def _apply_sensitivity(self):
         active = self._enabled and not self._busy
         has_names = self.combo.count() > 0
+        selected = self.combo.selected_name()
         self.combo.set_sensitive(active and has_names)
-        self.apply_button.set_sensitive(active and has_names)
+        # 选中 none = 停止全局加载器（与选中当前策略相同值时为空操作）
+        self.apply_button.set_sensitive(active and has_names
+                                        and selected is not None
+                                        and selected != self._current)
         self.stop_button.set_sensitive(active and self._running)
 
 
@@ -676,7 +785,7 @@ def make_io_page(win, client):
     status.add(win.io_summary_row)
     page.add(status)
 
-    # 2. 全局 IO 策略组（v2：iox 域，选择+应用/停止；副标题=当前全局策略）
+    # 2. 全局 IO 策略组（iox 域，选择+应用/停止；副标题=当前全局策略）
     win.io_global_panel = GlobalIoPanel(win, client)
     page.add(win.io_global_panel.group)
 
@@ -684,6 +793,7 @@ def make_io_page(win, client):
     batch = Adw.PreferencesGroup(title=_("Batch Operations"))
     row = Adw.ActionRow(title=_("All Devices"),
                         subtitle=_("Apply one operation to all block devices"))
+    win.io_batch_row = row
     win.btn_all_scx_io = Gtk.Button(label=_("Switch All to scx_io"),
                                     valign=Gtk.Align.CENTER)
     win.btn_all_scx_io.add_css_class("suggested-action")
@@ -692,10 +802,7 @@ def make_io_page(win, client):
                                      valign=Gtk.Align.CENTER)
     win.btn_all_default.add_css_class("flat")
     win.btn_all_default.connect("clicked", lambda *a: win.batch_all_default())
-    box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
-    box.append(win.btn_all_scx_io)
-    box.append(win.btn_all_default)
-    row.add_suffix(box)
+    row.add_suffix(_wrap_box(win.btn_all_scx_io, win.btn_all_default))
     batch.add(row)
     page.add(batch)
 

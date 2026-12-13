@@ -152,6 +152,7 @@ static void make_fake_sysfs(const gchar *root)
         { "zram0",   TRUE },
         { "loop0",   TRUE },
         { "nvme0n1", TRUE },
+        { "dm-0",    TRUE },  /* unsafe name -> skipped by enumeration */
         { "sdc",     FALSE },  /* no queue/scheduler file -> excluded */
     };
     gsize i;
@@ -177,7 +178,7 @@ static void make_fake_sysfs(const gchar *root)
 static void rm_rf_fake_sysfs(const gchar *root)
 {
     const gchar *names[] = { "sda", "sdb", "zram0", "loop0", "nvme0n1",
-                             "sdc" };
+                             "dm-0", "sdc" };
     gsize i;
 
     for (i = 0; i < G_N_ELEMENTS(names); i++) {
@@ -209,15 +210,21 @@ static void test_enumerate_devices(void)
 
     make_fake_sysfs(root);
 
+    /* the unsafe name is skipped and warned about exactly once per
+     * process; the warning is expected here so it stays non-fatal */
+    g_test_expect_message(NULL, G_LOG_LEVEL_WARNING,
+                          "schedmgrd: skipping block device with unsafe "
+                          "name: dm-0");
     devs = pm_enumerate_block_devices(root, "zram,loop");
-    /* sda, sdb, nvme0n1 survive: no zram/loop, sdc lacks scheduler file */
+    /* sda, sdb, nvme0n1 survive: no zram/loop, dm-0 skipped as an
+     * unsafe name, sdc lacks a scheduler file */
     g_assert_cmpuint(devs->len, ==, 3);
     g_assert_cmpstr(g_ptr_array_index(devs, 0), ==, "nvme0n1");
     g_assert_cmpstr(g_ptr_array_index(devs, 1), ==, "sda");
     g_assert_cmpstr(g_ptr_array_index(devs, 2), ==, "sdb");
     g_ptr_array_free(devs, TRUE);
 
-    /* empty skip list keeps zram/loop but still drops sdc */
+    /* empty skip list keeps zram/loop but still drops dm-0 and sdc */
     devs = pm_enumerate_block_devices(root, "");
     g_assert_cmpuint(devs->len, ==, 5);
     g_ptr_array_free(devs, TRUE);
@@ -227,6 +234,7 @@ static void test_enumerate_devices(void)
     g_assert_cmpuint(devs->len, ==, 0);
     g_ptr_array_free(devs, TRUE);
 
+    g_test_assert_expected_messages();
     rm_rf_fake_sysfs(root);
     g_rmdir(root);
     g_free(root);
@@ -308,7 +316,7 @@ static void test_state_roundtrip(void)
     g_hash_table_insert(io, g_strdup("sda"), g_strdup("kyber"));
     g_hash_table_insert(io, g_strdup("nvme0n1"), g_strdup("none"));
 
-    /* v2 keys: [cache] Strategy/Params + [io] Global */
+    /* [cache] Strategy/Params and [io] Global persist too */
     g_assert_true(pm_state_save(dir, "scx_agent", params,
                                 "cax_mru", cparams, "iox_wedf", io, NULL));
 
@@ -402,15 +410,12 @@ static void test_config_defaults(void)
 
     pm_config_defaults(&cfg);
     g_assert_cmpstr(cfg.sched_dirs, ==, "/usr/bin");
-    g_assert_cmpstr(cfg.cache_policy_dir, ==,
-                    "/usr/lib/kleinia/schedmgr/cache-policies");
     g_assert_cmpstr(cfg.state_dir, ==, "/var/lib/kleinia/schedmgr");
     g_assert_cmpint(cfg.io_poll_sec, ==, 5);
     g_assert_cmpstr(cfg.io_skip, ==, "zram,loop");
     g_assert_cmpstr(cfg.cpu_default, ==, "none");
     g_assert_cmpstr(cfg.cache_default, ==, "");
     g_assert_cmpstr(cfg.io_default, ==, "");
-    /* v2 keys */
     g_assert_cmpstr(cfg.iox_dirs, ==,
                     "/usr/bin:/usr/local/bin:/var/usrlocal/bin");
     g_assert_cmpstr(cfg.cax_dirs, ==,
@@ -431,7 +436,6 @@ static void test_config_load(void)
         "DefaultStrategy=scx_simple\n"
         "\n"
         "[Cache]\n"
-        "PolicyDir=/tmp/policies\n"
         "CaxDirs=/opt/cax:/usr/bin\n"
         "WatchDir=/tmp/watch\n"
         "Cgroup=/sys/fs/cgroup/cache_ext_test\n"
@@ -446,11 +450,10 @@ static void test_config_load(void)
         "sda=kyber\n";
 
     g_file_set_contents(path, conf, -1, NULL);
-    pm_config_defaults(&cfg);
+    /* pm_config_load applies the defaults itself before reading */
     pm_config_load(&cfg, path);
     g_assert_cmpstr(cfg.sched_dirs, ==, "/opt/scx:/usr/bin");
     g_assert_cmpstr(cfg.cpu_default, ==, "scx_simple");
-    g_assert_cmpstr(cfg.cache_policy_dir, ==, "/tmp/policies");
     g_assert_cmpstr(cfg.cax_dirs, ==, "/opt/cax:/usr/bin");
     g_assert_cmpstr(cfg.cache_watch_dir, ==, "/tmp/watch");
     g_assert_cmpstr(cfg.cache_cgroup, ==, "/sys/fs/cgroup/cache_ext_test");
@@ -463,7 +466,6 @@ static void test_config_load(void)
     pm_config_free(&cfg);
 
     /* missing file keeps defaults */
-    pm_config_defaults(&cfg);
     pm_config_load(&cfg, "/nonexistent/schedmgr.conf");
     g_assert_cmpstr(cfg.sched_dirs, ==, "/usr/bin");
     g_assert_cmpint(cfg.io_poll_sec, ==, 5);
@@ -503,7 +505,7 @@ static void test_config_drift(void)
 {
     static const gchar *const known_cpu[] = { "SchedDirs",
                                               "DefaultStrategy", NULL };
-    static const gchar *const known_cache[] = { "PolicyDir", "CaxDirs",
+    static const gchar *const known_cache[] = { "CaxDirs",
                                                 "WatchDir", "Cgroup",
                                                 "DefaultStrategy", NULL };
     static const gchar *const known_io[] = { "DefaultStrategy",
@@ -616,8 +618,8 @@ static void test_config_drift(void)
     }
 
     /* and the parser must accept everything the file ships */
-    pm_config_defaults(&cfg);
     pm_config_load(&cfg, conf);
+    g_assert_cmpstr(cfg.cpu_default, ==, "none");
     g_assert_cmpstr(cfg.iox_dirs, ==,
                     "/usr/bin:/usr/local/bin:/var/usrlocal/bin");
     g_assert_cmpstr(cfg.cax_dirs, ==,
@@ -631,7 +633,7 @@ static void test_config_drift(void)
     g_free(conf);
 }
 
-/* ---------------- v2 domain helpers ---------------- */
+/* ---------------- domain helpers ---------------- */
 
 /* iox/cax discovery: dedup across dirs, sorted, executable-only */
 static void test_scan_prefix_exes(void)
@@ -824,13 +826,13 @@ static void test_descriptions(void)
     g_assert_nonnull(d);
     g_assert_cmpstr(d, ==, "agent-aware sched_ext scheduler (acb)");
 
-    /* v2 (8.1): "none" is EEVDF, never CFS */
+    /* "none" is the kernel default class, never CFS */
     d = pm_cpu_strategy_description("none");
     g_assert_cmpstr(d, ==, "EEVDF (kernel default scheduling class)");
 
-    /* v2 (8.5): legacy build name keeps a mirror description */
+    /* the alternate binary name keeps its own description */
     d = pm_cpu_strategy_description("scx_acb");
-    g_assert_cmpstr(d, ==, "scx_agent (legacy scx_acb build)");
+    g_assert_cmpstr(d, ==, "agent-aware sched_ext scheduler (acb build)");
 
     /* unknown strategies fall back to the file name at the caller */
     g_assert_null(pm_cpu_strategy_description("scx_nosuchthing"));
@@ -839,7 +841,7 @@ static void test_descriptions(void)
     g_assert_cmpstr(d, ==, "Kyber I/O scheduler");
     g_assert_null(pm_io_strategy_description("bogus"));
 
-    /* v2: iox (by full name and by suffix) and cax tables */
+    /* iox (by full name and by suffix) and cax tables */
     d = pm_iox_strategy_description("iox_wedf");
     g_assert_nonnull(d);
     g_assert_nonnull(strstr(d, "EDF"));
@@ -858,12 +860,104 @@ static void test_dev_name_valid(void)
 {
     g_assert_true(pm_dev_name_valid("sda"));
     g_assert_true(pm_dev_name_valid("nvme0n1"));
-    g_assert_true(pm_dev_name_valid("mmcblk-1_2"));
+    g_assert_true(pm_dev_name_valid("mmcblk1_2"));
+    /* hyphens are rejected: device names become unescaped object-path
+     * segments, and dm-N devices only offer the "none" scheduler */
+    g_assert_false(pm_dev_name_valid("mmcblk-1_2"));
     g_assert_false(pm_dev_name_valid(""));
     g_assert_false(pm_dev_name_valid("sd/a"));
     g_assert_false(pm_dev_name_valid("sd a"));
     g_assert_false(pm_dev_name_valid("sda:b"));
     g_assert_false(pm_dev_name_valid(NULL));
+    /* the name must stay within 63 characters */
+    g_assert_true(pm_dev_name_valid("ab_012345678901234567890123456789012345678901234567890123456789"));
+    g_assert_false(pm_dev_name_valid("ab_0123456789012345678901234567890123456789012345678901234567890"));
+}
+
+/* ApplyStrategy("none") is accepted on the three loader domains only;
+ * device objects list "none" themselves and need no special case */
+static void test_none_apply_domains(void)
+{
+    g_assert_true(pm_apply_none_is_accepted(PM_KIND_CPU));
+    g_assert_true(pm_apply_none_is_accepted(PM_KIND_CACHE));
+    g_assert_true(pm_apply_none_is_accepted(PM_KIND_IO));
+    g_assert_false(pm_apply_none_is_accepted(PM_KIND_DEVICE));
+    g_assert_false(pm_apply_none_is_accepted(PM_KIND_ROOT));
+}
+
+/* the "unknown" rejection applies to unload-type requests on the CPU
+ * domain only; Cache and global Io have no externally-started state */
+static void test_unknown_rejection(void)
+{
+    g_assert_true(pm_unload_rejected_unknown(PM_KIND_CPU, "unknown"));
+    g_assert_false(pm_unload_rejected_unknown(PM_KIND_CPU, "scx_simple"));
+    g_assert_false(pm_unload_rejected_unknown(PM_KIND_CPU, ""));
+    g_assert_false(pm_unload_rejected_unknown(PM_KIND_CPU, NULL));
+    g_assert_false(pm_unload_rejected_unknown(PM_KIND_CACHE, "unknown"));
+    g_assert_false(pm_unload_rejected_unknown(PM_KIND_IO, "unknown"));
+    g_assert_false(pm_unload_rejected_unknown(PM_KIND_DEVICE, "unknown"));
+}
+
+/* every DBus error the daemon can return keeps its wire name */
+static void test_err_names(void)
+{
+    g_assert_cmpstr(pm_err_name(PM_ERR_NO_SUCH_STRATEGY), ==,
+                    "io.kleinia.Sched1.NoSuchStrategy");
+    g_assert_cmpstr(pm_err_name(PM_ERR_NOT_SUPPORTED), ==,
+                    "io.kleinia.Sched1.NotSupported");
+    g_assert_cmpstr(pm_err_name(PM_ERR_NOT_RUNNING), ==,
+                    "io.kleinia.Sched1.NotRunning");
+    g_assert_cmpstr(pm_err_name(PM_ERR_NO_DEFAULT), ==,
+                    "io.kleinia.Sched1.NoDefault");
+    g_assert_cmpstr(pm_err_name(PM_ERR_NOT_AVAILABLE), ==,
+                    "io.kleinia.Sched1.NotAvailable");
+    g_assert_cmpstr(pm_err_name(PM_ERR_NOT_AUTHORIZED), ==,
+                    "io.kleinia.Sched1.NotAuthorized");
+    g_assert_cmpstr(pm_err_name(PM_ERR_FAILED), ==,
+                    "io.kleinia.Sched1.Failed");
+}
+
+/* equal state must dump to equal text regardless of hash-table
+ * insertion order, so unchanged state never rewrites state.ini */
+static void test_state_dump_deterministic(void)
+{
+    gchar *p1, *p2;
+    GHashTable *io1 = g_hash_table_new_full(g_str_hash, g_str_equal,
+                                            g_free, g_free);
+    GHashTable *io2 = g_hash_table_new_full(g_str_hash, g_str_equal,
+                                            g_free, g_free);
+    gchar *params[] = { "--slice-ms", "20", NULL };
+
+    g_hash_table_insert(io1, g_strdup("sda"), g_strdup("kyber"));
+    g_hash_table_insert(io1, g_strdup("nvme0n1"), g_strdup("mq-deadline"));
+    g_hash_table_insert(io2, g_strdup("nvme0n1"), g_strdup("mq-deadline"));
+    g_hash_table_insert(io2, g_strdup("sda"), g_strdup("kyber"));
+
+    p1 = pm_state_dump("scx_agent", params, "cax_mru", NULL, "iox_fifo", io1);
+    p2 = pm_state_dump("scx_agent", params, "cax_mru", NULL, "iox_fifo", io2);
+    g_assert_nonnull(p1);
+    g_assert_cmpstr(p1, ==, p2);
+    g_free(p1);
+    g_free(p2);
+
+    /* empty device values are omitted from the dump */
+    g_hash_table_remove_all(io1);
+    g_hash_table_insert(io1, g_strdup("sda"), g_strdup(""));
+    p1 = pm_state_dump("", NULL, "", NULL, "", io1);
+    g_assert_null(strstr(p1, "sda"));
+    g_free(p1);
+
+    /* the CPU sentinel "unknown" (scheduler not started by this
+     * daemon) serializes as no strategy, never as a strategy name */
+    p1 = pm_state_dump("unknown", NULL, "", NULL, "", NULL);
+    g_assert_null(strstr(p1, "unknown"));
+    p2 = pm_state_dump("", NULL, "", NULL, "", NULL);
+    g_assert_cmpstr(p1, ==, p2);
+    g_free(p1);
+    g_free(p2);
+
+    g_hash_table_destroy(io1);
+    g_hash_table_destroy(io2);
 }
 
 /* ---------------- misc ---------------- */
@@ -890,6 +984,7 @@ int main(int argc, char **argv)
     g_test_add_func("/sysfs/description", test_device_description);
     g_test_add_func("/state/roundtrip", test_state_roundtrip);
     g_test_add_func("/state/shutdown-write", test_state_shutdown_write);
+    g_test_add_func("/state/dump-deterministic", test_state_dump_deterministic);
     g_test_add_func("/config/defaults", test_config_defaults);
     g_test_add_func("/config/load", test_config_load);
     g_test_add_func("/config/drift", test_config_drift);
@@ -899,6 +994,9 @@ int main(int argc, char **argv)
     g_test_add_func("/io/kernel-scx-io", test_kernel_has_scx_io);
     g_test_add_func("/desc/table", test_descriptions);
     g_test_add_func("/misc/dev-name", test_dev_name_valid);
+    g_test_add_func("/domain/none-apply", test_none_apply_domains);
+    g_test_add_func("/domain/unknown-rejection", test_unknown_rejection);
+    g_test_add_func("/misc/err-names", test_err_names);
     g_test_add_func("/misc/kernel-release", test_kernel_release);
     return g_test_run();
 }

@@ -21,6 +21,15 @@ static gchar *opt_address;
 
 /* ---------------- small helpers ---------------- */
 
+/* reads stay short; state-changing calls may wait up to 300 s for an
+ * interactive polkit authorization inside the daemon, so their client
+ * timeout must exceed that window */
+#define TIMEOUT_READ_MS     25000
+#define TIMEOUT_MUTATE_MS   330000
+
+/* exit codes: 0 ok, 1 connection / remote error, 2 usage,
+ * 3 not authorized, 4 timed out */
+
 static void die(const gchar *fmt, ...)
 {
     va_list ap;
@@ -33,13 +42,37 @@ static void die(const gchar *fmt, ...)
     exit(1);
 }
 
-/* print a GLib remote error as "name: message" */
+/* print a failed call and exit; remote io.kleinia.Sched1 errors print
+ * as "name: message" */
 static void die_gerror(GError *e)
 {
-    const gchar *msg = e->message;
+    const gchar *msg;
 
+    if (!e)
+        die("operation failed (no error details returned)");
+    if (g_error_matches(e, G_IO_ERROR, G_IO_ERROR_TIMED_OUT)) {
+        g_clear_error(&e);
+        fprintf(stderr,
+                "schedmgr: timed out waiting for schedmgrd (is the daemon "
+                "running and responsive?)\n");
+        exit(4);
+    }
+    msg = e->message;
     if (g_str_has_prefix(msg, "GDBus.Error:"))
         msg += strlen("GDBus.Error:");
+    if (g_str_has_prefix(msg, PM_ERR_PREFIX "NotAuthorized")) {
+        const gchar *reason = msg + strlen(PM_ERR_PREFIX "NotAuthorized");
+
+        if (*reason == ':')
+            reason++;
+        while (*reason == ' ')
+            reason++;
+        fprintf(stderr, "schedmgr: not authorized: %s\n",
+                *reason ? reason : "authorization was denied");
+        fprintf(stderr, "schedmgr: changing scheduling policies requires "
+                "polkit authorization for action %s\n", PM_POLKIT_ACTION);
+        exit(3);
+    }
     die("%s", msg);
 }
 
@@ -47,17 +80,28 @@ static void die_usage(void);
 
 static GVariant *dbus_call(const gchar *path, const gchar *iface,
                            const gchar *method, GVariant *params,
-                           const GVariantType *reply)
+                           const GVariantType *reply, guint timeout_ms)
 {
     GError *e = NULL;
     GVariant *r;
 
     r = g_dbus_connection_call_sync(conn, PM_BUS_NAME, path, iface, method,
                                     params, reply, G_DBUS_CALL_FLAGS_NONE,
-                                    120000, NULL, &e);
+                                    timeout_ms, NULL, &e);
     if (!r)
         die_gerror(e);
     return r;
+}
+
+/* dbus_call for methods that return nothing */
+static void dbus_call_void(const gchar *path, const gchar *iface,
+                           const gchar *method, GVariant *params,
+                           guint timeout_ms)
+{
+    GVariant *r = dbus_call(path, iface, method, params,
+                            G_VARIANT_TYPE("()"), timeout_ms);
+
+    g_variant_unref(r);
 }
 
 static GVariant *get_prop_v(const gchar *path, const gchar *iface,
@@ -67,7 +111,7 @@ static GVariant *get_prop_v(const gchar *path, const gchar *iface,
 
     r = dbus_call(path, PM_IFACE_PROPS, "Get",
                   g_variant_new("(ss)", iface, name),
-                  G_VARIANT_TYPE("(v)"));
+                  G_VARIANT_TYPE("(v)"), TIMEOUT_READ_MS);
     child = g_variant_get_child_value(r, 0);
     v = g_variant_get_variant(child);
     g_variant_unref(child);
@@ -109,6 +153,7 @@ static gchar **get_prop_as(const gchar *path, const gchar *iface,
     const gchar *const *sv = g_variant_get_strv(v, NULL);
     gchar **s = g_strdupv((gchar **)sv);
 
+    g_free((gpointer)sv);
     g_variant_unref(v);
     return s;
 }
@@ -216,7 +261,7 @@ static void cmd_status(void)
 static void cmd_list_path(const gchar *path, const gchar *label)
 {
     GVariant *r = dbus_call(path, PM_IFACE_POLICY, "ListStrategies", NULL,
-                            G_VARIANT_TYPE("(a(ss))"));
+                            G_VARIANT_TYPE("(a(ss))"), TIMEOUT_READ_MS);
     GVariant *arr = g_variant_get_child_value(r, 0);
     gsize n = g_variant_n_children(arr), i;
 
@@ -247,16 +292,17 @@ static void cmd_apply(const gchar *dom, const gchar *name, gchar **params)
     const gchar *label = dom;
 
     if (params && params[0]) {
-        dbus_call(path, PM_IFACE_POLICY, "ApplyStrategyWithParams",
-                  g_variant_new("(s^as)", name, params), G_VARIANT_TYPE("()"));
+        dbus_call_void(path, PM_IFACE_POLICY, "ApplyStrategyWithParams",
+                       g_variant_new("(s^as)", name, params),
+                       TIMEOUT_MUTATE_MS);
         {
             gchar *j = g_strjoinv(" ", params);
             printf("%s: applied '%s' (params: %s)\n", label, name, j);
             g_free(j);
         }
     } else {
-        dbus_call(path, PM_IFACE_POLICY, "ApplyStrategy",
-                  g_variant_new("(s)", name), G_VARIANT_TYPE("()"));
+        dbus_call_void(path, PM_IFACE_POLICY, "ApplyStrategy",
+                       g_variant_new("(s)", name), TIMEOUT_MUTATE_MS);
         printf("%s: applied '%s'\n", label, name);
     }
     g_free(path);
@@ -266,8 +312,8 @@ static void cmd_device_apply(const gchar *dev, const gchar *sched)
 {
     gchar *path = device_obj_path(dev);
 
-    dbus_call(path, PM_IFACE_POLICY, "ApplyStrategy",
-              g_variant_new("(s)", sched), G_VARIANT_TYPE("()"));
+    dbus_call_void(path, PM_IFACE_POLICY, "ApplyStrategy",
+                   g_variant_new("(s)", sched), TIMEOUT_MUTATE_MS);
     printf("io/%s: applied '%s'\n", dev, sched);
     g_free(path);
 }
@@ -277,7 +323,7 @@ static void cmd_domain_simple(const gchar *dom, const gchar *method,
 {
     gchar *path = domain_obj_path(dom);
 
-    dbus_call(path, PM_IFACE_POLICY, method, NULL, G_VARIANT_TYPE("()"));
+    dbus_call_void(path, PM_IFACE_POLICY, method, NULL, TIMEOUT_MUTATE_MS);
     printf("%s: %s\n", dom, action);
     g_free(path);
 }
@@ -287,8 +333,8 @@ static void cmd_stop(const gchar *dom, const gchar *dev)
     if (dev) {
         gchar *path = device_obj_path(dev);
 
-        dbus_call(path, PM_IFACE_POLICY, "StopStrategy", NULL,
-                  G_VARIANT_TYPE("()"));
+        dbus_call_void(path, PM_IFACE_POLICY, "StopStrategy", NULL,
+                       TIMEOUT_MUTATE_MS);
         printf("io/%s: stopped (default scheduler restored)\n", dev);
         g_free(path);
     } else {
@@ -301,8 +347,8 @@ static void cmd_restart(const gchar *dom, const gchar *dev)
     if (dev) {
         gchar *path = device_obj_path(dev);
 
-        dbus_call(path, PM_IFACE_POLICY, "RestartStrategy", NULL,
-                  G_VARIANT_TYPE("()"));
+        dbus_call_void(path, PM_IFACE_POLICY, "RestartStrategy", NULL,
+                       TIMEOUT_MUTATE_MS);
         printf("io/%s: restarted\n", dev);
         g_free(path);
     } else {
@@ -316,8 +362,8 @@ static void cmd_default(const gchar *dom, const gchar *dev)
     gchar *label = dev ? g_strdup_printf("io/%s", dev) : g_strdup(dom);
     gchar *def = get_prop_s(path, PM_IFACE_POLICY, "DefaultStrategy");
 
-    dbus_call(path, PM_IFACE_POLICY, "RestoreDefault", NULL,
-              G_VARIANT_TYPE("()"));
+    dbus_call_void(path, PM_IFACE_POLICY, "RestoreDefault", NULL,
+                   TIMEOUT_MUTATE_MS);
     printf("%s: applied default '%s'\n", label, (def && *def) ? def : "");
     g_free(path);
     g_free(label);
@@ -359,8 +405,8 @@ static void cmd_sim_hotplug(const gchar *action, const gchar *dev)
     g_free(backend);
     if (strcmp(action, "add") != 0 && strcmp(action, "remove") != 0)
         die("sim-hotplug action must be 'add' or 'remove'");
-    dbus_call(PM_ROOT_PATH, PM_IFACE_SIM, "Hotplug",
-              g_variant_new("(ss)", action, dev), G_VARIANT_TYPE("()"));
+    dbus_call_void(PM_ROOT_PATH, PM_IFACE_SIM, "Hotplug",
+                   g_variant_new("(ss)", action, dev), TIMEOUT_READ_MS);
     printf("sim: device %s '%s'\n",
            strcmp(action, "add") == 0 ? "added" : "removed", dev);
 }
@@ -390,8 +436,8 @@ static void cmd_sim_available(const gchar *what, const gchar *onoff)
     else
         die("sim-available: state must be 'on' or 'off'");
 
-    dbus_call(PM_ROOT_PATH, PM_IFACE_SIM, "SetAvailable",
-              g_variant_new("(sb)", obj, avail), G_VARIANT_TYPE("()"));
+    dbus_call_void(PM_ROOT_PATH, PM_IFACE_SIM, "SetAvailable",
+                   g_variant_new("(sb)", obj, avail), TIMEOUT_READ_MS);
     printf("sim: %s available=%s\n", what, avail ? "yes" : "no");
 }
 
@@ -574,7 +620,15 @@ int main(int argc, char **argv)
         conn = g_bus_get_sync(opt_session ? G_BUS_TYPE_SESSION
                                           : G_BUS_TYPE_SYSTEM, NULL, &e);
     if (!conn) {
-        fprintf(stderr, "schedmgr: cannot connect: %s\n", e->message);
+        if (opt_address)
+            fprintf(stderr, "schedmgr: cannot connect to %s: %s\n",
+                    opt_address,
+                    e && e->message ? e->message : "unknown error");
+        else
+            fprintf(stderr, "schedmgr: cannot connect to the %s bus: %s\n",
+                    opt_session ? "session" : "system",
+                    e && e->message ? e->message : "unknown error");
+        g_clear_error(&e);
         return 1;
     }
 

@@ -3,14 +3,19 @@
 # Copyright (c) 2026 The Kleinia Authors
 #
 # run.sh — GNOME Shell 扩展的 gjs 测试入口：在一条私有 session 总线上依次运行
-#   client-test.js   mock-schedmgrd.py 提供 io.kleinia.SchedMgr 时的客户端层测试
-#   focus-test.js    FocusPublisher 广播 io.kleinia.Focus1 的测试
+#   client-test.js      app/mock-schedmgrd.py 提供 io.kleinia.SchedMgr 时的客户端层测试
+#   focus-test.js       FocusPublisher 广播 io.kleinia.Focus1 的测试
+#   indicator-test.js   扩展指示器（extension.js）对 daemon 重启 / 错误分类 /
+#                       失败提示持久 / disable 清理的行为——需要 Mutter 的
+#                       Meta typelib（gi://Meta）；本脚本自动发现并经
+#                       GI_TYPELIB_PATH 提供给 gjs，缺失时以失败退出并给
+#                       出安装包名
 #
-# 私有总线按下面的顺序取第一个可用的，都不可用时打印 SKIPPED 并退出 0：
+# 私有总线按下面的顺序取第一个可用的，都不可用时以失败退出（不静默跳过）：
 #   1. dbus-run-session                               完全私有的 session 总线
 #   2. 套接字激活的 dbus-broker-launch --scope user   宿主只有 dbus-broker 时
 #   3. python3 Gio.TestDBus                           经 GLib 起 PATH 上的 dbus-daemon
-# 没有 gjs 时同样打印 SKIPPED 并退出 0（没有解释器，两个测试都无从跑起）。
+# 没有 gjs 时同样以失败退出（没有解释器，测试无从跑起）。
 #
 # 测试进程一律以 GIO_USE_VFS=local 运行。GIO 默认会经 session 总线找 GVFS 守护
 # 进程，在私有总线上这次激活永远等不到（每次启动白等 25 秒）；而
@@ -23,6 +28,8 @@ set -u
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 SELF="$SCRIPT_DIR/$(basename "$0")"
+REPO_DIR="$(cd "$SCRIPT_DIR/../.." && pwd)"
+MOCK="$REPO_DIR/app/mock-schedmgrd.py"
 # 外层调用用它放总线套接字，--inner 调用用它放 mock 守护进程的日志
 TMP_DIR="$(mktemp -d /tmp/schedmgr-ext-test-XXXXXX)" || {
     echo "run.sh: FAIL: cannot create a temp dir under /tmp"
@@ -107,19 +114,54 @@ wait_mock()
     return 1
 }
 
+# 指示器测试对 gi://Meta 做一次真实 import（临时 ESM 模块；gjs -c 的脚本
+# 模式不走 ESM 解析），作为 typelib 可用性的探测
+meta_probe()
+{
+    gjs -m "$TMP_DIR/meta-probe.mjs" >/dev/null 2>&1
+}
+
+# 在发行版的标准库目录下发现装着 Meta-<N>.typelib 的 mutter 私有目录
+# （Debian/Ubuntu 是 /usr/lib/<triplet>/mutter-<N>/，Fedora 是
+# /usr/lib64/mutter-<N>/；typelib 文件与目录同版本号）。ABI 号不进本脚本，
+# mutter 升级换目录后无需改动；同机残留多份 ABI 时取号最大的一份。
+find_meta_typelib_dir()
+{
+    shopt -s nullglob
+    local candidates=(
+        /usr/lib/*/mutter-*/Meta-*.typelib
+        /usr/lib/mutter-*/Meta-*.typelib
+        /usr/lib64/mutter-*/Meta-*.typelib
+    )
+    shopt -u nullglob
+    local best="" best_n=-1 c n
+    for c in "${candidates[@]}"; do
+        n="${c%/Meta-*.typelib}"
+        n="${n##*/mutter-}"
+        case "$n" in
+            ''|*[!0-9]*) continue ;;
+        esac
+        if [ "$n" -gt "$best_n" ]; then
+            best_n=$n
+            best="${c%/Meta-*.typelib}"
+        fi
+    done
+    printf '%s' "$best"
+}
+
 run_inner()
 {
-    local rc_client=0 rc_focus=0
+    local rc_client=0 rc_focus=0 rc_indicator=0
 
-    python3 "$SCRIPT_DIR/mock-schedmgrd.py" --session >"$MOCK_LOG" 2>&1 &
+    python3 "$MOCK" >"$MOCK_LOG" 2>&1 &
     MOCK_PID=$!
-    # 挂死兜底由两个测试文件自带的看门狗负责（超时退出码 2）。这里不另包
+    # 挂死兜底由各测试文件自带的看门狗负责（超时退出码 2）。这里不另包
     # timeout：它会把 gjs 放进另一个进程组，终端的 Ctrl-C 就到不了 gjs。
     if wait_mock; then
         gjs -m "$SCRIPT_DIR/client-test.js"
         rc_client=$?
     else
-        echo "run.sh: mock-schedmgrd did not come up:"
+        echo "run.sh: FAIL: app/mock-schedmgrd.py did not come up:"
         cat "$MOCK_LOG"
         rc_client=1
     fi
@@ -130,9 +172,72 @@ run_inner()
     gjs -m "$SCRIPT_DIR/focus-test.js"
     rc_focus=$?
 
+    # 指示器测试需要 Mutter 的 Meta typelib（extension.js 硬导入 gi://Meta）。
+    # 它不在 gjs 的默认 introspection 目录里，而是随 mutter ABI 放在私有库
+    # 目录下：先直接探测，失败时自动发现并把目录加进 GI_TYPELIB_PATH 再探
+    # 一次；仍不可用就以失败退出并说明缺什么、怎么装，绝不静默跳过。
+    cat >"$TMP_DIR/meta-probe.mjs" <<'EOF'
+import Meta from 'gi://Meta';
+EOF
+    if ! meta_probe; then
+        meta_dir="$(find_meta_typelib_dir)"
+        if [ -n "$meta_dir" ]; then
+            export GI_TYPELIB_PATH="${GI_TYPELIB_PATH:+$GI_TYPELIB_PATH:}$meta_dir"
+        fi
+    fi
+    if ! meta_probe; then
+        echo "run.sh: FAIL: the Mutter typelib (gi://Meta, imported by extension.js) is not available to gjs — the indicator test cannot run"
+        echo "run.sh: install it with: Fedora: dnf install mutter; Debian/Ubuntu: apt install gir1.2-mutter-<ABI> (Ubuntu 24.04: gir1.2-mutter-14, Ubuntu 26.10: gir1.2-mutter-51)"
+        echo "run.sh: the typelib lives in the private mutter-<ABI> library dir; this script adds it to GI_TYPELIB_PATH automatically once the package is installed"
+        rc_indicator=1
+        echo "run.sh: client-test rc=$rc_client, focus-test rc=$rc_focus, indicator-test rc=$rc_indicator"
+        return 1
+    fi
+    for tool in glib-compile-resources glib-compile-schemas; do
+        if ! command -v "$tool" >/dev/null 2>&1; then
+            echo "run.sh: FAIL: $tool is not installed (part of the GLib tooling, needed to load the shell stubs)"
+            rc_indicator=1
+            echo "run.sh: client-test rc=$rc_client, focus-test rc=$rc_focus, indicator-test rc=$rc_indicator"
+            return 1
+        fi
+    done
+    # 桩模块伪装 GNOME Shell 的 resource:// 布局；gsettings 走 keyfile
+    # 后端 + 临时目录，与真实桌面互不相扰
+    glib-compile-resources --sourcedir="$SCRIPT_DIR" \
+        --target="$TMP_DIR/stubs.gresource" \
+        "$SCRIPT_DIR/shell-stubs.gresource.xml" \
+        >"$TMP_DIR/gresource.log" 2>&1 || {
+        echo "run.sh: FAIL: cannot compile the shell stubs gresource:"
+        cat "$TMP_DIR/gresource.log"
+        rc_indicator=1
+        echo "run.sh: client-test rc=$rc_client, focus-test rc=$rc_focus, indicator-test rc=$rc_indicator"
+        return 1
+    }
+    mkdir -p "$TMP_DIR/config"
+    SCHEMA_DIR="$TMP_DIR/schemas"
+    mkdir -p "$SCHEMA_DIR"
+    glib-compile-schemas --targetdir="$SCHEMA_DIR" \
+        "$SCRIPT_DIR/../schedmgr@kleinia.io/schemas" \
+        >"$TMP_DIR/schema.log" 2>&1 || {
+        echo "run.sh: FAIL: cannot compile the extension schemas:"
+        cat "$TMP_DIR/schema.log"
+        rc_indicator=1
+        echo "run.sh: client-test rc=$rc_client, focus-test rc=$rc_focus, indicator-test rc=$rc_indicator"
+        return 1
+    }
+    GIO_USE_VFS=local \
+    PROBE_GRESOURCE="$TMP_DIR/stubs.gresource" \
+    PROBE_EXT_DIR="$SCRIPT_DIR/../schedmgr@kleinia.io" \
+    MOCK_PATH="$MOCK" \
+    GSETTINGS_BACKEND=keyfile \
+    GSETTINGS_SCHEMA_DIR="$SCHEMA_DIR" \
+    XDG_CONFIG_HOME="$TMP_DIR/config" \
+        gjs -m "$SCRIPT_DIR/indicator-test.js"
+    rc_indicator=$?
+
     echo
-    echo "run.sh: client-test rc=$rc_client, focus-test rc=$rc_focus"
-    [ "$rc_client" -eq 0 ] && [ "$rc_focus" -eq 0 ]
+    echo "run.sh: client-test rc=$rc_client, focus-test rc=$rc_focus, indicator-test rc=$rc_indicator"
+    [ "$rc_client" -eq 0 ] && [ "$rc_focus" -eq 0 ] && [ "$rc_indicator" -eq 0 ]
 }
 
 main()
@@ -143,8 +248,12 @@ main()
     fi
 
     if ! command -v gjs >/dev/null 2>&1; then
-        echo "run.sh: SKIPPED — gjs is not installed"
-        exit 0
+        echo "run.sh: FAIL: gjs is not installed — the extension tests cannot run"
+        exit 1
+    fi
+    if [ ! -f "$MOCK" ]; then
+        echo "run.sh: FAIL: $MOCK is missing"
+        exit 1
     fi
 
     if command -v dbus-run-session >/dev/null 2>&1; then
@@ -197,9 +306,10 @@ PYEOF
         exit $?
     fi
 
-    echo "run.sh: SKIPPED — no private session bus available"
-    echo "run.sh:        (dbus-run-session, dbus-broker-launch or dbus-daemon)"
-    exit 0
+    echo "run.sh: FAIL: no private session bus available"
+    echo "run.sh:        install dbus-run-session (dbus-tools / dbus-broker) or"
+    echo "run.sh:        dbus-broker-launch + python3, or dbus-daemon for Gio.TestDBus"
+    exit 1
 }
 
 main "$@"

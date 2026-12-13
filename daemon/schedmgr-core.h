@@ -25,7 +25,6 @@
 #define PM_IFACE_INTROSPECT  "org.freedesktop.DBus.Introspectable"
 #define PM_IFACE_PEER        "org.freedesktop.DBus.Peer"
 #define PM_ERR_PREFIX        "io.kleinia.Sched1."
-#define PM_BUS_NAME_SIM      "schedmgrd"
 
 #define PM_POLKIT_ACTION     "io.kleinia.schedmgr.apply"
 #define PM_POLKIT_BUS        "org.freedesktop.PolicyKit1"
@@ -38,7 +37,23 @@
 #ifndef PM_SYSFS_ROOT
 #define PM_SYSFS_ROOT        "/sys"
 #endif
-#define PM_SCHED_EXT_STATE   "/sys/kernel/sched_ext/state"
+
+/* PM_LOCALE_DIR can be overridden at compile time (-DPM_LOCALE_DIR=...)
+ * to match the install prefix, like PM_SYSFS_ROOT; production builds use
+ * the system locale tree.  The daemon binds PM_GETTEXT_DOMAIN under this
+ * directory at startup, so translations are read from
+ * <PM_LOCALE_DIR>/<lang>/LC_MESSAGES/kleinia-schedmgrd.mo. */
+#ifndef PM_LOCALE_DIR
+#define PM_LOCALE_DIR        "/usr/share/locale"
+#endif
+
+/* gettext domain of the daemon's user-visible data strings (object
+ * descriptions, status messages, strategy descriptions); the template and
+ * translations live in daemon/locale/.  DBus error messages, log output
+ * and CLI output stay untranslated: clients classify failures by the
+ * error message body (for example "another strategy operation is in
+ * progress"), so those strings must never change. */
+#define PM_GETTEXT_DOMAIN    "kleinia-schedmgrd"
 
 /* ---- error domain ---- */
 typedef enum {
@@ -47,6 +62,7 @@ typedef enum {
     PM_ERR_NOT_RUNNING,
     PM_ERR_NO_DEFAULT,
     PM_ERR_NOT_AVAILABLE,
+    PM_ERR_NOT_AUTHORIZED,   /* polkit denied, dismissed or unusable */
     PM_ERR_FAILED,
 } PmErrCode;
 
@@ -57,8 +73,6 @@ const gchar *pm_err_name(PmErrCode code);   /* full DBus error name */
 /* ---- configuration (GKeyFile) ---- */
 typedef struct {
     gchar *sched_dirs;        /* colon-separated, default /usr/bin */
-    gchar *cache_policy_dir;  /* legacy v1 key, still parsed; default
-                               * /usr/lib/kleinia/schedmgr/cache-policies */
     gchar *state_dir;         /* default /var/lib/kleinia/schedmgr */
     gint   io_poll_sec;       /* default 5 */
     gchar *io_skip;           /* comma-separated prefixes, default "zram,loop" */
@@ -91,6 +105,15 @@ typedef struct {
 } PmState;
 
 void pm_state_load(PmState *st, const gchar *state_dir);
+/* serialize persisted state exactly as pm_state_save() writes it; the
+ * device table is sorted so equal content always dumps to equal text
+ * (callers compare dumps to skip unchanged writes).  Never returns
+ * NULL; freshly dumped text is owned by the caller. */
+gchar *pm_state_dump(const gchar *cpu_strategy, gchar **cpu_params,
+                     const gchar *cache_strategy, gchar **cache_params,
+                     const gchar *io_global, GHashTable *io);
+gboolean pm_state_save_text(const gchar *state_dir, const gchar *text,
+                            GError **error);
 gboolean pm_state_save(const gchar *state_dir,
                        const gchar *cpu_strategy, gchar **cpu_params,
                        const gchar *cache_strategy, gchar **cache_params,
@@ -117,10 +140,13 @@ gchar *pm_path_size(const gchar *sys_root, const gchar *dev);
 gchar *pm_device_description(const gchar *sys_root, const gchar *dev);
 gchar *pm_read_sched_ext_state(const gchar *sys_root);  /* NULL if absent */
 
-/* ---- v2 domain helpers ---- */
+/* ---- domain helpers ---- */
 /* discover <prefix>* executables under a colon-separated dir list;
  * returns a sorted, de-duplicated GPtrArray of file names (g_free) */
 GPtrArray *pm_scan_prefix_exes(const gchar *dirs_csv, const gchar *prefix);
+/* StatusMessage of a device sitting on the scx_io elevator while no
+ * global iox_* policy loader runs; gettext-translated user-visible data */
+const gchar *pm_iox_no_loader_message(void);
 /* effective per-device strategy: elevator != scx_io -> elevator;
  * scx_io -> running global iox name, or "scx_io" when no loader runs
  * (*no_loader_out set) */
@@ -162,10 +188,34 @@ typedef enum {
     PM_KIND_DEVICE,
 } PmObjKind;
 
+/* ApplyStrategy("none") is valid on every loader domain — Cpu, Cache
+ * and the global Io policy — and means "no strategy running", whether
+ * or not the domain's strategy list contains it; device objects are
+ * not covered ("none" is a regular entry of their elevator list) */
+gboolean pm_apply_none_is_accepted(PmObjKind kind);
+/* unload-type requests (StopStrategy, or ApplyStrategy("none")) on the
+ * CPU domain must be rejected while the current scheduler is the
+ * "unknown" sentinel: it was not started by this daemon, so it can be
+ * neither signalled nor honestly reported as unloaded.  Cache and the
+ * global Io policy have no such externally-started state. */
+gboolean pm_unload_rejected_unknown(PmObjKind kind, const gchar *current);
+
 /* completion of an async backend operation.
- * confirmed == "" means "no strategy active" (stop succeeded);
- * confirmed is BORROWED (callee must not free it), params and error
- * are owned by the callee (g_strfreev / g_error_free). */
+ * confirmed == "" means "no strategy active" (a stop, or an apply of
+ * "none", succeeded); confirmed is BORROWED (the callee must not free
+ * it), params and error are owned by the callee (g_strfreev /
+ * g_error_free).
+ *
+ * Failure semantics: a backend or loader failure that happens after a
+ * request was accepted makes the completion handler emit StrategyFailed
+ * (attempted strategy + reason) and return the method error.  If such a
+ * failure leaves no strategy running where one ran before, the backend
+ * switches the object to "" via pm_obj_set_current() AFTER calling
+ * done(), so observers always see StrategyFailed before the matching
+ * StrategyChanged("").  Validation failures (unknown strategy,
+ * unavailable domain, missing default, ...) and authorization failures
+ * never reach the backend: they only return a method error and emit no
+ * signal. */
 typedef void (*PmDoneFn)(PmApp *app, PmObj *o, const gchar *confirmed,
                          gchar **params, GError *error, gpointer user_data);
 
@@ -206,6 +256,10 @@ struct _PmObj {
     gchar      *default_strategy;
     gchar      *raw;             /* devices: raw sysfs elevator (backend use) */
     GPtrArray  *regs;            /* PmReg */
+    gboolean    op_busy;         /* an authorization or strategy operation
+                                  * is in flight on this object; further
+                                  * state-changing calls fail fast instead
+                                  * of queueing behind it */
     gboolean    dead;            /* removed from the tree */
     gpointer    priv;            /* backend private data */
 };
@@ -225,6 +279,14 @@ struct _PmApp {
 
     gboolean     session_bus;     /* --session */
     gchar       *kernel_release;
+
+    /* bus ownership: used to log and to report the exact exit reason */
+    gboolean     name_acquired;   /* the bus name was acquired */
+    gboolean     bus_closed;      /* the bus connection reported "closed" */
+    gint         exit_code;       /* 0 = clean shutdown, 1 = bus/name loss */
+    gchar       *state_cache;     /* last state.ini content written, or
+                                   * NULL when nothing was written yet;
+                                   * equal dumps skip the disk write */
 
     PmObj       *root;
     PmObj       *cpu;

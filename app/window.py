@@ -2,31 +2,30 @@
 # -*- coding: utf-8 -*-
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 The Kleinia Authors
-"""window.py — io.kleinia.SchedMgr 主窗口（Adw.PreferencesWindow，2026-10 改版）。
+"""window.py — io.kleinia.SchedMgr 主窗口（Adw.PreferencesWindow）。
 
 要点：
   * 三页：CPU 调度器 / 页缓存 / 磁盘 IO，页面用 PreferencesWindow.add()
-    —— add() 是 PreferencesWindow 在 Adw 1.4~1.10 全程唯一且未删除的加页 API
-    （add_paged 是 1.5+ AdwPreferencesDialog 的 API，PreferencesWindow 并无此符号）。
+    —— PreferencesWindow 只有 add() 这一加页方法（add_paged 属于
+    AdwPreferencesDialog，1.5+ 才有，PreferencesWindow 上并不存在）。
   * 顶部两条横幅：常驻 sim 模式横幅（Backend=="sim"，不可关闭）+ 错误横幅
-    （可关闭）；PreferencesWindow 无 banner 槽位，这里用
+    （可关闭、8 秒后自动收起）；PreferencesWindow 无 banner 槽位，这里用
     AdwWindow.get_content()/set_content() 把内部内容保守地移入
     Gtk.Box{sim_banner, error_banner, Stack{原内容, StatusPage}}；失败则回退仅 Toast。
   * daemon 不在总线：Stack 切到 AdwStatusPage “服务未运行”。
   * 所有刷新由 SchedMgrClient 的 GObject 信号驱动（禁止轮询），含别处变更跟随。
-  * 操作成功 → AdwToast（客户端新增 "action-done" 信号，向后兼容）；
-    失败 → Banner + Toast（polkit 拒绝文案在客户端做友好映射）。
+  * 操作成功 → AdwToast（客户端的 "action-done" 信号）；
+    失败 → 仅错误横幅（带 daemon 的原因，不重复弹 Toast）；
   * busy 防连点：方法调用期间相关面板按钮（与组合框）insensitive，
-    完成/出错即恢复。
+    完成/出错/超时即恢复。
 
-2026-10-28 i18n + 深色 + 图标改造：
+文案与样式：
   * 文案英文源串 + gettext（i18n._）；zh_CN 翻译在 locale/ 下编译为 .mo。
-  * 深色模式：不调用 StyleManager.set_color_scheme（保持默认跟随系统
-    color-scheme）；sim 横幅原先的自定义黄色 CSS（CssProvider 提供底色）已
-    移除——Adw.Banner 没有官方 warning/error 样式类，任何自绘颜色都无法
-    保证随深浅色正确，改用默认横幅样式（全部配色交给 libadwaita）。
+  * 深色模式跟随系统：不调用 StyleManager.set_color_scheme；横幅一律用
+    Adw.Banner 默认样式——它没有官方 warning/error 样式类，任何自绘底色
+    都无法保证深浅色主题下都正确，配色全部交给 libadwaita。
   * 窗口图标：set_icon_name 前经 pages.window_icon_name() 做 has_icon 校验，
-    缺失则不设置并 log（根治顶部红色 image-missing 占位）；同时把
+    缺失则不设置并 log（避免 GTK 渲染红色 image-missing 占位）；同时把
     <app>/icons 加入图标主题搜索路径（源码运行的零安装兜底）。
 """
 
@@ -39,10 +38,10 @@ import gi
 
 try:
     gi.require_version("Adw", "1.0")
-except ValueError:  # 新 typelib 工具链（如本机 libadwaita 1.10）版本号注册为 "1"
+except ValueError:  # 新 typelib 注册的 Adw 版本号可能是 "1" 而不是 "1.0"，两种都试
     gi.require_version("Adw", "1")
 gi.require_version("Gtk", "4.0")
-from gi.repository import Gtk, Adw  # noqa: E402
+from gi.repository import Gtk, Adw, GLib  # noqa: E402
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 if _HERE not in sys.path:
@@ -53,7 +52,8 @@ import pages  # noqa: E402
 
 
 def _load_schedmgr_client():
-    """按规格文件名为 schedmgr-client.py（连字符无法直接 import），用 importlib 装载。"""
+    """装载 schedmgr-client.py：文件名含连字符无法直接 import，
+    用 importlib 按路径装载并缓存进 sys.modules（重复调用复用同一模块）。"""
     if "schedmgr_client" in sys.modules:
         return sys.modules["schedmgr_client"]
     path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "schedmgr-client.py")
@@ -74,19 +74,22 @@ DOMAIN_LABELS = {"cpu": _("CPU Scheduler"),
                  "io": _("Global IO Policy")}
 
 STOP_CONFIRM_BODY = {
-    # v2：内核默认调度类为 EEVDF（Linux 6.6 起，无 CFS）
+    # 内核默认调度类为 EEVDF（Linux 6.6 起，无 CFS）
     "cpu": _("This will stop the running sched_ext policy on the CPU "
              "scheduler and fall back to EEVDF, the kernel's default "
              "scheduling class. Stop it?"),
     "cache": _("This will stop the page cache policy and return to the "
                "kernel's default behavior. Stop it?"),
-    # v2：停全局 iox 加载器；设备 scx_io elevator 不自动回退
+    # 停全局 iox 加载器；设备 scx_io elevator 不自动回退
     "io": _("This will stop the global eBPF IO policy loader. Devices "
             "already switched to the scx_io elevator stay on it. Stop it?"),
 }
 
 SIM_BANNER_TEXT = _("Simulation Mode — all operations only affect demo "
                     "data; the real system is not modified")
+
+# 错误横幅自动收起的延时：横幅保留失败原因供阅读，但不要求手动关闭
+ERROR_BANNER_HIDE_MS = 8000
 
 
 def _kind_of(target):
@@ -108,7 +111,8 @@ class SchedMgrWindow(Adw.PreferencesWindow):
             self.set_icon_name(icon_name)
 
         self._device_groups = {}   # object path -> pages.DevicePanel
-        self._banner = None        # 错误横幅（可关闭）
+        self._banner = None        # 错误横幅（可关闭，自动收起）
+        self._banner_hide_id = 0
         self._sim_banner = None    # sim 常驻横幅
         self._stack = None
         self._status_page = None
@@ -120,7 +124,8 @@ class SchedMgrWindow(Adw.PreferencesWindow):
         # ---- 客户端（先建，UI 信号稍后连接）----
         self.client = SchedMgrClient(bus_type)
 
-        # ---- 页面（状态组在首位，见 pages.py）----
+        # ---- 页面构建（每页内状态组 / 操作组 / 服务信息组的顺序由
+        # pages.make_cpu_page / make_cache_page / make_io_page 组装）----
         self.add(pages.make_cpu_page(self, self.client))
         self.add(pages.make_cache_page(self, self.client))
         self.add(pages.make_io_page(self, self.client))
@@ -171,9 +176,8 @@ class SchedMgrWindow(Adw.PreferencesWindow):
                 title=_("Service Not Running"),
                 description=(
                     _("%s is not on the %s bus.\n\n"
-                      "Start kleinia-schedmgrd.service (system bus), or run "
-                      "mock-schedmgrd.py on the session bus for testing.")
-                    % (BUS_NAME, self.client.bus_label)))
+                      "Start kleinia-schedmgrd.service, then reopen this "
+                      "window.") % (BUS_NAME, self.client.bus_label)))
 
             box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
             box.append(sim_banner)
@@ -198,7 +202,24 @@ class SchedMgrWindow(Adw.PreferencesWindow):
             self._status_page = None
 
     def _on_banner_dismissed(self, banner):
+        self._cancel_banner_autohide()
         banner.set_revealed(False)
+
+    def _arm_banner_autohide(self):
+        self._cancel_banner_autohide()
+        self._banner_hide_id = GLib.timeout_add(ERROR_BANNER_HIDE_MS,
+                                                self._banner_autohide)
+
+    def _cancel_banner_autohide(self):
+        if self._banner_hide_id:
+            GLib.source_remove(self._banner_hide_id)
+            self._banner_hide_id = 0
+
+    def _banner_autohide(self):
+        self._banner_hide_id = 0
+        if self._banner is not None:
+            self._banner.set_revealed(False)
+        return GLib.SOURCE_REMOVE
 
     # ------------------------------------------------------------------
     # Toast / Banner / 确认对话框
@@ -209,11 +230,15 @@ class SchedMgrWindow(Adw.PreferencesWindow):
         self.add_toast(toast)
 
     def _show_error(self, text):
-        """DBus 错误 -> 顶部错误 AdwBanner + AdwToast（带 daemon 的 reason）。"""
-        self._toast(text)
+        """错误提示走单一通道：顶部错误 AdwBanner（带 daemon 原因），
+        8 秒自动收起；横幅安装失败（保守回退模式）时用 Toast 兜底。
+        同一错误不再同时弹 Toast——双通道重复展示同一文案只会互相遮盖。"""
         if self._banner is not None:
             self._banner.set_title(text)
             self._banner.set_revealed(True)
+            self._arm_banner_autohide()
+        else:
+            self._toast(text)
 
     def _confirm(self, heading, body, accept_label, appearance, callback):
         """变更确认对话框（Adw.MessageDialog，Adw 1.2 起可用，保守 API）。"""
@@ -285,14 +310,17 @@ class SchedMgrWindow(Adw.PreferencesWindow):
 
     # ------------------------------------------------------------------
     # 面板动作（应用 / 重启 / 停止 / 恢复默认 / 设备应用 / 批量）
-    # 应用、重启、恢复默认 = 直接执行 + Toast；仅停止需确认；批量都确认。
+    # 应用（非 none）/ 重启 / 恢复默认直接执行 + Toast；停止与运行中的
+    # none 应用需确认；批量一律确认。
     # ------------------------------------------------------------------
     def panel_apply(self, panel):
+        domain = panel.domain
         name = panel.ops.combo.selected_name()
         if name is None:
             return
         params = None
-        if panel.domain == "cpu":
+        if panel.domain == "cpu" and name != "none":
+            # none = 回到内核默认，不接受参数（daemon 会拒绝 none+参数组合）
             text = panel.params_text()
             if text:
                 try:
@@ -300,19 +328,30 @@ class SchedMgrWindow(Adw.PreferencesWindow):
                 except ValueError as err:
                     self._show_error(_("Invalid parameters: %s") % err)
                     return
-        target = panel.domain
-        self._busy_add(target)
-        self.client.apply(target, name, params,
-                          context="apply:%s:%s" % (target, name))
+        if name == "none" and panel.ops.is_running():
+            # 选 none = 卸载运行中的策略回到内核默认，与 Stop 同一破坏性，
+            # 走同一确认，避免绕过“停止需确认”直接把策略停掉
+            self._confirm(
+                _("Stop Policy"), self._stop_body(domain), _("Stop"),
+                Adw.ResponseAppearance.DESTRUCTIVE,
+                lambda: (self._busy_add(domain),
+                         self.client.apply(domain, "none", None,
+                                           context="apply:%s:none" % domain)))
+            return
+        self._busy_add(domain)
+        self.client.apply(domain, name, params,
+                          context="apply:%s:%s" % (domain, name))
+
+    def _stop_body(self, domain):
+        return STOP_CONFIRM_BODY.get(
+            domain, _("This will stop the policy running on %s and "
+                      "return to the default state. Stop it?")
+            % DOMAIN_LABELS.get(domain, domain))
 
     def panel_stop(self, panel):
         domain = panel.domain
         self._confirm(
-            _("Stop Policy"),
-            STOP_CONFIRM_BODY.get(
-                domain, _("This will stop the policy running on %s and "
-                          "return to the default state. Stop it?")
-                % DOMAIN_LABELS.get(domain, domain)),
+            _("Stop Policy"), self._stop_body(domain),
             _("Stop"), Adw.ResponseAppearance.DESTRUCTIVE,
             lambda: (self._busy_add(domain),
                      self.client.stop(domain, context="stop:%s" % domain)))
@@ -336,12 +375,21 @@ class SchedMgrWindow(Adw.PreferencesWindow):
                           context="devapply:%s:%s" % (panel.path, name))
 
     # ------------------------------------------------------------------
-    # 全局 IO 策略（v2：/Io = iox 域）。应用直接执行；停止需确认（加载器停
-    # 止后设备的 scx_io elevator 不自动回退，见 STOP_CONFIRM_BODY["io"]）。
+    # 全局 IO 策略（/Io = iox 域）。应用非 none 策略直接执行；选 none
+    # 等于停止全局加载器（停止后设备的 scx_io elevator 不自动回退，设备
+    # 将停在 scx_io 并显示“未运行 iox”提示），与停止一样弹破坏性确认。
     # ------------------------------------------------------------------
     def io_apply(self, panel):
         name = panel.combo.selected_name()
         if name is None:
+            return
+        if name == "none" and panel.is_running():
+            self._confirm(
+                _("Stop Policy"), STOP_CONFIRM_BODY["io"], _("Stop"),
+                Adw.ResponseAppearance.DESTRUCTIVE,
+                lambda: (self._busy_add("io"),
+                         self.client.apply("io", "none", None,
+                                           context="apply:io:none")))
             return
         self._busy_add("io")
         self.client.apply("io", name, None,
@@ -376,8 +424,13 @@ class SchedMgrWindow(Adw.PreferencesWindow):
             _("Switch All"), Adw.ResponseAppearance.SUGGESTED, run)
 
     def batch_all_default(self):
-        paths = self.client.device_paths()
+        client = self.client
+        paths = client.device_paths()
         if not paths:
+            return
+        if not any((client.device_props(p) or {}).get("default") for p in paths):
+            # 按钮在无默认值时应已置灰；程序化触发到这里给出原因，不静默
+            self._toast(_("No device has a default scheduler configured"))
             return
         n = len(paths)
 
@@ -465,6 +518,7 @@ class SchedMgrWindow(Adw.PreferencesWindow):
             self._stack.set_visible_child_name("status")
         if self._sim_banner is not None:
             self._sim_banner.set_revealed(False)
+        self._cancel_banner_autohide()
         if self._banner is not None:
             self._banner.set_revealed(False)
         for rows in getattr(self, "service_group_sets", []):
@@ -490,6 +544,16 @@ class SchedMgrWindow(Adw.PreferencesWindow):
         if self._sim_banner is not None:
             self._sim_banner.set_revealed(props["backend"] == "sim")
 
+    def _device_strategies(self, path):
+        """设备策略列表；全局 IO 域不可用时剔除 iox 项——它们要靠全局
+        加载器才能生效，此时展示只会让用户选了就报错。"""
+        strategies = self.client.strategies(path)
+        io_props = self.client.domain_props("io")
+        if io_props is None or not io_props.get("available"):
+            strategies = [(n, d) for n, d in strategies
+                          if not n.startswith("iox_")]
+        return strategies
+
     def _on_domain_changed(self, client, domain):
         if domain in ("cpu", "cache"):
             panel = {"cpu": self.cpu_panel, "cache": self.cache_panel}[domain]
@@ -499,11 +563,17 @@ class SchedMgrWindow(Adw.PreferencesWindow):
             self.io_global_panel.update(client.domain_props("io"),
                                         client.strategies("io"))
             self._update_io_page()
+            # 可用性变化决定设备策略列表里 iox 项的去留（设备各自的
+            # PropertiesChanged 只覆盖有效名变化，不覆盖列表过滤）
+            for path, panel in self._device_groups.items():
+                panel.update(client.device_props(path),
+                             self._device_strategies(path))
 
     def _on_device_changed(self, client, path):
         panel = self._device_groups.get(path)
         if panel is not None:
-            panel.update(client.device_props(path), client.strategies(path))
+            panel.update(client.device_props(path),
+                         self._device_strategies(path))
         self._update_io_page()   # 汇总行跟随（含别处变更）
 
     def _on_strategy_failed(self, client, target, strategy, reason):
@@ -550,19 +620,20 @@ class SchedMgrWindow(Adw.PreferencesWindow):
                               ("io", self.io_global_panel)):
             panel.update(client.domain_props(domain), client.strategies(domain))
         for path, panel in self._device_groups.items():
-            panel.update(client.device_props(path), client.strategies(path))
+            panel.update(client.device_props(path),
+                         self._device_strategies(path))
         self._update_io_page()
 
     # ------------------------------------------------------------------
     # 磁盘 IO 页：汇总行 / 批量按钮灵敏度（全部信号驱动；当前全局策略显示
-    # 在全局组的副标题里，见 GlobalIoPanel.update）
+    # 在全局组组合框的副标题里，由 GlobalIoPanel.update 刷新）
     # ------------------------------------------------------------------
     def _update_io_page(self):
         client = self.client
         paths = client.device_paths()
         if paths:
-            # v2：设备 CurrentStrategy 是“有效名”——elevator≠
-            # scx_io → elevator 名；=scx_io → 运行中的 iox 名（无加载器时为
+            # 设备 CurrentStrategy 是“有效名”——elevator≠scx_io →
+            # elevator 名；=scx_io → 运行中的 iox 名（无加载器时为
             # "scx_io"）。故“使用 scx_io 的设备” = 有效名为 "scx_io" 或任一
             # 全局 iox 策略名（iox 名集合来自全局域 ListStrategies）。
             iox_names = {n for n, _ in client.strategies("io") if n != "none"}
@@ -585,14 +656,26 @@ class SchedMgrWindow(Adw.PreferencesWindow):
         client = self.client
         paths = client.device_paths()
         ready = client.is_ready and bool(paths)
+        io_props = client.domain_props("io")
+        io_available = ready and io_props is not None \
+            and bool(io_props.get("available"))
         all_have_scx_io = ready
         for path in paths:
             if "scx_io" not in [n for n, _ in client.strategies(path)]:
                 all_have_scx_io = False
                 break
+        any_default = any((client.device_props(p) or {}).get("default")
+                          for p in paths)
         busy = self._pending.get("batch", 0) > 0
-        self.btn_all_scx_io.set_sensitive(all_have_scx_io and not busy)
-        self.btn_all_default.set_sensitive(ready and not busy)
+        self.btn_all_scx_io.set_sensitive(io_available
+                                          and all_have_scx_io and not busy)
+        self.btn_all_default.set_sensitive(ready and any_default and not busy)
+        # 置灰原因写进行副标题（insensitive 控件收不到悬停提示）：
+        # 没有任何设备有默认值时批量恢复必然失败
+        self.io_batch_row.set_subtitle(
+            _("No device has a default scheduler configured")
+            if ready and not any_default
+            else _("Apply one operation to all block devices"))
 
     # ------------------------------------------------------------------
     # 设备组动态增删（DevicesChanged 信号驱动；服务信息组始终保持在页尾）
@@ -621,8 +704,12 @@ class SchedMgrWindow(Adw.PreferencesWindow):
                 panel = pages.DevicePanel(self, client, path)
                 self._device_groups[path] = panel
                 self.io_page.add(panel.group)
-            panel = self._device_groups[path]
-            panel.update(client.device_props(path), client.strategies(path))
+                panel.update(client.device_props(path),
+                             self._device_strategies(path))
+            # 已有设备组不重刷：DevicesChanged 只代表列表增删，已有设备的
+            # 状态由各自的 PropertiesChanged/StrategyChanged 驱动；这里重刷
+            # 会把用户尚未点“应用”的选择重置回当前策略（如无关设备热插
+            # 拔时其它设备的未应用选择被清掉）
         self._keep_service_group_last()
         self._update_io_page()
 

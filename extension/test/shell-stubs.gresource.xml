@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<!-- Copyright (c) 2026 The Kleinia Authors -->
+<gresources>
+  <gresource prefix="/org/gnome/shell/ui">
+    <file alias="main.js">shell-stubs/main.js</file>
+    <file alias="popupMenu.js">shell-stubs/popupMenu.js</file>
+    <file alias="quickSettings.js">shell-stubs/quickSettings.js</file>
+  </gresource>
+  <gresource prefix="/org/gnome/shell/extensions">
+    <file alias="extension.js">shell-stubs/extension-base.js</file>
+  </gresource>
+</gresources>

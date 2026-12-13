@@ -17,16 +17,17 @@ RestartSec=2
 # persist state under /var/lib/kleinia/schedmgr. Keep hardening modest on
 # purpose: ProtectKernelTunables would remount /sys read-only and break
 # elevator switching.
-# With ProtectSystem=strict the state dir must be declared so systemd
-# creates it before entering the sandbox (VM deploy hit 226/NAMESPACE
-# when /var/lib/kleinia/schedmgr did not pre-exist).
+# StateDirectory must be declared so systemd creates
+# /var/lib/kleinia/schedmgr before the ProtectSystem=strict sandbox is
+# set up: inside the sandbox the daemon cannot create it itself.
 StateDirectory=kleinia/schedmgr
 ProtectSystem=strict
 ReadWritePaths=/var/lib/kleinia/schedmgr /sys
 ProtectHome=read-only
 PrivateTmp=yes
 RestrictAddressFamilies=AF_UNIX
-# allow restart of strategies on daemon restart
+# KillMode=process leaves loader children running when the daemon exits;
+# the next daemon start adopts them through state.ini
 KillMode=process
 
 [Install]

@@ -10,6 +10,7 @@
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
+#include <glib/gi18n.h>
 #include <glib/gstdio.h>
 #include <string.h>
 #include <sys/utsname.h>
@@ -35,6 +36,7 @@ const gchar *pm_err_name(PmErrCode code)
     case PM_ERR_NOT_RUNNING:      return PM_ERR_PREFIX "NotRunning";
     case PM_ERR_NO_DEFAULT:       return PM_ERR_PREFIX "NoDefault";
     case PM_ERR_NOT_AVAILABLE:    return PM_ERR_PREFIX "NotAvailable";
+    case PM_ERR_NOT_AUTHORIZED:   return PM_ERR_PREFIX "NotAuthorized";
     case PM_ERR_FAILED:           return PM_ERR_PREFIX "Failed";
     default:                      return PM_ERR_PREFIX "Failed";
     }
@@ -46,7 +48,6 @@ void pm_config_defaults(PmConfig *cfg)
 {
     memset(cfg, 0, sizeof(*cfg));
     cfg->sched_dirs = g_strdup("/usr/bin");
-    cfg->cache_policy_dir = g_strdup("/usr/lib/kleinia/schedmgr/cache-policies");
     cfg->state_dir = g_strdup("/var/lib/kleinia/schedmgr");
     cfg->io_poll_sec = 5;
     cfg->io_skip = g_strdup("zram,loop");
@@ -83,8 +84,6 @@ void pm_config_load(PmConfig *cfg, const gchar *path)
     s = g_key_file_get_string(kf, "Cpu", "DefaultStrategy", NULL);
     if (s) { g_free(cfg->cpu_default); cfg->cpu_default = s; }
 
-    s = g_key_file_get_string(kf, "Cache", "PolicyDir", NULL);
-    if (s && *s) { g_free(cfg->cache_policy_dir); cfg->cache_policy_dir = s; } else g_free(s);
     s = g_key_file_get_string(kf, "Cache", "DefaultStrategy", NULL);
     if (s) { g_free(cfg->cache_default); cfg->cache_default = s; }
     s = g_key_file_get_string(kf, "Cache", "CaxDirs", NULL);
@@ -124,7 +123,6 @@ void pm_config_load(PmConfig *cfg, const gchar *path)
 void pm_config_free(PmConfig *cfg)
 {
     g_free(cfg->sched_dirs);
-    g_free(cfg->cache_policy_dir);
     g_free(cfg->state_dir);
     g_free(cfg->io_skip);
     g_free(cfg->cpu_default);
@@ -139,6 +137,11 @@ void pm_config_free(PmConfig *cfg)
 }
 
 /* ---------------- state.ini ---------------- */
+
+static int cmp_str(gconstpointer a, gconstpointer b)
+{
+    return g_strcmp0(*(gchar *const *)a, *(gchar *const *)b);
+}
 
 void pm_state_clear(PmState *st)
 {
@@ -207,17 +210,19 @@ void pm_state_load(PmState *st, const gchar *state_dir)
     g_free(path);
 }
 
-gboolean pm_state_save(const gchar *state_dir, const gchar *cpu_strategy,
-                       gchar **cpu_params, const gchar *cache_strategy,
-                       gchar **cache_params, const gchar *io_global,
-                       GHashTable *io, GError **error)
+gchar *pm_state_dump(const gchar *cpu_strategy, gchar **cpu_params,
+                     const gchar *cache_strategy, gchar **cache_params,
+                     const gchar *io_global, GHashTable *io)
 {
     GKeyFile *kf = g_key_file_new();
-    gchar *path;
-    gboolean ok;
-    GHashTableIter iter;
-    gpointer k, v;
+    GList *keys, *l;
+    gchar *text;
 
+    /* "unknown" marks a CPU scheduler that this daemon did not start
+     * and cannot restore; it is not a strategy name and must not
+     * reach the state file */
+    if (cpu_strategy && g_strcmp0(cpu_strategy, "unknown") == 0)
+        cpu_strategy = "";
     if (cpu_strategy && *cpu_strategy)
         g_key_file_set_string(kf, "cpu", "Strategy", cpu_strategy);
     else
@@ -240,18 +245,54 @@ gboolean pm_state_save(const gchar *state_dir, const gchar *cpu_strategy,
     if (io_global && *io_global)
         g_key_file_set_string(kf, "io", "Global", io_global);
     if (io) {
-        g_hash_table_iter_init(&iter, io);
-        while (g_hash_table_iter_next(&iter, &k, &v)) {
-            if (*((const gchar *)v))
+        /* sort the device keys: GHashTable iteration order is not
+         * stable, and equal state must always dump to equal text */
+        GPtrArray *sorted = g_ptr_array_new();
+        guint n;
+
+        keys = g_hash_table_get_keys(io);
+        for (l = keys; l; l = l->next)
+            g_ptr_array_add(sorted, l->data);
+        g_list_free(keys);
+        g_ptr_array_sort(sorted, cmp_str);
+        for (n = 0; n < sorted->len; n++) {
+            const gchar *k = g_ptr_array_index(sorted, n);
+            const gchar *v = g_hash_table_lookup(io, k);
+
+            if (v && *v)
                 g_key_file_set_string(kf, "io", k, v);
         }
+        g_ptr_array_free(sorted, TRUE);
     }
+
+    text = g_key_file_to_data(kf, NULL, NULL);
+    g_key_file_free(kf);
+    return text;
+}
+
+gboolean pm_state_save_text(const gchar *state_dir, const gchar *text,
+                            GError **error)
+{
+    gchar *path;
+    gboolean ok;
 
     g_mkdir_with_parents(state_dir, 0755);
     path = g_build_filename(state_dir, "state.ini", NULL);
-    ok = g_key_file_save_to_file(kf, path, error);
+    ok = g_file_set_contents(path, text, -1, error);
     g_free(path);
-    g_key_file_free(kf);
+    return ok;
+}
+
+gboolean pm_state_save(const gchar *state_dir, const gchar *cpu_strategy,
+                       gchar **cpu_params, const gchar *cache_strategy,
+                       gchar **cache_params, const gchar *io_global,
+                       GHashTable *io, GError **error)
+{
+    gchar *text = pm_state_dump(cpu_strategy, cpu_params, cache_strategy,
+                                cache_params, io_global, io);
+    gboolean ok = pm_state_save_text(state_dir, text, error);
+
+    g_free(text);
     return ok;
 }
 
@@ -394,18 +435,38 @@ gboolean pm_device_should_skip(const gchar *dev, const gchar *skip_csv)
     return skip;
 }
 
-static int cmp_str(gconstpointer a, gconstpointer b)
+/* device names end up in object paths (no escaping) and in written
+ * sysfs files; only a conservative [A-Za-z0-9_]{1,63} set is accepted */
+gboolean pm_dev_name_valid(const gchar *dev)
 {
-    return g_strcmp0(*(gchar *const *)a, *(gchar *const *)b);
+    const gchar *p;
+    gsize len;
+
+    if (!dev || !*dev)
+        return FALSE;
+    len = strlen(dev);
+    if (len > 63)
+        return FALSE;
+    for (p = dev; *p; p++) {
+        if (!g_ascii_isalnum(*p) && *p != '_')
+            return FALSE;
+    }
+    return TRUE;
 }
 
+/* warned_names tracks device names already reported as unsafe so each
+ * name is logged once per process, not once per poll */
 GPtrArray *pm_enumerate_block_devices(const gchar *sys_root, const gchar *skip_csv)
 {
     GPtrArray *out = g_ptr_array_new_with_free_func(g_free);
     gchar *block = g_build_filename(sys_root, "block", NULL);
     GDir *d = g_dir_open(block, 0, NULL);
+    static GHashTable *warned_names;
     const gchar *n;
 
+    if (!warned_names)
+        warned_names = g_hash_table_new_full(g_str_hash, g_str_equal,
+                                             g_free, NULL);
     if (!d) {
         g_free(block);
         return out;
@@ -414,6 +475,14 @@ GPtrArray *pm_enumerate_block_devices(const gchar *sys_root, const gchar *skip_c
         gchar *sched;
         if (pm_device_should_skip(n, skip_csv))
             continue;
+        if (!pm_dev_name_valid(n)) {
+            if (!g_hash_table_contains(warned_names, n)) {
+                g_warning("schedmgrd: skipping block device with unsafe "
+                          "name: %s", n);
+                g_hash_table_add(warned_names, g_strdup(n));
+            }
+            continue;
+        }
         sched = g_build_filename(block, n, "queue", "scheduler", NULL);
         if (g_file_test(sched, G_FILE_TEST_EXISTS))
             g_ptr_array_add(out, g_strdup(n));
@@ -517,32 +586,32 @@ gchar *pm_device_description(const gchar *sys_root, const gchar *dev)
 /* ---------------- strategy description table ---------------- */
 
 static const struct { const gchar *name, *desc; } cpu_descs[] = {
-    { "none",        "EEVDF (kernel default scheduling class)" },
-    { "scx_agent",     "agent-aware sched_ext scheduler (acb)" },
-    { "scx_acb",     "scx_agent (legacy scx_acb build)" },
-    { "scx_bpfland", "interactive-first vtime scheduler (balanced desktop default)" },
-    { "scx_lavd",    "latency-criticality aware virtual deadline scheduler" },
-    { "scx_cosmos",  "adaptive general-purpose scheduler (locality to deadline under load)" },
-    { "scx_eevdf",   "user-space port of the kernel EEVDF fair scheduler" },
-    { "scx_flash",   "earliest-deadline-first scheduler (multimedia / realtime audio)" },
-    { "scx_cake",    "gaming-responsiveness-first scheduler (CAKE queueing)" },
-    { "scx_p2dq",    "pick-two dumb-queue load balancer (throughput / big.LITTLE)" },
-    { "scx_rusty",   "BPF-threaded multi-domain scheduler (rusty)" },
-    { "scx_beerland", "per-CPU deadline queues for cache-heavy many-core systems" },
-    { "scx_pandemonium", "self-tuning scheduler with zero tuning knobs" },
-    { "scx_mlfq",    "multi-level feedback queues with burst prediction (experimental)" },
-    { "scx_flow",    "deadline scheduling with RED admission control (experimental)" },
-    { "scx_simple",  "simple sched_ext demo scheduler" },
-    { "scx_central", "central-pool sched_ext scheduler" },
-    { "scx_flatcg",  "flat-cgroup hierarchical scheduler" },
-    { "scx_pair",    "paired-core / CCX scheduler" },
-    { "scx_qmap",    "queue-map demo scheduler" },
-    { "scx_cpu0",    "single-CPU demo scheduler" },
-    { "scx_userland","user-space-driven scheduler" },
-    { "scx_rusty",   "BPF-threaded multi-domain scheduler (rusty)" },
-    { "scx_layered", "layered user-defined scheduling policy" },
-    { "scx_nest",    "hot-core (big-core) scheduler" },
-    { "scx_tiny",    "minimal sched_ext scheduler" },
+    { "none",        N_("EEVDF (kernel default scheduling class)") },
+    { "scx_agent",     N_("agent-aware sched_ext scheduler (acb)") },
+    { "scx_acb",     N_("agent-aware sched_ext scheduler (acb build)") },
+    { "scx_bpfland", N_("interactive-first vtime scheduler (balanced desktop default)") },
+    { "scx_lavd",    N_("latency-criticality aware virtual deadline scheduler") },
+    { "scx_cosmos",  N_("adaptive general-purpose scheduler (locality to deadline under load)") },
+    { "scx_eevdf",   N_("user-space port of the kernel EEVDF fair scheduler") },
+    { "scx_flash",   N_("earliest-deadline-first scheduler (multimedia / realtime audio)") },
+    { "scx_cake",    N_("gaming-responsiveness-first scheduler (CAKE queueing)") },
+    { "scx_p2dq",    N_("pick-two dumb-queue load balancer (throughput / big.LITTLE)") },
+    { "scx_rusty",   N_("BPF-threaded multi-domain scheduler (rusty)") },
+    { "scx_beerland", N_("per-CPU deadline queues for cache-heavy many-core systems") },
+    { "scx_pandemonium", N_("self-tuning scheduler with zero tuning knobs") },
+    { "scx_mlfq",    N_("multi-level feedback queues with burst prediction (experimental)") },
+    { "scx_flow",    N_("deadline scheduling with RED admission control (experimental)") },
+    { "scx_simple",  N_("simple sched_ext demo scheduler") },
+    { "scx_central", N_("central-pool sched_ext scheduler") },
+    { "scx_flatcg",  N_("flat-cgroup hierarchical scheduler") },
+    { "scx_pair",    N_("paired-core / CCX scheduler") },
+    { "scx_qmap",    N_("queue-map demo scheduler") },
+    { "scx_cpu0",    N_("single-CPU demo scheduler") },
+    { "scx_userland", N_("user-space-driven scheduler") },
+    { "scx_rusty",   N_("BPF-threaded multi-domain scheduler (rusty)") },
+    { "scx_layered", N_("layered user-defined scheduling policy") },
+    { "scx_nest",    N_("hot-core (big-core) scheduler") },
+    { "scx_tiny",    N_("minimal sched_ext scheduler") },
     { NULL, NULL }
 };
 
@@ -553,16 +622,16 @@ const gchar *pm_cpu_strategy_description(const gchar *name)
         return NULL;
     for (i = 0; cpu_descs[i].name; i++)
         if (g_strcmp0(cpu_descs[i].name, name) == 0)
-            return cpu_descs[i].desc;
+            return _(cpu_descs[i].desc);
     return NULL;
 }
 
 static const struct { const gchar *name, *desc; } io_descs[] = {
-    { "none",        "no scheduler" },
-    { "mq-deadline", "multiqueue deadline scheduler" },
-    { "kyber",       "Kyber I/O scheduler" },
-    { "bfq",         "Budget Fair Queueing scheduler" },
-    { "scx_io",      "sched_ext IO scheduler" },
+    { "none",        N_("no scheduler") },
+    { "mq-deadline", N_("multiqueue deadline scheduler") },
+    { "kyber",       N_("Kyber I/O scheduler") },
+    { "bfq",         N_("Budget Fair Queueing scheduler") },
+    { "scx_io",      N_("sched_ext IO scheduler") },
     { NULL, NULL }
 };
 
@@ -573,22 +642,22 @@ const gchar *pm_io_strategy_description(const gchar *name)
         return NULL;
     for (i = 0; io_descs[i].name; i++)
         if (g_strcmp0(io_descs[i].name, name) == 0)
-            return io_descs[i].desc;
+            return _(io_descs[i].desc);
     return NULL;
 }
 
 /* iox_* global IO policy loaders; keyed by the
  * suffix after "iox_" */
 static const struct { const gchar *name, *desc; } iox_descs[] = {
-    { "none",        "no global IO policy (kernel elevators only)" },
-    { "fifo",        "first-in-first-out iosched_ext policy" },
-    { "prio",        "priority-ordered iosched_ext policy" },
-    { "mq_deadline", "multi-queue deadline iosched_ext policy" },
-    { "kyber",       "Kyber-style iosched_ext policy" },
-    { "bfq",         "budget-fair-queueing iosched_ext policy" },
-    { "wedf",        "weighted-EDF iosched_ext policy" },
-    { "sp_edf",      "sporadic-EDF iosched_ext policy" },
-    { "merge",       "request-merging iosched_ext policy" },
+    { "none",        N_("no global IO policy (kernel elevators only)") },
+    { "fifo",        N_("first-in-first-out iosched_ext policy") },
+    { "prio",        N_("priority-ordered iosched_ext policy") },
+    { "mq_deadline", N_("multi-queue deadline iosched_ext policy") },
+    { "kyber",       N_("Kyber-style iosched_ext policy") },
+    { "bfq",         N_("budget-fair-queueing iosched_ext policy") },
+    { "wedf",        N_("weighted-EDF iosched_ext policy") },
+    { "sp_edf",      N_("sporadic-EDF iosched_ext policy") },
+    { "merge",       N_("request-merging iosched_ext policy") },
     { NULL, NULL }
 };
 
@@ -602,19 +671,19 @@ const gchar *pm_iox_strategy_description(const gchar *name)
     suffix = g_str_has_prefix(name, "iox_") ? name + strlen("iox_") : name;
     for (i = 0; iox_descs[i].name; i++)
         if (g_strcmp0(iox_descs[i].name, suffix) == 0)
-            return iox_descs[i].desc;
+            return _(iox_descs[i].desc);
     return NULL;
 }
 
 /* cax_* cache policy loaders */
 static const struct { const gchar *name, *desc; } cax_descs[] = {
-    { "cax_fifo",     "first-in-first-out page-eviction policy" },
-    { "cax_mru",      "most-recently-used page-eviction policy" },
-    { "cax_mglru",    "multi-gen LRU page-eviction policy" },
-    { "cax_lhd",      "LRU-heap-diff page-eviction policy" },
-    { "cax_sampling", "sampling-based page-eviction policy" },
-    { "cax_get_scan", "get_scan-rate page-eviction policy" },
-    { "cax_s3fifo",   "S3-FIFO page-eviction policy" },
+    { "cax_fifo",     N_("first-in-first-out page-eviction policy") },
+    { "cax_mru",      N_("most-recently-used page-eviction policy") },
+    { "cax_mglru",    N_("multi-gen LRU page-eviction policy") },
+    { "cax_lhd",      N_("LRU-heap-diff page-eviction policy") },
+    { "cax_sampling", N_("sampling-based page-eviction policy") },
+    { "cax_get_scan", N_("get_scan-rate page-eviction policy") },
+    { "cax_s3fifo",   N_("S3-FIFO page-eviction policy") },
     { NULL, NULL }
 };
 
@@ -625,7 +694,7 @@ const gchar *pm_cax_strategy_description(const gchar *name)
         return NULL;
     for (i = 0; cax_descs[i].name; i++)
         if (g_strcmp0(cax_descs[i].name, name) == 0)
-            return cax_descs[i].desc;
+            return _(cax_descs[i].desc);
     return NULL;
 }
 
@@ -662,7 +731,23 @@ guint64 pm_proc_starttime(pid_t pid)
     return t;
 }
 
-/* ---------------- v2 domain helpers ---------------- */
+/* ---------------- domain helpers ---------------- */
+
+gboolean pm_apply_none_is_accepted(PmObjKind kind)
+{
+    return kind == PM_KIND_CPU || kind == PM_KIND_CACHE ||
+           kind == PM_KIND_IO;
+}
+
+gboolean pm_unload_rejected_unknown(PmObjKind kind, const gchar *current)
+{
+    return kind == PM_KIND_CPU && g_strcmp0(current, "unknown") == 0;
+}
+
+const gchar *pm_iox_no_loader_message(void)
+{
+    return _("scx_io scheduler selected but no iox policy is running");
+}
 
 GPtrArray *pm_scan_prefix_exes(const gchar *dirs_csv, const gchar *prefix)
 {
@@ -772,17 +857,4 @@ gchar *pm_kernel_release(void)
     if (uname(&u) == 0)
         return g_strdup(u.release);
     return g_strdup("unknown");
-}
-
-gboolean pm_dev_name_valid(const gchar *dev)
-{
-    const gchar *p;
-
-    if (!dev || !*dev || strlen(dev) > 63)
-        return FALSE;
-    for (p = dev; *p; p++) {
-        if (!g_ascii_isalnum(*p) && *p != '-' && *p != '_')
-            return FALSE;
-    }
-    return TRUE;
 }

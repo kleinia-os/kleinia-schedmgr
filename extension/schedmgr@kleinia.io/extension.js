@@ -18,7 +18,13 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 import * as QuickSettings from 'resource:///org/gnome/shell/ui/quickSettings.js';
 
-import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
+// gettext/ngettext 由 GNOME Shell 的 extension.js 模块按 metadata.json 的
+// gettext-domain 绑定（域目录为扩展目录下的 locale/）；域绑定发生在 shell
+// 构造 Extension 实例的时机，因此翻译调用只允许出现在运行期代码里
+// （方法体内），模块顶层的常量不能提前求值。
+import {
+    Extension, gettext as _, ngettext as _n,
+} from 'resource:///org/gnome/shell/extensions/extension.js';
 
 import {
     BUS_NAME, ROOT_PATH,
@@ -27,15 +33,27 @@ import {
 } from './dbus.js';
 import {FocusPublisher} from './focus.js';
 
-const OFFLINE_TEXT = 'service offline';
-const FAIL_FADE_SEC = 4; // StrategyFailed 副标题回落时长（一次性定时器，非轮询）
+// daemon 在等待 polkit 授权时可以占用方法调用最长 300 秒：状态变更类调用的
+// 客户端超时必须盖过这个上限，否则授权对话还没结束客户端就先报超时了
+const APPLY_TIMEOUT_MS = 330000;
+// 单个代理 init（属性 GetAll）的守候窗口：无应答的对象只拖住自己对应的域，
+// 其余域照常就绪，不被一个挂死的 GetAll 拖满整个默认超时
+const PROXY_INIT_TIMEOUT_MS = 5000;
+// 授权被拒时 daemon 返回的错误名（其余失败一律是 io.kleinia.Sched1.Failed）
+const NOT_AUTHORIZED_ERROR = 'io.kleinia.Sched1.NotAuthorized';
+// daemon 对同一对象上并发策略操作的拒绝消息正文
+const BUSY_MESSAGE = 'another strategy operation is in progress';
 
 /** CurrentStrategy "" 的展示形式（"" 表示未运行/none） */
 function currentLabel(cur) {
     return (!cur || cur === '') ? 'none' : cur;
 }
 
-/** 列表里的 "none" 菜单项文案：CPU 域特化为 "EEVDF · kernel default"（§8.1） */
+/**
+ * 列表里的 "none" 菜单项文案：CPU 域的 none 表示不加载任何 sched_ext 策略、
+ * 留在内核默认调度类（EEVDF），因此特化为说明性文案；其它域的 none 就是
+ * 字面策略名，直接原样展示。
+ */
 function strategyItemLabel(name, noneLabel) {
     return name === 'none' ? noneLabel : name;
 }
@@ -54,6 +72,39 @@ function normalizeStrategies(result) {
 /** 异步 DBus 调用的回调里统一吞错，只记日志，绝不抛回 shell 主循环 */
 function warn(context, error) {
     console.warn(`schedmgr: ${context}: ${error?.message ?? error}`);
+}
+
+/**
+ * 状态变更类方法统一走 330 s 超时；读取类调用继续用代理默认短超时，
+ * 走各自的 *Remote 包装。回调统一成 (value, error) 两参。
+ */
+function policyCall(proxy, method, params, callback) {
+    proxy.call(method, params, Gio.DBusCallFlags.NONE, APPLY_TIMEOUT_MS, null,
+        (source, result) => {
+            let value = null;
+            let error = null;
+            try {
+                value = source.call_finish(result);
+            } catch (e) {
+                error = e;
+            }
+            callback(value, error);
+        });
+}
+
+/**
+ * ApplyStrategy 的方法错误 → 用户可读的完整失败原因。授权拒绝与操作在途
+ * 是 daemon 明确定义的两类结果，给出各自的说明；其余原样透传 daemon 的
+ * 原因（剥掉 GDBus 技术前缀）。
+ */
+function describeApplyError(error) {
+    const raw = String(error?.message ?? error);
+    const body = raw.replace(/^GDBus\.Error:[^:]*:\s*/, '');
+    if (raw.includes(NOT_AUTHORIZED_ERROR))
+        return _('authorization denied: %s').format(body);
+    if (body.includes(BUSY_MESSAGE))
+        return _('another strategy operation is in progress; wait for it to finish, then try again');
+    return body;
 }
 
 /** 安全注销：connectSignal 与 connect 两类 id 分别配对注销 */
@@ -90,11 +141,26 @@ function disconnectPairs(pairs) {
  *
  * - 按 GSettings bus-type 用 bus_watch_name 监听 io.kleinia.SchedMgr；
  * - 名称出现时异步创建 5 个固定代理（Manager、Cpu、Cache、Io 的 Sched1
- *   与 Io1），全部 init 完成后回调 onReady(bundle)；名称消失（含 init 失败）
- *   回调 onOffline()；
- * - 运行中切换 bus-type 即整体重建（unwatch → onOffline → 重新 watch）；
+ *   与 Io1）。每个代理的 init 回调与一个守候定时器（5 s）赛跑，先到者
+ *   结算该键；全部结算后回调 onReady(bundle)。init 失败或超时的键在
+ *   bundle 里缺席，对应域显示 offline；守候超时后才回来的成功 init 会
+ *   补进 bundle 并再次触发 onReady（控制器 attach 幂等）；
+ * - 名称消失（daemon 退出、名字被抢占、总线不可达）释放代理与 bundle 并
+ *   回调 onOffline()，但 name watcher 保持：名称回归时自动重建新一代，
+ *   daemon 重启无需任何干预。只有 stop()（扩展禁用）与 restart()（切换
+ *   bus-type）才解除监听；
+ * - 每一轮名称出现是一个“代”：teardown 使旧代作废，旧代的 init 回调与
+ *   守候定时器全部失效，不得触碰新一代的状态；
  * - makeDeviceProxy() 供 Disk I/O 控制器按 Devices 属性增删设备代理。
  */
+const PROXY_DEFS = [
+    ['manager', ManagerProxy, ROOT_PATH],
+    ['cpu', PolicyProxy, cpuPath()],
+    ['cache', PolicyProxy, cachePath()],
+    ['ioPolicy', PolicyProxy, ioPath()],
+    ['ioList', IoListProxy, ioPath()],
+];
+
 class SchedMgrService {
     constructor(settings, onReady, onOffline) {
         this._settings = settings;
@@ -103,8 +169,7 @@ class SchedMgrService {
 
         this._watchId = 0;
         this._connection = null;
-        this._bundle = null;
-        this._pendingInits = 0;
+        this._generation = null; // 当前代：{bundle, pending, settled, timers}
         this._onlineNotified = false;
 
         this._busTypeId = settings.connect('changed::bus-type', () => this.restart());
@@ -120,15 +185,17 @@ class SchedMgrService {
 
     stop() {
         this._settings.disconnect(this._busTypeId);
-        this._teardown();
+        this._teardown(true);
     }
 
     restart() {
-        this._teardown();
+        this._teardown(true);
         this._watch();
     }
 
-    _busType() {
+    /** 把 bus-type 设置解析成 Gio.BusType（'session' 之外的取值一律按
+     *  system 总线处理）；名称监听与类外的总线类型读取都经此进行。 */
+    busType() {
         return this._settings.get_string('bus-type') === 'session'
             ? Gio.BusType.SESSION
             : Gio.BusType.SYSTEM;
@@ -136,14 +203,23 @@ class SchedMgrService {
 
     _watch() {
         this._watchId = Gio.bus_watch_name(
-            this._busType(), BUS_NAME, Gio.BusNameWatcherFlags.NONE,
+            this.busType(), BUS_NAME, Gio.BusNameWatcherFlags.NONE,
             this._appeared.bind(this), this._vanished.bind(this));
     }
 
-    _teardown() {
-        if (this._watchId) {
+    /**
+     * 释放当前代与全部代理。stopWatching 仅在扩展禁用与切换 bus-type 时为
+     * true；名称消失路径保持 watcher，等待名称回归。
+     */
+    _teardown(stopWatching) {
+        if (stopWatching && this._watchId) {
             Gio.bus_unwatch_name(this._watchId);
             this._watchId = 0;
+        }
+        if (this._generation) {
+            for (const timerId of this._generation.timers.splice(0))
+                GLib.Source.remove(timerId);
+            this._generation = null;
         }
         this._connection = null;
         this._bundle = null;
@@ -154,44 +230,69 @@ class SchedMgrService {
     }
 
     _appeared(connection, name, _owner) {
+        const gen = {bundle: {}, pending: PROXY_DEFS.length, settled: {}, timers: []};
+        this._generation = gen;
         this._connection = connection;
-        this._bundle = {};
+        this._bundle = gen.bundle;
         this._onlineNotified = true;
 
-        const defs = [
-            ['manager', ManagerProxy, ROOT_PATH],
-            ['cpu', PolicyProxy, cpuPath()],
-            ['cache', PolicyProxy, cachePath()],
-            ['ioPolicy', PolicyProxy, ioPath()],
-            ['ioList', IoListProxy, ioPath()],
-        ];
-        this._pendingInits = defs.length;
-
-        for (const [key, ProxyClass, path] of defs) {
-            try {
-                // makeProxyWrapper 的类必须 new（GNOME 51 破坏点），init 全异步
-                new ProxyClass(connection, name, path,
-                    (proxy, error) => this._initDone(key, path, proxy, error));
-            } catch (e) {
-                warn(`construct proxy ${path}`, e);
-                this._initDone(key, path, null, e);
-            }
-        }
+        for (const [key, ProxyClass, path] of PROXY_DEFS)
+            this._initProxy(gen, key, ProxyClass, connection, name, path);
     }
 
-    _initDone(key, path, proxy, error) {
-        this._pendingInits--;
-        if (error) {
-            warn(`proxy init ${path}`, error);
-        } else {
-            this._bundle[key] = proxy;
+    /**
+     * 创建一个代理并结算其 init：init 回调与守候定时器先到者结算，同一键
+     * 只计数一次；结算齐后触发一次 onReady。
+     */
+    _initProxy(gen, key, ProxyClass, connection, name, path) {
+        const settle = (proxy, error) => {
+            if (this._generation !== gen)
+                return; // 旧代的回调：新一代可能正在重建，不得触碰
+            if (gen.settled[key]) {
+                // 守候定时器已先行结算：晚到的成功 init 补进 bundle 并
+                // 重跑 onReady，把缺席的域补挂起来
+                if (!error && proxy && gen.bundle[key] !== proxy) {
+                    gen.bundle[key] = proxy;
+                    this._onReady(gen.bundle);
+                }
+                return;
+            }
+            gen.settled[key] = true;
+            if (error)
+                warn(`proxy init ${path}`, error);
+            else
+                gen.bundle[key] = proxy;
+            if (--gen.pending === 0)
+                this._onReady(gen.bundle);
+        };
+
+        const timerId = GLib.timeout_add(GLib.PRIORITY_DEFAULT,
+            PROXY_INIT_TIMEOUT_MS, () => {
+                const waiting = gen.timers.indexOf(timerId);
+                if (waiting >= 0)
+                    gen.timers.splice(waiting, 1);
+                if (this._generation === gen && !gen.settled[key]) {
+                    gen.settled[key] = true;
+                    warn(`proxy init ${path}`,
+                        new Error(`no reply within ${PROXY_INIT_TIMEOUT_MS} ms`));
+                    if (--gen.pending === 0)
+                        this._onReady(gen.bundle);
+                }
+                return GLib.SOURCE_REMOVE;
+            });
+        gen.timers.push(timerId);
+
+        try {
+            // makeProxyWrapper 的类必须 new（GNOME 51 破坏点），init 全异步
+            new ProxyClass(connection, name, path,
+                (proxy, error) => settle(proxy, error));
+        } catch (e) {
+            settle(null, e);
         }
-        if (this._pendingInits === 0 && this._bundle !== null)
-            this._onReady(this._bundle);
     }
 
     _vanished(_connection, _name) {
-        this._teardown();
+        this._teardown(false);
     }
 
     /** 为某个设备对象路径创建 Sched1 代理（Disk I/O 控制器用） */
@@ -263,8 +364,8 @@ function missingShellInterfaces(display, workspaceManager) {
  * 窗口集合可能变了”两类通知；状态由 FocusPublisher 在合并定时器到期时回读，
  * 本类不在信号回调里缓存窗口。
  *
- * windows=false 是窗口列表停用的降级模式：只监听焦点，不跟踪任何窗口，
- * list_windows() 返回 null。
+ * windows=false 是窗口列表停用的降级模式：不维护窗口列表，list_windows()
+ * 返回 null；仅跟踪焦点窗口本身，让它的全屏标志仍能进 FocusChanged 载荷。
  */
 class ShellWindowSource {
     constructor({windows = true} = {}) {
@@ -320,7 +421,11 @@ class ShellWindowSource {
             // 逐条“连上即入表”：中途任何一步抛错，已连上的仍会被 stop() 回收
             this._shellIds.push(
                 this._connect(this._display, 'window-created', 'window created',
-                    (_display, window) => this._track(window)));
+                    (_display, window) => {
+                        this._track(window);
+                        // 新窗口立即进入窗口列表广播，不等下一次焦点切换
+                        this._notifyWindows();
+                    }));
             this._shellIds.push(
                 this._connect(this._workspaceManager, 'active-workspace-changed',
                     'workspace change', () => this._notifyWindows()));
@@ -329,6 +434,8 @@ class ShellWindowSource {
             for (const window of
                  this._display.get_tab_list(Meta.TabList.NORMAL_ALL, null))
                 this._track(window);
+            this._track(this._display.focus_window);
+        } else {
             this._track(this._display.focus_window);
         }
     }
@@ -363,14 +470,15 @@ class ShellWindowSource {
     }
 
     _onFocusChanged() {
-        // 焦点窗口自己的全屏变化只有它身上的 notify::fullscreen 会报
+        // 焦点窗口自己的全屏变化只有它身上的 notify::fullscreen 会报；
+        // 降级模式也要挂上，所以这里无条件 track
         this._track(this._display.focus_window);
         this._notifyFocus();
     }
 
     /** 给窗口挂上窗口级信号；已挂过的窗口不重复挂 */
     _track(window) {
-        if (!window || !this._windows || this._windowIds.has(window))
+        if (!window || this._windowIds.has(window))
             return;
         const ids = [];
         this._windowIds.set(window, ids);
@@ -387,6 +495,10 @@ class ShellWindowSource {
             () => this._notifyWindows()));
         ids.push(this._connect(window, 'workspace-changed', 'window workspace',
             () => this._notifyWindows()));
+        // 标题只进 FocusChanged 载荷；发布器按当前焦点窗口回读并去重，
+        // 非焦点窗口的标题变化不会产生多余广播
+        ids.push(this._connect(window, 'notify::title', 'window title',
+            () => this._notifyFocus()));
     }
 
     _untrack(window) {
@@ -421,14 +533,17 @@ class DomainController {
         this._dbusIds = [];
         this._propIds = [];
         this._items = []; // [{name, item}]
-        this._section = new PopupMenu.PopupMenuSection();
-        this._failTimer = 0;
+        this._failItem = null;
         this._failureText = '';
+        this._busy = false;
+        this._destroyed = false;
+        this._section = new PopupMenu.PopupMenuSection();
 
-        toggle.menu.setHeader(iconName, toggle.title, OFFLINE_TEXT);
+        toggle.menu.setHeader(iconName, toggle.title, _('service offline'));
         toggle.menu.addMenuItem(this._section);
         toggle.menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
-        toggle.menu.addSettingsAction('Open SchedMgr', 'io.kleinia.SchedMgr.desktop');
+        toggle.menu.addSettingsAction(_('Open SchedMgr'),
+            'io.kleinia.SchedMgr.desktop');
         this._showOfflineMenu();
     }
 
@@ -436,18 +551,22 @@ class DomainController {
     attach(proxy) {
         this.detach();
         if (!proxy)
-            return; // 该域代理 init 失败 → 维持 offline 展示
+            return; // 该域代理 init 失败/超时 → 维持 offline 展示
 
         this._proxy = proxy;
         this._dbusIds = [
             proxy.connectSignal('StrategyChanged', (p, _owner, args) => {
                 const [strategy] = args;
-                this._clearFailure();
+                // 策略失败后 daemon 会补发 StrategyChanged("") 报告卸载，
+                // 这类清空不抹掉失败提示；只有非空（确实有策略在跑）才算
+                // 恢复，清除失败
+                if (strategy)
+                    this._clearFailure();
                 this._applyState(strategy ?? '');
             }),
             proxy.connectSignal('StrategyFailed', (p, _owner, args) => {
                 const [, reason] = args;
-                this._showFailure(reason ?? 'strategy failed');
+                this._showFailure(reason ?? _('strategy failed'));
             }),
         ];
         this._propIds = [
@@ -465,6 +584,7 @@ class DomainController {
 
     /** 服务离线：清信号，菜单显示单条禁用项 */
     detach() {
+        this._busy = false;
         if (this._proxy) {
             disconnectAll(this._proxy,
                 {dbusIds: this._dbusIds, propIds: this._propIds});
@@ -477,6 +597,7 @@ class DomainController {
     }
 
     destroy() {
+        this._destroyed = true;
         this.detach();
         this._section.destroy();
     }
@@ -485,11 +606,16 @@ class DomainController {
         this._items = [];
         this._section.removeAll();
         this._section.addMenuItem(
-            new PopupMenu.PopupMenuItem(OFFLINE_TEXT, {reactive: false}));
-        this._setSubtitle(OFFLINE_TEXT);
+            new PopupMenu.PopupMenuItem(_('service offline'),
+                {reactive: false}));
+        this._setSubtitle(_('service offline'));
     }
 
-    /** 属性缓存同步读（同步、无总线调用）：副标题 + 当前项标记 */
+    /**
+     * 属性缓存同步读（同步、无总线调用）：副标题 + 当前项标记。代理只在
+     * GetAll 成功后才会被 attach，所以这里读到的 CurrentStrategy 一定是
+     * daemon 提供的字符串，不会把缺失的属性缓存误显示成 none。
+     */
     _syncFromCache() {
         if (!this._proxy)
             return;
@@ -510,27 +636,35 @@ class DomainController {
         this._toggle.menu.setHeader(this._iconName, this._toggle.title, text);
     }
 
+    /**
+     * 展示失败：完整原因同时进菜单（副标题只有一行，会被截断）。提示保持
+     * 到下一次成功（非空的 StrategyChanged / 成功的 apply 返回）或用户主动
+     * 操作，不设自动回落定时器。
+     */
     _showFailure(reason) {
-        this._failureText = `⚠ ${reason}`;
-        this._setSubtitle(this._failureText);
-        // 一次性回落定时器；下次 StrategyChanged 也会立即恢复
-        if (this._failTimer)
-            GLib.Source.remove(this._failTimer);
-        this._failTimer = GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT,
-            FAIL_FADE_SEC, () => {
-                this._failTimer = 0;
-                this._failureText = '';
-                this._syncFromCache();
-                return GLib.SOURCE_REMOVE;
-            });
+        this._failureText = String(reason ?? _('strategy failed'));
+        if (!this._failItem) {
+            this._failItem = new PopupMenu.PopupMenuItem(this._failureText,
+                {reactive: false});
+            this._section.addMenuItem(this._failItem, 0);
+        } else {
+            this._failItem.label.text = this._failureText;
+        }
+        this._setSubtitle(`⚠ ${this._failureText}`);
     }
 
     _clearFailure() {
-        if (this._failTimer) {
-            GLib.Source.remove(this._failTimer);
-            this._failTimer = 0;
+        if (this._failItem) {
+            this._failItem.destroy();
+            this._failItem = null;
         }
         this._failureText = '';
+    }
+
+    /** 把 busy 状态同步到当前菜单项（apply 在途时整组禁用，返回后恢复） */
+    _syncItemSensitivity() {
+        for (const {item} of this._items)
+            item.setSensitive(!this._busy);
     }
 
     /** 异步拉取策略列表并重建菜单项（初次加载一次，之后全靠信号） */
@@ -538,6 +672,11 @@ class DomainController {
         const proxy = this._proxy;
         if (!proxy)
             return;
+        // 不可用的域没有可应用策略：不发起读取，直接展示不可用原因
+        if (proxy.Available === false) {
+            this._rebuildMenu([]);
+            return;
+        }
         try {
             proxy.ListStrategiesRemote((strategies, error) => {
                 if (error) {
@@ -556,12 +695,14 @@ class DomainController {
     _rebuildMenu(strategies) {
         const proxy = this._proxy;
         this._section.removeAll();
+        this._failItem = null;
         this._items = [];
 
-        // Available=false：只显示一条禁用项显示 StatusMessage（规格 3）
+        // Available=false：该域当前没有任何可应用策略，只显示一条禁用项
+        // 展示不可用原因（StatusMessage）
         if (!proxy || proxy.Available === false) {
             this._section.addMenuItem(new PopupMenu.PopupMenuItem(
-                proxy?.StatusMessage || 'not available', {reactive: false}));
+                proxy?.StatusMessage || _('not available'), {reactive: false}));
             return;
         }
 
@@ -574,6 +715,7 @@ class DomainController {
             this._section.addMenuItem(item);
             this._items.push({name, item});
         }
+        this._syncItemSensitivity();
         this._syncFromCache();
     }
 
@@ -586,16 +728,28 @@ class DomainController {
 
     _apply(name) {
         const proxy = this._proxy;
-        if (!proxy)
+        if (!proxy || this._busy || this._destroyed)
             return;
+        // 用户主动操作：立即收起上一轮失败提示
+        this._clearFailure();
+        this._syncFromCache();
+        this._busy = true;
+        this._syncItemSensitivity();
         try {
             // 异步；成功结果一律等 StrategyChanged/属性变更信号，不本地改态
-            proxy.ApplyStrategyRemote(name, (_res, error) => {
-                if (error)
-                    this._showFailure(
-                        error.message.replace(/^GDBus\.Error:[^:]*:\s*/, ''));
-            });
+            policyCall(proxy, 'ApplyStrategy', new GLib.Variant('(s)', [name]),
+                (_value, error) => {
+                    if (this._destroyed || this._proxy !== proxy)
+                        return; // 控制器已销毁或代理换代：不得再触碰任何部件
+                    // 成功、失败、超时三条路径都先恢复菜单可用
+                    this._busy = false;
+                    this._syncItemSensitivity();
+                    if (error)
+                        this._showFailure(describeApplyError(error));
+                });
         } catch (e) {
+            this._busy = false;
+            this._syncItemSensitivity();
             warn('ApplyStrategy call', e);
         }
     }
@@ -613,17 +767,23 @@ class IoController {
         this._globalPropIds = [];
         this._listDbusIds = [];
         this._listPropIds = [];
-        this._devices = new Map(); // path → {name, proxy, sub, items[], dbusIds[], propIds[]}
+        this._devices = new Map(); // path → {path, name, proxy, sub, items[], dbusIds[], propIds[], busy, buildSeq}
+        this._failItem = null;
+        this._failureText = '';
+        this._destroyed = false;
 
-        this._statusItem = new PopupMenu.PopupMenuItem(OFFLINE_TEXT, {reactive: false});
+        this._statusItem = new PopupMenu.PopupMenuItem(_('service offline'),
+            {reactive: false});
         this._section = new PopupMenu.PopupMenuSection();
 
-        toggle.menu.setHeader('drive-harddisk-symbolic', toggle.title, OFFLINE_TEXT);
+        toggle.menu.setHeader('drive-harddisk-symbolic', toggle.title,
+            _('service offline'));
         toggle.menu.addMenuItem(this._statusItem);
         toggle.menu.addMenuItem(this._section);
         toggle.menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
-        toggle.menu.addSettingsAction('Open SchedMgr', 'io.kleinia.SchedMgr.desktop');
-        this._setSubtitle(OFFLINE_TEXT);
+        toggle.menu.addSettingsAction(_('Open SchedMgr'),
+            'io.kleinia.SchedMgr.desktop');
+        this._setSubtitle(_('service offline'));
     }
 
     /** 服务就绪：接管全局 Io 的 Sched1 与 Io1 两个代理 */
@@ -637,8 +797,19 @@ class IoController {
         this._listProxy = listProxy;
 
         this._globalDbusIds = [
-            globalProxy.connectSignal('StrategyChanged',
-                () => this._updateGlobalStatus()),
+            globalProxy.connectSignal('StrategyChanged', (p, _owner, args) => {
+                const [strategy] = args;
+                // 策略失败后 daemon 会补发 StrategyChanged("") 报告卸载，
+                // 这类清空不抹掉失败提示；只有非空（确实有策略在跑）才算
+                // 恢复，清除失败
+                if (strategy)
+                    this._clearFailure();
+                this._updateGlobalStatus();
+            }),
+            globalProxy.connectSignal('StrategyFailed', (p, _owner, args) => {
+                const [, reason] = args;
+                this._showFailure(reason ?? _('strategy failed'));
+            }),
         ];
         this._globalPropIds = [
             globalProxy.connect('g-properties-changed', (p, changed) => {
@@ -681,11 +852,13 @@ class IoController {
             this._listProxy = null;
         }
         this._service = null;
-        this._statusItem.label.text = OFFLINE_TEXT;
-        this._setSubtitle(OFFLINE_TEXT);
+        this._clearFailure();
+        this._statusItem.label.text = _('service offline');
+        this._setSubtitle(_('service offline'));
     }
 
     destroy() {
+        this._destroyed = true;
         this.detach();
         this._section.destroy();
         this._statusItem.destroy();
@@ -696,22 +869,54 @@ class IoController {
         this._toggle.menu.setHeader('drive-harddisk-symbolic', this._toggle.title, text);
     }
 
+    /**
+     * 展示失败：完整原因同时进菜单（副标题只有一行，会被截断）。提示保持
+     * 到下一次成功或用户主动操作，不设自动回落定时器。
+     */
+    _showFailure(reason) {
+        this._failureText = String(reason ?? _('strategy failed'));
+        if (!this._failItem) {
+            this._failItem = new PopupMenu.PopupMenuItem(this._failureText,
+                {reactive: false});
+            // 状态行下方、设备列表上方（section 的第 0 位）
+            this._section.addMenuItem(this._failItem, 0);
+        } else {
+            this._failItem.label.text = this._failureText;
+        }
+        this._updateGlobalStatus();
+    }
+
+    _clearFailure() {
+        if (this._failItem) {
+            this._failItem.destroy();
+            this._failItem = null;
+        }
+        this._failureText = '';
+        this._updateGlobalStatus();
+    }
+
     /** 顶部一行全局状态：Io 对象 CurrentStrategy 或 StatusMessage */
     _updateGlobalStatus() {
         if (!this._globalProxy)
             return;
+        const available = this._globalProxy.Available !== false;
         const cur = this._globalProxy.CurrentStrategy ?? '';
         const statusMsg = this._globalProxy.StatusMessage ?? '';
-        if (cur !== '')
-            this._statusItem.label.text = `Global IO: ${cur}`;
+        if (!available)
+            this._statusItem.label.text = statusMsg || _('IO policy not available');
+        else if (cur !== '')
+            this._statusItem.label.text = _('Global IO: %s').format(cur);
         else if (statusMsg !== '')
             this._statusItem.label.text = statusMsg;
         else
-            this._statusItem.label.text = 'Global IO: none';
+            this._statusItem.label.text = _('Global IO: none');
 
-        // 副标题：优先全局策略名；v1 无全局策略时给出设备计数
+        // 副标题：失败提示优先，其次全局策略名，无全局策略时给设备计数
         const n = this._devices.size;
-        this._setSubtitle(cur !== '' ? cur : (n > 0 ? `${n} devices` : 'none'));
+        this._setSubtitle(this._failureText
+            ? `⚠ ${this._failureText}`
+            : cur !== '' ? cur
+                : (n > 0 ? _n('%d device', '%d devices', n).format(n) : 'none'));
     }
 
     /** 对比 Devices 属性缓存与现有设备，增删设备代理与子菜单项 */
@@ -736,7 +941,8 @@ class IoController {
         // label 初始为设备名，代理就绪后更新为 "sda — kyber"
         const sub = new PopupMenu.PopupSubMenuMenuItem(name);
         const entry = {
-            name, proxy: null, sub, items: [], dbusIds: [], propIds: [],
+            path, name, proxy: null, sub, items: [], dbusIds: [], propIds: [],
+            busy: false, buildSeq: 0,
         };
         this._devices.set(path, entry);
         this._section.addMenuItem(sub);
@@ -744,6 +950,8 @@ class IoController {
         const ok = this._service.makeDeviceProxy(path, (proxy, error) => {
             if (error || !proxy) {
                 warn(`device proxy ${path}`, error);
+                if (this._devices.get(path) === entry)
+                    sub.label.text = _('%s — not available').format(name);
                 return;
             }
             if (this._devices.get(path) !== entry)
@@ -752,57 +960,130 @@ class IoController {
             entry.dbusIds = [
                 proxy.connectSignal('StrategyChanged', (p, _o, args) => {
                     const [strategy] = args;
+                    // 策略失败后 daemon 会补发 StrategyChanged("") 报告卸载，
+                    // 这类清空不抹掉失败提示；非空才算恢复
+                    if (strategy)
+                        this._clearFailure();
                     this._updateDevice(entry, strategy ?? '');
+                }),
+                proxy.connectSignal('StrategyFailed', (p, _o, args) => {
+                    const [, reason] = args;
+                    this._showFailure(
+                        _('%s: %s').format(entry.name,
+                            reason ?? _('strategy failed')));
                 }),
             ];
             entry.propIds = [
                 proxy.connect('g-properties-changed', (p, changed) => {
                     const props = changed ? changed.deepUnpack() : {};
+                    if ('Available' in props || 'StatusMessage' in props)
+                        this._refreshDeviceStrategies(entry);
                     if ('CurrentStrategy' in props)
                         this._updateDevice(entry, proxy.CurrentStrategy ?? '');
                 }),
             ];
-            this._updateDevice(entry, proxy.CurrentStrategy ?? '');
-
-            try {
-                proxy.ListStrategiesRemote((strategies, err) => {
-                    if (err) {
-                        warn(`device ListStrategies ${path}`, err);
-                        return;
-                    }
-                    if (this._devices.get(path) !== entry)
-                        return;
-                    sub.menu.removeAll();
-                    entry.items = [];
-                    for (const row of normalizeStrategies(strategies)) {
-                        const [sname] = Array.isArray(row) ? row : [row, ''];
-                        const item = new PopupMenu.PopupMenuItem(
-                            strategyItemLabel(sname, 'None'));
-                        item.connect('activate', () => {
-                            try {
-                                proxy.ApplyStrategyRemote(sname, (_r, e) => {
-                                    if (e)
-                                        warn(`apply ${path}/${sname}`, e);
-                                });
-                            } catch (e) {
-                                warn(`apply call ${path}/${sname}`, e);
-                            }
-                        });
-                        sub.menu.addMenuItem(item);
-                        entry.items.push({name: sname, item});
-                    }
-                    this._updateDevice(entry, proxy.CurrentStrategy ?? '');
-                });
-            } catch (e) {
-                warn(`device ListStrategies call ${path}`, e);
-            }
+            this._refreshDeviceStrategies(entry);
         });
         if (!ok)
             this._removeDevice(path);
     }
 
+    /**
+     * 按可用性重建设备子菜单：Available=false 的设备没有任何可应用策略，
+     * 子菜单只放一条不可用原因，不发起 ListStrategies；可用但带
+     * StatusMessage（如 scx_io elevator 在位而全局 iox 策略未运行）时，
+     * 原因作为禁用行置于策略项之前。
+     */
+    _refreshDeviceStrategies(entry) {
+        const proxy = entry.proxy;
+        if (!proxy)
+            return;
+        // 序号失效在途的 ListStrategies 回调：菜单重建后旧结果不得再写入
+        entry.buildSeq++;
+        const seq = entry.buildSeq;
+        entry.sub.menu.removeAll();
+        entry.items = [];
+
+        if (proxy.Available === false) {
+            entry.sub.menu.addMenuItem(new PopupMenu.PopupMenuItem(
+                proxy.StatusMessage || _('not available'), {reactive: false}));
+            this._updateDevice(entry, proxy.CurrentStrategy ?? '');
+            return;
+        }
+        if (proxy.StatusMessage) {
+            entry.sub.menu.addMenuItem(new PopupMenu.PopupMenuItem(
+                proxy.StatusMessage, {reactive: false}));
+        }
+
+        try {
+            proxy.ListStrategiesRemote((strategies, err) => {
+                if (err) {
+                    warn(`device ListStrategies ${entry.path}`, err);
+                    return;
+                }
+                if (this._destroyed || this._devices.get(entry.path) !== entry ||
+                    seq !== entry.buildSeq)
+                    return; // 控制器销毁、设备被移除或子菜单已重建：丢弃过期结果
+                for (const row of normalizeStrategies(strategies)) {
+                    const [sname] = Array.isArray(row) ? row : [row, ''];
+                    const item = new PopupMenu.PopupMenuItem(
+                        strategyItemLabel(sname, 'none'));
+                    item.connect('activate', () => this._applyDevice(entry, sname));
+                    entry.sub.menu.addMenuItem(item);
+                    entry.items.push({name: sname, item});
+                }
+                this._syncDeviceItems(entry);
+                this._updateDevice(entry, proxy.CurrentStrategy ?? '');
+            });
+        } catch (e) {
+            warn(`device ListStrategies call ${entry.path}`, e);
+        }
+    }
+
+    /** 把 busy 状态同步到当前设备菜单项（apply 在途时整组禁用，返回后恢复） */
+    _syncDeviceItems(entry) {
+        for (const {item} of entry.items)
+            item.setSensitive(!entry.busy);
+    }
+
+    _applyDevice(entry, name) {
+        const proxy = entry.proxy;
+        if (!proxy || entry.busy || this._destroyed)
+            return;
+        // 用户主动操作：立即收起上一轮失败提示
+        this._clearFailure();
+        entry.busy = true;
+        this._syncDeviceItems(entry);
+        try {
+            policyCall(proxy, 'ApplyStrategy', new GLib.Variant('(s)', [name]),
+                (_value, error) => {
+                    if (this._destroyed || this._devices.get(entry.path) !== entry)
+                        return; // 控制器销毁或设备已被移除：不得再触碰任何部件
+                    // 成功、失败、超时三条路径都先恢复菜单可用
+                    entry.busy = false;
+                    this._syncDeviceItems(entry);
+                    if (error)
+                        this._showFailure(
+                            _('%s: %s').format(entry.name,
+                                describeApplyError(error)));
+                    else
+                        this._clearFailure();
+                });
+        } catch (e) {
+            entry.busy = false;
+            this._syncDeviceItems(entry);
+            warn(`apply call ${entry.path}/${name}`, e);
+        }
+    }
+
     _updateDevice(entry, current) {
-        entry.sub.label.text = `${entry.name} — ${currentLabel(current)}`;
+        const proxy = entry.proxy;
+        if (proxy && proxy.Available === false)
+            entry.sub.label.text = _('%s — %s').format(entry.name,
+                proxy.StatusMessage || _('not available'));
+        else
+            entry.sub.label.text = _('%s — %s').format(entry.name,
+                currentLabel(current));
         const cur = current === '' || current === null ? 'none' : current;
         for (const {name, item} of entry.items)
             item.setOrnament(name === cur
@@ -851,12 +1132,13 @@ class SchedMgrIndicator extends QuickSettings.SystemIndicator {
             return toggle;
         };
 
-        const cpuToggle = mkToggle('CPU Sched', 'speedometer-symbolic');
-        const cacheToggle = mkToggle('Page Cache', 'view-paged-symbolic');
-        const ioToggle = mkToggle('Disk I/O', 'drive-harddisk-symbolic');
+        const cpuToggle = mkToggle(_('CPU Sched'), 'speedometer-symbolic');
+        const cacheToggle = mkToggle(_('Page Cache'), 'view-paged-symbolic');
+        const ioToggle = mkToggle(_('Disk I/O'), 'drive-harddisk-symbolic');
 
         this._cpuController = new DomainController(cpuToggle,
-            {noneLabel: 'EEVDF · kernel default', iconName: 'speedometer-symbolic'});
+            {noneLabel: _('EEVDF · kernel default'),
+                iconName: 'speedometer-symbolic'});
         this._cacheController = new DomainController(cacheToggle,
             {noneLabel: 'None', iconName: 'view-paged-symbolic'});
         this._ioController = new IoController(ioToggle);
@@ -898,31 +1180,33 @@ class SchedMgrIndicator extends QuickSettings.SystemIndicator {
         this.quickSettingsItems = [];
         super.destroy();
     }
+
+    /** 当前总线类型名（'session' 或 'system'；服务尚未建立时按 'system'
+     *  归类），类外读取总线类型一律经此访问器。 */
+    busTypeName() {
+        return this._service?.busType() === Gio.BusType.SESSION
+            ? 'session' : 'system';
+    }
 });
 
 export default class SchedMgrExtension extends Extension {
     enable() {
         this._indicator = new SchedMgrIndicator(this);
         this._addToQuickSettings(this._indicator);
-        console.log(`schedmgr: enabled on ${this._indicator._service?._busType() === Gio.BusType.SESSION ? 'session' : 'system'} bus`);
+        console.log(`schedmgr: enabled on ${this._indicator.busTypeName()} bus`);
         this._startFocusPublisher();
     }
 
     _addToQuickSettings(indicator) {
-        // GNOME 51：模块级 API（若提供）；45–51：quickSettings 菜单上的
-        // 公开方法；更早的私有实现：_addItems + 手动挂面板图标容器。
+        // GNOME 45–51：quickSettings 面板按钮（panel.js 里的 QuickSettings 类）
+        // 提供公开的 addExternalIndicator(indicator, colSpan)，负责把面板图标
+        // 挂进顶部栏、把 quickSettingsItems 摆进快速设置网格
         const quickSettings = Main.panel.statusArea?.quickSettings;
-        if (typeof QuickSettings.addExternalIndicator === 'function') {
-            QuickSettings.addExternalIndicator(indicator, 1);
-        } else if (quickSettings &&
-                   typeof quickSettings.addExternalIndicator === 'function') {
+        if (quickSettings &&
+            typeof quickSettings.addExternalIndicator === 'function')
             quickSettings.addExternalIndicator(indicator, 1);
-        } else if (quickSettings) {
-            quickSettings._addItems(indicator.quickSettingsItems, 1);
-            quickSettings._indicators.add_child(indicator);
-        } else {
-            warn('enable', new Error('QuickSettings not available'));
-        }
+        else
+            warn('enable', new Error('QuickSettings addExternalIndicator is not available'));
     }
 
     _removeFromQuickSettings(indicator) {

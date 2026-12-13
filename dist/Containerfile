@@ -10,10 +10,29 @@
 
 ARG FEDORA_VERSION=44
 FROM registry.fedoraproject.org/fedora:${FEDORA_VERSION} AS builder
-# dbus lets tests/e2e-sim.sh actually run its private-bus e2e in-image
-# instead of printing SKIPPED (glib2-devel ships glib-compile-schemas;
-# python3 is in the Fedora base image and drives locale/gen-translations.py)
-RUN dnf -y install make gcc pkg-config glib2-devel dbus curl tar git \
+# The RPM version comes from host-side git metadata: the build context
+# excludes .git, so it cannot be derived in-image. just image / just artifact
+# pass it in with --build-arg version (their justfile computes it with
+# git describe --tags --always); a build without that argument aborts with an
+# explanatory error instead of silently pinning the package to a fixed version
+ARG version
+RUN if [ -z "${version}" ]; then \
+      echo "FATAL: the 'version' build argument is empty — the image build context excludes .git, so the RPM version must be derived on the host and passed with --build-arg version=\$(git describe --tags --always); build with 'just image' or 'just artifact', which do this automatically" >&2; \
+      exit 1; \
+    fi
+ENV version=${version}
+# the test matrix runs fully in-image: dbus-daemon ships dbus-run-session,
+# the private-session-bus backend of e2e-sim.sh and extension/test/run.sh
+# (dbus-broker-launch alone cannot start without a journald endpoint, which
+# a bare container has no systemd to provide); gjs runs the extension and
+# cross-client suites, python3-gobject drives the daemon-contract and GUI
+# tests, gtk4 + libadwaita + Xvfb (+ a font) run app/uitest.py under
+# xvfb-run, mutter ships the Meta typelib (private /usr/lib64/mutter-<ABI>/
+# dir) that the extension's indicator test imports and run.sh wires into
+# GI_TYPELIB_PATH; glib2-devel ships glib-compile-schemas
+RUN dnf -y install make gcc pkg-config glib2-devel dbus dbus-daemon \
+    dbus-broker gjs python3-gobject gtk4 libadwaita mutter \
+    xorg-x11-server-Xvfb dejavu-sans-fonts curl tar git \
  && dnf clean all
 ARG JUST_VERSION=1.59.0
 ARG NFPM_VERSION=2.49.0

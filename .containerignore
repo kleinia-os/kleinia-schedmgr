@@ -14,3 +14,8 @@ __pycache__/
 *.a
 *.so
 .nfpm.rendered.yaml
+# version-control metadata and compiled translations stay out of the
+# image build context; the RPM version is therefore derived on the host and
+# handed to the container build as the version build argument
+.git
+*.mo

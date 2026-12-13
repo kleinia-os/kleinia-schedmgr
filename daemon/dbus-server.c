@@ -21,6 +21,7 @@
  * emits StrategyFailed instead.
  */
 #define _GNU_SOURCE
+#include <glib/gi18n.h>
 #include <signal.h>
 #include <stdio.h>
 #include <string.h>
@@ -165,11 +166,14 @@ static void emit_signal_all(PmApp *app, const gchar *path, const gchar *iface,
     GVariant *b = body ? g_variant_ref_sink(body) : NULL;
     guint i;
 
+    /* g_dbus_connection_emit_signal keeps its own reference to a
+     * non-floating body, so the same sunk variant is reused for every
+     * connection and released once here */
     for (i = 0; i < app->conns->len; i++) {
         GError *e = NULL;
         if (!g_dbus_connection_emit_signal(
                 g_ptr_array_index(app->conns, i), NULL, path, iface, member,
-                b ? g_variant_ref(b) : NULL, &e)) {
+                b, &e)) {
             g_warning("schedmgrd: cannot emit %s.%s: %s", iface, member,
                       e ? e->message : "?");
             g_clear_error(&e);
@@ -248,16 +252,22 @@ void pm_app_refresh_io_devices(PmApp *app)
     for (i = 0; i < app->devices->len; i++) {
         PmObj *d = g_ptr_array_index(app->devices, i);
         gboolean no_loader = FALSE;
-        const gchar *status = "";
-        gchar *eff = pm_effective_io_strategy(d->raw, global, &no_loader);
+        const gchar *status;
+        gchar *eff;
 
-        if (no_loader)
-            status = "scx_io elevator selected but no iox policy is running";
+        /* unavailable devices keep the unavailability reason as their
+         * StatusMessage; their scheduler state is not re-evaluated */
+        if (!d->available)
+            continue;
+        eff = pm_effective_io_strategy(d->raw, global, &no_loader);
         if (g_strcmp0(eff, d->current) != 0) {
             pm_obj_set_current(d, eff, NULL);   /* takes a copy */
             changed = TRUE;
         }
         g_free(eff);
+        /* recomputed on every refresh (each poll), not only when the
+         * global policy changes */
+        status = no_loader ? pm_iox_no_loader_message() : "";
         if (g_strcmp0(status, d->status_message ? d->status_message : "") != 0) {
             g_free(d->status_message);
             d->status_message = g_strdup(status);
@@ -294,41 +304,66 @@ void pm_obj_report_failure(PmObj *o, const gchar *strategy, const gchar *reason)
 void pm_app_persist_state(PmApp *app)
 {
     GHashTable *io;
+    gchar *text;
     GError *e = NULL;
     guint i;
     const gchar *io_global = NULL;
 
     if (app->backend_is_sim || !app->cpu)
         return;
+    /* devices store the raw sysfs elevator: restore derives the
+     * effective strategy from it and from [io] Global */
     io = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
     for (i = 0; i < app->devices->len; i++) {
         PmObj *d = g_ptr_array_index(app->devices, i);
-        g_hash_table_insert(io, g_strdup(d->name), g_strdup(d->current));
+        g_hash_table_insert(io, g_strdup(d->name),
+                            g_strdup(d->raw ? d->raw : ""));
     }
     if (app->io && app->io->current && *app->io->current)
         io_global = app->io->current;
-    if (!pm_state_save(app->cfg.state_dir,
-                       app->cpu->current, app->cpu->current_params,
-                       app->cache ? app->cache->current : NULL,
-                       app->cache ? app->cache->current_params : NULL,
-                       io_global, io, &e)) {
+    text = pm_state_dump(app->cpu->current, app->cpu->current_params,
+                         app->cache ? app->cache->current : NULL,
+                         app->cache ? app->cache->current_params : NULL,
+                         io_global, io);
+    /* the poll re-persists every cycle; skip the disk write when the
+     * serialized state has not changed since the last save */
+    if (app->state_cache && g_strcmp0(text, app->state_cache) == 0) {
+        g_free(text);
+        g_hash_table_destroy(io);
+        return;
+    }
+    if (!pm_state_save_text(app->cfg.state_dir, text, &e)) {
         g_warning("schedmgrd: cannot save state to %s: %s",
                   app->cfg.state_dir, e ? e->message : "?");
         g_clear_error(&e);
+    } else {
+        g_free(app->state_cache);
+        app->state_cache = text;
+        text = NULL;
     }
+    g_free(text);
     g_hash_table_destroy(io);
+}
+
+/* unregister every interface of o from every connection and release
+ * the PmReg records */
+static void pm_regs_clear(PmObj *o)
+{
+    guint i;
+
+    for (i = 0; i < o->regs->len; i++) {
+        PmReg *r = g_ptr_array_index(o->regs, i);
+        g_dbus_connection_unregister_object(r->conn, r->id);
+        g_free(r);
+    }
+    g_ptr_array_set_size(o->regs, 0);
 }
 
 void pm_obj_free(PmObj *o)
 {
-    guint i;
-
     if (!o)
         return;
-    for (i = 0; i < o->regs->len; i++) {
-        PmReg *r = g_ptr_array_index(o->regs, i);
-        g_dbus_connection_unregister_object(r->conn, r->id);
-    }
+    pm_regs_clear(o);
     g_ptr_array_free(o->regs, TRUE);
     g_free(o->path);
     g_free(o->name);
@@ -358,23 +393,23 @@ PmObj *pm_obj_new(PmApp *app, PmObjKind kind, const gchar *name)
     switch (kind) {
     case PM_KIND_ROOT:
         o->path = g_strdup(PM_ROOT_PATH);
-        o->description = g_strdup("schedmgr policy manager");
+        o->description = g_strdup(_("schedmgr policy manager"));
         break;
     case PM_KIND_CPU:
         o->path = g_strdup(PM_ROOT_PATH "/Cpu");
-        o->description = g_strdup("CPU 调度器");
+        o->description = g_strdup(_("CPU scheduler"));
         g_free(o->default_strategy);
         o->default_strategy = g_strdup(app->cfg.cpu_default);
         break;
     case PM_KIND_CACHE:
         o->path = g_strdup(PM_ROOT_PATH "/Cache");
-        o->description = g_strdup("页缓存策略");
+        o->description = g_strdup(_("Page cache policy"));
         g_free(o->default_strategy);
         o->default_strategy = g_strdup(app->cfg.cache_default);
         break;
     case PM_KIND_IO:
         o->path = g_strdup(PM_ROOT_PATH "/Io");
-        o->description = g_strdup("IO 策略");
+        o->description = g_strdup(_("IO policy"));
         /* [Io] DefaultStrategy is a per-device *elevator* default; the
          * global iox policy domain has no configured default, so
          * RestoreDefault here reports NoDefault */
@@ -397,12 +432,31 @@ PmObj *pm_obj_new(PmApp *app, PmObjKind kind, const gchar *name)
 
 /* ---------------- apply / stop plumbing ---------------- */
 
+/* In-flight operations are tracked in g_live_pendings so teardown can
+ * answer their invocations before the connections go away.  An
+ * operation aborted by teardown is parked in g_zombie_pendings with
+ * aborted = TRUE: a completion callback that still arrives can then
+ * free it safely without touching the already-released objects. */
+static GPtrArray *g_live_pendings;
+static GPtrArray *g_zombie_pendings;
+
+static GPtrArray *live_pendings(void)
+{
+    if (!g_live_pendings)
+        g_live_pendings = g_ptr_array_new();
+    return g_live_pendings;
+}
+
 typedef struct {
     PmObj *o;
     GDBusMethodInvocation *inv;   /* NULL for daemon-internal operations */
     gchar *attempted;
     PmNotifyFn notify;            /* optional internal completion hook */
     gpointer notify_ud;
+    gboolean validated;   /* request passed validation (method-driven);
+                           * only these emit StrategyFailed when the
+                           * backend reports a failure */
+    gboolean aborted;     /* teardown answered the invocation already */
 } PmPending;
 
 static void return_pm_error(GDBusMethodInvocation *inv, GError *e)
@@ -417,6 +471,23 @@ static void pm_apply_done(PmApp *app, PmObj *o, const gchar *confirmed,
 {
     PmPending *p = ud;
     gboolean ok = error == NULL;
+
+    if (g_live_pendings)
+        g_ptr_array_remove(g_live_pendings, p);
+    if (p->aborted) {
+        /* the daemon released its objects and answered the client on
+         * shutdown; only the operation record itself is still alive */
+        g_strfreev(params);
+        g_clear_error(&error);
+        if (g_zombie_pendings)
+            g_ptr_array_remove(g_zombie_pendings, p);
+        g_free(p->attempted);
+        g_free(p);
+        return;
+    }
+    /* the single place where the per-object operation slot is released:
+     * every outcome (success, failure, removed object) frees it */
+    o->op_busy = FALSE;
 
     if (o->dead) {
         if (p->inv)
@@ -433,8 +504,13 @@ static void pm_apply_done(PmApp *app, PmObj *o, const gchar *confirmed,
     }
 
     if (error) {
-        emit_signal_all(app, o->path, PM_IFACE_POLICY, "StrategyFailed",
-                        g_variant_new("(ss)", p->attempted, error->message));
+        /* a backend or loader failure after acceptance emits
+         * StrategyFailed; validation-class rejections never reach the
+         * backend and are answered error-only */
+        if (p->validated)
+            emit_signal_all(app, o->path, PM_IFACE_POLICY, "StrategyFailed",
+                            g_variant_new("(ss)", p->attempted,
+                                          error->message));
         g_warning("schedmgrd: strategy '%s' failed on %s: %s", p->attempted,
                   o->name, error->message);
         if (p->inv)
@@ -442,10 +518,8 @@ static void pm_apply_done(PmApp *app, PmObj *o, const gchar *confirmed,
         else
             g_error_free(error);
         g_strfreev(params);
-        /* NOTE: `confirmed` is BORROWED per PmDoneFn contract in
-         * schedmgr-core.h — must NOT be freed here. Freeing it aborted
-         * the daemon (g_free on a static "" from cpu_fail) on every
-         * failed apply. */
+        /* confirmed is borrowed (the callee must not free it); only
+         * params and error are owned here */
     } else {
         if (confirmed && *confirmed) {
             g_free(o->last_ok);
@@ -455,6 +529,12 @@ static void pm_apply_done(PmApp *app, PmObj *o, const gchar *confirmed,
         }
         /* the single place where state + signals move forward */
         pm_obj_set_current(o, confirmed, params);
+        if (o->kind == PM_KIND_DEVICE) {
+            /* a device that just switched its raw elevator must
+             * recompute the effective name / no-loader status now, not
+             * on the next poll */
+            pm_app_refresh_io_devices(app);
+        }
         pm_app_persist_state(app);
         if (p->inv)
             g_dbus_method_invocation_return_value(p->inv, NULL);
@@ -474,6 +554,9 @@ static void begin_confirmed_apply(PmObj *o, gchar *strategy /*owned*/,
     p->o = o;
     p->inv = inv;
     p->attempted = g_strdup(strategy);
+    p->validated = TRUE;
+    o->op_busy = TRUE;
+    g_ptr_array_add(live_pendings(), p);
     o->app->backend->apply(o->app, o, strategy, params, pm_apply_done, p);
 }
 
@@ -487,6 +570,9 @@ static void begin_apply_notify(PmObj *o, gchar *strategy /*owned*/,
     p->attempted = g_strdup(strategy);
     p->notify = notify;
     p->notify_ud = notify_ud;
+    p->validated = FALSE;
+    o->op_busy = TRUE;
+    g_ptr_array_add(live_pendings(), p);
     o->app->backend->apply(o->app, o, strategy, params, pm_apply_done, p);
 }
 
@@ -497,6 +583,9 @@ static void begin_confirmed_stop(PmObj *o, GDBusMethodInvocation *inv)
     p->o = o;
     p->inv = inv;
     p->attempted = g_strdup("");
+    p->validated = TRUE;
+    o->op_busy = TRUE;
+    g_ptr_array_add(live_pendings(), p);
     o->app->backend->stop(o->app, o, pm_apply_done, p);
 }
 
@@ -521,39 +610,79 @@ void pm_backend_stop_async(PmObj *o, gpointer inv)
 
 /* ---------------- polkit ---------------- */
 
+/* Authorization failures use io.kleinia.Sched1.NotAuthorized; the
+ * message states the reason (dismissed by the user, not authorized,
+ * authority unavailable, or caller credentials unusable).  Every other
+ * failure keeps io.kleinia.Sched1.Failed.
+ *
+ * In-flight requests are tracked in g_auth_live; teardown cancels
+ * them, answers their invocations and parks them in g_auth_zombies
+ * with aborted = TRUE, so a bus callback that still arrives can free
+ * the record without touching released objects. */
+#define PM_AUTHZ_TIMEOUT_MS 300000   /* 300 s cap on the authorization wait */
+#define PM_CREDS_TIMEOUT_MS 30000    /* bus round-trip for caller credentials */
+
 typedef struct {
     PmApp *app;
     PmObj *o;
     GDBusMethodInvocation *inv;  /* NULL for internal ops (no polkit) */
+    GCancellable *cancellable;
     gchar *strategy;             /* owned; NULL means "stop" */
     gchar **params;              /* owned */
+    gboolean aborted;
 } PmAuthReq;
+
+static GPtrArray *g_auth_live;
+static GPtrArray *g_auth_zombies;
+
+static GPtrArray *auth_live(void)
+{
+    if (!g_auth_live)
+        g_auth_live = g_ptr_array_new();
+    return g_auth_live;
+}
+
+static void auth_req_free(PmAuthReq *r)
+{
+    g_clear_object(&r->cancellable);
+    g_free(r->strategy);
+    g_strfreev(r->params);
+    g_free(r);
+}
 
 static void polkit_check(PmAuthReq *r);
 
 static void polkit_finish(PmAuthReq *r, gboolean authorized, const gchar *why)
 {
+    if (g_auth_live)
+        g_ptr_array_remove(g_auth_live, r);
+    if (g_auth_zombies)
+        g_ptr_array_remove(g_auth_zombies, r);
+
+    if (r->aborted) {
+        /* teardown already answered the client and released the
+         * object; nothing left but the record itself */
+        auth_req_free(r);
+        return;
+    }
     if (!authorized) {
+        r->o->op_busy = FALSE;
         if (r->inv) {
-            gchar *msg = g_strdup_printf("not authorized%s%s",
-                                         why && *why ? ": " : "",
-                                         why ? why : "");
             g_dbus_method_invocation_return_dbus_error(
-                r->inv, pm_err_name(PM_ERR_FAILED), msg);
-            g_free(msg);
+                r->inv, pm_err_name(PM_ERR_NOT_AUTHORIZED),
+                why && *why ? why : "not authorized");
         } else {
             g_warning("schedmgrd: internal operation not authorized: %s",
                       why ? why : "");
         }
-        g_free(r->strategy);
-        g_strfreev(r->params);
-        g_free(r);
+        auth_req_free(r);
         return;
     }
     if (r->strategy)
         begin_confirmed_apply(r->o, r->strategy, r->params, r->inv);
     else
         begin_confirmed_stop(r->o, r->inv);
+    g_clear_object(&r->cancellable);
     g_free(r);
 }
 
@@ -566,15 +695,20 @@ static void authz_cb(GObject *source, GAsyncResult *res, gpointer ud)
 
     reply = g_dbus_connection_call_finish(G_DBUS_CONNECTION(source), res, &e);
     if (!reply) {
-        /* no polkitd on the bus — deny */
-        gchar *why = g_strdup_printf("polkit authority unavailable (%s)",
-                                     e->message);
+        gchar *why;
+
+        if (g_error_matches(e, G_IO_ERROR, G_IO_ERROR_CANCELLED))
+            why = g_strdup("authorization cancelled");
+        else
+            why = g_strdup_printf("polkit authority unavailable: %s",
+                                  e->message);
         g_error_free(e);
         polkit_finish(r, FALSE, why);
         g_free(why);
         return;
     }
-    /* polkitd 127 returns ((bba{ss})); unwrap one tuple level */
+    /* some polkit implementations wrap the (bba{ss}) result in one
+     * extra tuple level; unwrap and accept both shapes */
     if (g_variant_is_of_type(reply, G_VARIANT_TYPE("((bba{ss}))"))) {
         GVariant *inner = g_variant_get_child_value(reply, 0);
         g_variant_unref(reply);
@@ -589,7 +723,9 @@ static void authz_cb(GObject *source, GAsyncResult *res, gpointer ud)
     g_variant_unref(details);
     g_variant_unref(reply);
     if (!authorized)
-        polkit_finish(r, FALSE, challenge ? "authorization dismissed" : NULL);
+        polkit_finish(r, FALSE,
+                      challenge ? "authorization request was dismissed"
+                                : "not authorized");
     else
         polkit_finish(r, TRUE, NULL);
 }
@@ -607,8 +743,13 @@ static void creds_cb(GObject *source, GAsyncResult *res, gpointer ud)
 
     reply = g_dbus_connection_call_finish(G_DBUS_CONNECTION(source), res, &e);
     if (!reply) {
-        gchar *why = g_strdup_printf("cannot determine caller credentials (%s)",
-                                     e->message);
+        gchar *why;
+
+        if (g_error_matches(e, G_IO_ERROR, G_IO_ERROR_CANCELLED))
+            why = g_strdup("authorization cancelled");
+        else
+            why = g_strdup_printf("cannot determine caller credentials: %s",
+                                  e->message);
         g_error_free(e);
         polkit_finish(r, FALSE, why);
         g_free(why);
@@ -656,9 +797,9 @@ static void creds_cb(GObject *source, GAsyncResult *res, gpointer ud)
         g_variant_new("((sa{sv})sa{ss}us)", "unix-process", &subj,
                       PM_POLKIT_ACTION, &det,
                       (guint)1 /* AllowUserInteraction */, ""),
-        /* reply type varies: spec says (bba{ss}); polkitd 127 (as shipped
-         * on kleinia) wraps it once more: ((bba{ss})). Accept both. */
-        NULL, G_DBUS_CALL_FLAGS_NONE, 300000, NULL,
+        /* reply_type NULL: the reply shape varies between polkit
+         * implementations; authz_cb accepts both */
+        NULL, G_DBUS_CALL_FLAGS_NONE, PM_AUTHZ_TIMEOUT_MS, r->cancellable,
         authz_cb, r);
 }
 
@@ -674,9 +815,9 @@ static void polkit_check(PmAuthReq *r)
 
     conn = g_dbus_method_invocation_get_connection(r->inv);
     sender = g_dbus_method_invocation_get_sender(r->inv);
-    if (!sender) {
+    if (!sender || !*sender) {
         polkit_finish(r, FALSE,
-                      "no bus sender credentials (direct connection?)");
+                      "caller has no unique bus name (direct connection)");
         return;
     }
     /* reply_type NULL: dbus-daemon returns a bare a{sv} body while
@@ -684,10 +825,13 @@ static void polkit_check(PmAuthReq *r)
     g_dbus_connection_call(conn, "org.freedesktop.DBus", "/org/freedesktop/DBus",
                            "org.freedesktop.DBus", "GetConnectionCredentials",
                            g_variant_new("(s)", sender), NULL,
-                           G_DBUS_CALL_FLAGS_NONE, -1, NULL, creds_cb, r);
+                           G_DBUS_CALL_FLAGS_NONE, PM_CREDS_TIMEOUT_MS,
+                           r->cancellable, creds_cb, r);
 }
 
-/* request polkit (if applicable) and then perform strategy/stop */
+/* request polkit (if applicable) and then perform strategy/stop.
+ * Claims the object's operation slot before any bus round-trip so a
+ * concurrent state-changing call fails fast instead of queueing. */
 static void polkit_then(PmObj *o, GDBusMethodInvocation *inv,
                         gchar *strategy /*owned or NULL*/, gchar **params /*owned*/)
 {
@@ -696,8 +840,11 @@ static void polkit_then(PmObj *o, GDBusMethodInvocation *inv,
     r->app = o->app;
     r->o = o;
     r->inv = inv;
+    r->cancellable = g_cancellable_new();
     r->strategy = strategy;
     r->params = params;
+    o->op_busy = TRUE;
+    g_ptr_array_add(auth_live(), r);
     polkit_check(r);
 }
 
@@ -738,11 +885,21 @@ static void apply_requested(PmObj *o, const gchar *strategy, gchar **params,
     }
     /* CPU and global IO accept argv passthrough for their loader
      * binaries; Cache accepts params that may override the -w flag */
-    if ((o->kind == PM_KIND_CPU || o->kind == PM_KIND_IO) &&
+    if ((o->kind == PM_KIND_CPU || o->kind == PM_KIND_CACHE ||
+         o->kind == PM_KIND_IO) &&
         g_strcmp0(strategy, "none") == 0 && params && params[0]) {
         e = g_error_new(PM_ERROR, PM_ERR_NOT_SUPPORTED,
                         "strategy 'none' takes no parameters");
         goto out;
+    }
+    /* "none" is accepted on every loader domain as "no strategy
+     * running" (idle: immediate success, same signals as an idle
+     * StopStrategy; running: the loader is unloaded like StopStrategy)
+     * and still goes through the regular authorization below */
+    if (pm_apply_none_is_accepted(o->kind) &&
+        g_strcmp0(strategy, "none") == 0) {
+        polkit_then(o, inv, g_strdup(strategy), params);
+        return;
     }
     if (!strategy_in_list(o->app, o, strategy)) {
         e = g_error_new(PM_ERROR, PM_ERR_NO_SUCH_STRATEGY,
@@ -826,6 +983,20 @@ static void default_requested(PmObj *o, GDBusMethodInvocation *inv)
 static void policy_method_call(PmObj *o, const gchar *method, GVariant *params,
                                GDBusMethodInvocation *inv)
 {
+    /* one authorization or strategy operation per object at a time:
+     * a concurrent state-changing call fails here, before any polkit
+     * interaction */
+    if (o->op_busy &&
+        (g_strcmp0(method, "ApplyStrategy") == 0 ||
+         g_strcmp0(method, "ApplyStrategyWithParams") == 0 ||
+         g_strcmp0(method, "StopStrategy") == 0 ||
+         g_strcmp0(method, "RestartStrategy") == 0 ||
+         g_strcmp0(method, "RestoreDefault") == 0)) {
+        g_dbus_method_invocation_return_dbus_error(
+            inv, pm_err_name(PM_ERR_FAILED),
+            "another strategy operation is in progress");
+        return;
+    }
     if (g_strcmp0(method, "ListStrategies") == 0) {
         GPtrArray *l = g_ptr_array_new_with_free_func(pm_strategy_free);
         GVariantBuilder b;
@@ -1174,7 +1345,7 @@ static void root_method_call(GDBusConnection *conn, const gchar *sender,
             return;
         }
         pm_obj_set_available(t, avail,
-                             avail ? "" : "simulated unavailability");
+                             avail ? "" : _("simulated unavailability"));
         g_dbus_method_invocation_return_value(inv, NULL);
     } else if (g_strcmp0(iface, PM_IFACE_PROPS) == 0) {
         props_method_call(o, method, params, inv);
@@ -1212,9 +1383,11 @@ static void register_iface(PmObj *o, GDBusConnection *conn,
     id = g_dbus_connection_register_object(conn, o->path, info, vt, o, NULL,
                                            &e);
     if (!id) {
+        /* a failed registration does not always set @e (an object path
+         * rejected as invalid is one such case) */
         g_warning("schedmgrd: cannot register %s on %s: %s", info->name,
-                  o->path, e->message);
-        g_error_free(e);
+                  o->path, e ? e->message : "no error reported");
+        g_clear_error(&e);
         return;
     }
     r = g_new(PmReg, 1);
@@ -1309,15 +1482,10 @@ PmObj *pm_app_add_device(PmApp *app, const gchar *dev, const gchar *description,
 void pm_app_remove_device(PmApp *app, const gchar *dev)
 {
     PmObj *d = pm_app_find_device(app, dev);
-    guint i;
 
     if (!d)
         return;
-    for (i = 0; i < d->regs->len; i++) {
-        PmReg *r = g_ptr_array_index(d->regs, i);
-        g_dbus_connection_unregister_object(r->conn, r->id);
-    }
-    g_ptr_array_set_size(d->regs, 0);
+    pm_regs_clear(d);
     d->dead = TRUE;
     g_ptr_array_remove(app->devices, d);
     g_ptr_array_add(app->graveyard, d);   /* freed at shutdown */
@@ -1335,12 +1503,88 @@ void pm_app_devices_changed(PmApp *app)
 
 /* ---------------- connection setup ---------------- */
 
+/* set once pm_dbus_teardown has finished: the app and its objects no
+ * longer exist, so late connection callbacks must bail out */
+static gboolean g_teardown_done;
+
+/* unregister every interface of every live object from conn and drop
+ * the connection; direct-mode connections are owned here (reconnected
+ * in on_new_connection), bus connections are borrowed */
+static void drop_connection(PmApp *app, GDBusConnection *conn)
+{
+    PmObj *objs[4];
+    guint i;
+
+    objs[0] = app->root;
+    objs[1] = app->cpu;
+    objs[2] = app->cache;
+    objs[3] = app->io;
+    for (i = 0; i < G_N_ELEMENTS(objs); i++) {
+        PmObj *o = objs[i];
+        guint k = 0;
+
+        if (!o)
+            continue;
+        while (k < o->regs->len) {
+            PmReg *r = g_ptr_array_index(o->regs, k);
+
+            if (r->conn == conn) {
+                g_dbus_connection_unregister_object(conn, r->id);
+                g_free(r);
+                g_ptr_array_remove_index(o->regs, k);
+            } else {
+                k++;
+            }
+        }
+    }
+    for (i = 0; i < app->devices->len; i++) {
+        PmObj *o = g_ptr_array_index(app->devices, i);
+        guint k = 0;
+
+        while (k < o->regs->len) {
+            PmReg *r = g_ptr_array_index(o->regs, k);
+
+            if (r->conn == conn) {
+                g_dbus_connection_unregister_object(conn, r->id);
+                g_free(r);
+                g_ptr_array_remove_index(o->regs, k);
+            } else {
+                k++;
+            }
+        }
+    }
+    for (i = 0; i < app->conns->len; i++) {
+        if (g_ptr_array_index(app->conns, i) == conn) {
+            g_ptr_array_remove_index(app->conns, i);
+            break;
+        }
+    }
+    if (app->direct_mode)
+        g_object_unref(conn);
+}
+
+static void on_conn_closed(GDBusConnection *conn, gboolean remote,
+                           GError *error, gpointer ud)
+{
+    PmApp *app = ud;
+
+    (void)remote;
+    (void)error;
+    if (g_teardown_done || !app->running)
+        return;
+    if (!app->direct_mode)
+        app->bus_closed = TRUE;
+    g_debug("schedmgrd: connection closed, dropping it");
+    drop_connection(app, conn);
+}
+
 static void on_bus_acquired(GDBusConnection *conn, const gchar *name,
                             gpointer ud)
 {
     PmApp *app = ud;
 
     (void)name;
+    g_signal_connect(conn, "closed", G_CALLBACK(on_conn_closed), app);
     g_ptr_array_add(app->conns, conn);
     register_all(app, conn);
     g_print("schedmgrd: connected to bus\n");
@@ -1349,22 +1593,37 @@ static void on_bus_acquired(GDBusConnection *conn, const gchar *name,
 static void on_name_acquired(GDBusConnection *conn, const gchar *name,
                              gpointer ud)
 {
+    PmApp *app = ud;
+
     (void)conn;
-    (void)ud;
+    app->name_acquired = TRUE;
     g_print("schedmgrd: acquired %s\n", name);
 }
 
 static void on_name_lost(GDBusConnection *conn, const gchar *name, gpointer ud)
 {
     PmApp *app = ud;
+    gboolean bus_closed;
 
-    (void)conn;
-    if (app->running) {
-        g_printerr("schedmgrd: lost or failed to acquire %s "
-                   "(another instance running?)\n", name);
-        app->running = FALSE;
-        g_main_loop_quit(app->loop);
+    if (!app->running)
+        return;
+    app->exit_code = 1;
+    if (!app->name_acquired) {
+        g_printerr("schedmgrd: could not acquire %s (the bus is unreachable "
+                   "or another daemon instance owns the name)\n", name);
+    } else {
+        /* the owning machinery may deliver the name loss before this
+         * file's closed handler runs, so ask the connection too */
+        bus_closed = app->bus_closed ||
+                     (conn && g_dbus_connection_is_closed(conn));
+        if (bus_closed)
+            g_printerr("schedmgrd: bus connection closed, lost %s\n", name);
+        else
+            g_printerr("schedmgrd: lost %s (another connection took over "
+                       "the name)\n", name);
     }
+    app->running = FALSE;
+    g_main_loop_quit(app->loop);
 }
 
 static gboolean on_new_connection(GDBusServer *server, GDBusConnection *conn,
@@ -1373,8 +1632,9 @@ static gboolean on_new_connection(GDBusServer *server, GDBusConnection *conn,
     PmApp *app = ud;
 
     (void)server;
-    register_all(app, conn);
+    g_signal_connect(conn, "closed", G_CALLBACK(on_conn_closed), app);
     g_ptr_array_add(app->conns, g_object_ref(conn));
+    register_all(app, conn);
     return TRUE;
 }
 
@@ -1407,9 +1667,67 @@ void pm_dbus_setup(PmApp *app)
     }
 }
 
+/* answer every in-flight method invocation so clients do not wait on a
+ * daemon that is going away, and park the aborted operation records
+ * where their late completion callbacks can still free them */
+static void abort_in_flight(void)
+{
+    guint i;
+
+    if (g_live_pendings) {
+        if (!g_zombie_pendings)
+            g_zombie_pendings = g_ptr_array_new();
+        for (i = 0; i < g_live_pendings->len; i++) {
+            PmPending *p = g_ptr_array_index(g_live_pendings, i);
+
+            p->aborted = TRUE;
+            if (p->inv)
+                g_dbus_method_invocation_return_dbus_error(
+                    p->inv, pm_err_name(PM_ERR_FAILED),
+                    "schedmgrd is shutting down");
+            g_ptr_array_add(g_zombie_pendings, p);
+        }
+        g_ptr_array_set_size(g_live_pendings, 0);
+    }
+    if (g_auth_live) {
+        if (!g_auth_zombies)
+            g_auth_zombies = g_ptr_array_new();
+        for (i = 0; i < g_auth_live->len; i++) {
+            PmAuthReq *r = g_ptr_array_index(g_auth_live, i);
+
+            r->aborted = TRUE;
+            g_cancellable_cancel(r->cancellable);
+            if (r->inv)
+                g_dbus_method_invocation_return_dbus_error(
+                    r->inv, pm_err_name(PM_ERR_FAILED),
+                    "schedmgrd is shutting down");
+            g_ptr_array_add(g_auth_zombies, r);
+        }
+        g_ptr_array_set_size(g_auth_live, 0);
+    }
+}
+
 void pm_dbus_teardown(PmApp *app)
 {
     guint i;
+
+    /* ordering matters: invocations are answered and objects
+     * unregistered while every connection is still alive */
+    abort_in_flight();
+    pm_obj_free(app->root);
+    app->root = NULL;
+    pm_obj_free(app->cpu);
+    app->cpu = NULL;
+    pm_obj_free(app->cache);
+    app->cache = NULL;
+    pm_obj_free(app->io);
+    app->io = NULL;
+    for (i = 0; i < app->devices->len; i++)
+        pm_obj_free(g_ptr_array_index(app->devices, i));
+    g_ptr_array_set_size(app->devices, 0);
+    for (i = 0; i < app->graveyard->len; i++)
+        pm_obj_free(g_ptr_array_index(app->graveyard, i));
+    g_ptr_array_set_size(app->graveyard, 0);
 
     if (app->owner_id) {
         g_bus_unown_name(app->owner_id);
@@ -1425,4 +1743,5 @@ void pm_dbus_teardown(PmApp *app)
             g_object_unref(g_ptr_array_index(app->conns, i));
     }
     g_ptr_array_set_size(app->conns, 0);
+    g_teardown_done = TRUE;
 }

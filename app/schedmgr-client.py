@@ -4,14 +4,17 @@
 # Copyright (c) 2026 The Kleinia Authors
 """schedmgr-client.py — io.kleinia.SchedMgr 的 DBus 客户端封装。
 
-实现前端契约：
+行为约定：
   * 用 Gio.DBusProxy 连接各对象——代理构造时 GDBus 自动执行 GetAll
     加载缓存属性，并自动订阅 org.freedesktop.DBus.Properties.PropertiesChanged；
   * 通过 g-signal 订阅 StrategyChanged / StrategyFailed / DevicesChanged；
   * **禁止轮询**：所有 UI 刷新均由 GObject 信号驱动（本文件对外发信号，
     窗口层订阅后按需读取缓存属性）；
   * 方法调用全部异步（proxy.call），错误经 friendly_dbus_error 转成
-    人读文案后以 "action-error" 信号抛给 UI（polkit 拒绝有专门文案）。
+    人读文案后以 "action-error" 信号抛给 UI（未授权 / 操作在途 / 超时
+    有专门文案）。状态变更类调用的超时是 330 s：daemon 在应答前可能
+    等待 polkit 授权最长 300 s，客户端超时必须晚于它，否则会在授权
+    对话框还没关闭时误报失败。
 
 总线选择：默认 system；`--session` / KLEINIA_SCHEDMGR_BUS=session 时用会话总线。
 """
@@ -60,7 +63,15 @@ _EXPECTED_PROXIES = [
     (IO_PATH, IFACE_IO),
 ]
 
-# io.kleinia.Sched1.* 与 polkit / DBus 错误的友好文案（英文源串 + gettext；
+# 状态变更类方法（ApplyStrategy / ApplyStrategyWithParams / StopStrategy /
+# RestartStrategy / RestoreDefault）的超时。daemon 应答前可能等待 polkit
+# 授权最长 300 s，客户端超时必须晚于它（330 s），否则授权对话框还没关闭
+# 就会误报超时失败。读取类（ListStrategies、属性）保持 GDBus 默认超时。
+TIMEOUT_MUTATING_MS = 330000
+_MUTATING_METHODS = ("ApplyStrategy", "ApplyStrategyWithParams",
+                     "StopStrategy", "RestartStrategy", "RestoreDefault")
+
+# io.kleinia.Sched1.* 与 DBus 错误的友好文案（英文源串 + gettext；
 # zh_CN 译本在 locale/ 下——这些是 UI 横幅/Toast 文案，属 i18n 范围）
 FRIENDLY_ERRORS = {
     "io.kleinia.Sched1.NoSuchStrategy":
@@ -76,22 +87,33 @@ FRIENDLY_ERRORS = {
         _("This feature is not available on this system."),
     "io.kleinia.Sched1.Failed":
         _("The policy manager daemon reported a failure."),
-    "org.freedesktop.DBus.Error.AccessDenied":
-        _("Access denied — polkit authorization failed "
-          "(io.kleinia.schedmgr.apply)."),
-    "org.freedesktop.PolicyKit1.Error.Cancelled":
-        _("Authentication was cancelled."),
-    "org.freedesktop.PolicyKit1.Error.NotAuthorized":
-        _("Not authorized to modify system policies "
-          "(io.kleinia.schedmgr.apply)."),
+    # daemon 侧 polkit 拒绝/取消/权威不可用统一返回该错误名，
+    # 消息正文说明具体原因（用户取消 / 未被授权 / 权威不可用: <原因>）
+    "io.kleinia.Sched1.NotAuthorized":
+        _("This action was not authorized."),
     "org.freedesktop.DBus.Error.UnknownMethod":
         _("No such method on the daemon — client/server version mismatch?"),
 }
 
+# daemon 在同一对象上已有授权或策略操作在途时返回 Failed，消息固定为该串
+_IN_PROGRESS_TEXT = "another strategy operation is in progress"
+
 
 def friendly_dbus_error(err):
-    """把 GLib.Error(GDBus) 转成人读文案（polkit 拒绝等给出友好提示）。"""
+    """把 GLib.Error(GDBus) 转成人读文案（未授权 / 操作在途 / 超时给准确提示）。
+
+    错误识别分两类：GLib/GIO 自身产生的错误（超时、连接断开等）按错误域
+    与错误码判断——它们的消息正文会被 glib20 等系统翻译目录本地化（如
+    TIMED_OUT 的英文正文 "Timeout was reached" 在 zh_CN 下译作“已到超时
+    限制”），按正文匹配在非英文系统上永远命中不了；daemon 返回的 D-Bus
+    错误按错误名与正文判断——daemon 的错误消息正文约定不翻译、恒为英文，
+    正文即稳定标识。
+    """
     msg = getattr(err, "message", None) or str(err)
+    if err.matches(Gio.io_error_quark(), int(Gio.IOErrorEnum.TIMED_OUT)):
+        # 本地超时先于 daemon 应答：操作可能仍在后台完成（如 polkit 延迟后放行）
+        return _("The operation timed out — the daemon may still complete "
+                 "it in the background.")
     name = None
     detail = msg
     if msg.startswith("GDBus.Error:"):
@@ -101,10 +123,14 @@ def friendly_dbus_error(err):
             name, detail = name.strip(), detail.strip()
         else:
             name = rest
+    if name == "io.kleinia.Sched1.Failed" and _IN_PROGRESS_TEXT in detail:
+        return _("Another strategy operation is in progress — wait for it "
+                 "to finish and try again.")
     if name in FRIENDLY_ERRORS:
         base = FRIENDLY_ERRORS[name]
-        # Failed / AccessDenied 之类保留 daemon 给出的细节
-        if name.endswith((".Failed", "AccessDenied")) and detail:
+        # Failed / NotAuthorized 保留 daemon 给出的具体原因
+        if name in ("io.kleinia.Sched1.Failed",
+                    "io.kleinia.Sched1.NotAuthorized") and detail:
             return "%s (%s)" % (base, detail)
         return base
     return detail or msg
@@ -121,9 +147,10 @@ class SchedMgrClient(GObject.Object):
       device-changed(str path)      某设备对象状态/策略表就绪或变化
       devices-changed()             设备列表增删（UI 应重建设备组）
       strategy-failed(str domain_or_path, str strategy, str reason)
-      action-error(str context, str message)   方法调用失败（含 polkit 拒绝）
-      action-done(str context)                 方法调用成功（v2 新增，向后兼容；
-                                                UI 据此弹成功 Toast 并解除 busy）
+      action-error(str context, str message)   方法调用失败（未授权 / 操作在途
+                                                / 超时等已映射为人读文案）
+      action-done(str context)                 方法调用成功
+                                                （UI 据此弹成功 Toast 并解除 busy）
     """
 
     __gsignals__ = {
@@ -146,6 +173,11 @@ class SchedMgrClient(GObject.Object):
         self._strategies = {}     # path -> [(name, description), ...]
         self._device_paths = []   # [object_path, ...]
         self._ready = False
+        # 代理创建 / ListStrategies / 设备查询都是异步的：每次名称出现或
+        # 消失都递增代数，回调携带发起时的代数，旧代回调一律丢弃——否则
+        # daemon 在启动中途消失时，迟到的旧代回调会重新填满代理缓存并误
+        # 发 ready，界面停在假“在线”
+        self._generation = 0
         # 测试钩子：KLEINIA_SCHEDMGR_ADDRESS=<dbus address> 直连指定地址的总线
         # （用于在私有测试总线上联调而不干扰 GTK 的 portal/会话总线）
         address = os.environ.get("KLEINIA_SCHEDMGR_ADDRESS", "").strip()
@@ -168,12 +200,13 @@ class SchedMgrClient(GObject.Object):
     # ------------------------------------------------------------------
     def _on_name_appeared(self, conn, name, owner):
         self._conn = conn
+        self._generation += 1
         self._ready = False
         for path, iface in _EXPECTED_PROXIES:
             self._new_proxy(path, iface)
 
     def _on_name_vanished(self, conn, name):
-        was_ready = self._ready
+        self._generation += 1
         self._ready = False
         self._proxies.clear()
         self._strategies.clear()
@@ -185,10 +218,12 @@ class SchedMgrClient(GObject.Object):
         Gio.DBusProxy.new(
             self._conn, Gio.DBusProxyFlags.NONE, None,
             BUS_NAME, path, iface, None,
-            self._proxy_created, (path, iface))
+            self._proxy_created, (path, iface, self._generation))
 
     def _proxy_created(self, source, result, user_data):
-        path, iface = user_data
+        path, iface, generation = user_data
+        if generation != self._generation:
+            return
         try:
             proxy = Gio.DBusProxy.new_finish(result)
         except GLib.Error as err:
@@ -266,14 +301,19 @@ class SchedMgrClient(GObject.Object):
                 "org.freedesktop.DBus.Properties.Get",
                 GLib.Variant("(ss)", (IFACE_IO, "Devices")),
                 Gio.DBusCallFlags.NONE, -1, None,
-                self._get_devices_done, None)
+                self._get_devices_done, self._generation)
 
-    def _get_devices_done(self, source, result, user_data):
+    def _get_devices_done(self, source, result, generation):
+        if generation != self._generation:
+            return
         try:
-            value = source.call_finish(result)[0]
+            value = source.call_finish(result)
         except GLib.Error:
             return
-        self._sync_devices(value.unpack())
+        # Properties.Get 的应答是 (v)：unpack 会透明拆包内层 Variant，取首
+        # 元素即得到设备对象路径的 Python 列表，与属性缓存路径
+        # get_cached_property("Devices").unpack() 产出的列表同型
+        self._sync_devices(value.unpack()[0])
 
     def _sync_devices(self, paths):
         new_paths = [str(p) for p in paths]
@@ -294,9 +334,12 @@ class SchedMgrClient(GObject.Object):
     # ------------------------------------------------------------------
     def _fetch_strategies(self, path, proxy):
         proxy.call("ListStrategies", None, Gio.DBusCallFlags.NONE, -1, None,
-                   self._strategies_done, path)
+                   self._strategies_done, (path, self._generation))
 
-    def _strategies_done(self, source, result, path):
+    def _strategies_done(self, source, result, user_data):
+        path, generation = user_data
+        if generation != self._generation:
+            return
         try:
             value = source.call_finish(result)
         except GLib.Error as err:
@@ -382,10 +425,15 @@ class SchedMgrClient(GObject.Object):
     def _policy_call(self, path, method, params_v, context):
         proxy = self._proxies.get((path, IFACE_POLICY))
         if proxy is None:
-            self.emit("action-error", context or method,
-                      _("The policy manager service is not connected."))
+            # 已就绪时指向不存在对象 = 设备刚被移除；未就绪才是整体未连接
+            if self._ready and path.startswith(IO_PATH + "/"):
+                message = _("That device is no longer present.")
+            else:
+                message = _("The policy manager service is not connected.")
+            self.emit("action-error", context or method, message)
             return
-        proxy.call(method, params_v, Gio.DBusCallFlags.NONE, -1, None,
+        timeout_ms = TIMEOUT_MUTATING_MS if method in _MUTATING_METHODS else -1
+        proxy.call(method, params_v, Gio.DBusCallFlags.NONE, timeout_ms, None,
                    self._call_done, context or method)
 
     def _call_done(self, source, result, context):

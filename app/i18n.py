@@ -4,15 +4,19 @@
 # Copyright (c) 2026 The Kleinia Authors
 """i18n.py — io.kleinia.SchedMgr 的 gettext 初始化（GNOME 标准方案）。
 
-约定（2026-10-28 i18n 改造）：
+约定：
   * 源串一律英文，用 ``_()`` 包裹；翻译放 ``locale/<lang>/LC_MESSAGES/``。
   * 域名 = 应用 id ``io.kleinia.SchedMgr``。
-  * localedir 解析顺序：
-      1. 环境变量 KLEINIA_SCHEDMGR_LOCALEDIR（测试/定制用）；
-      2. /usr/share/locale（仅当该目录下存在本域的 .mo，即安装版）；
-      3. 源码目录 app/locale（开发运行；packaging 会把 .mo 装进 /usr/share/locale）。
-  * 一律 ``gettext.translation(..., fallback=True)`` 语义：找不到目录/语言时
-    回退 NullTranslations（直接显示英文源串），任何情况下不抛异常。
+  * localedir 解析为一条按优先级排列的逐条目回退链：
+      1. 环境变量 KLEINIA_SCHEDMGR_LOCALEDIR 指定的目录（测试/定制用）；
+      2. 源码目录 app/locale（仅当其中存在当前语言的 .mo；开发树里的译文
+         可能包含系统已装旧版尚没有的新字符串，优先取源码目录，否则新增
+         字符串全部回退英文、中文界面中英混排）；
+      3. /usr/share/locale（安装位置；packaging 把 .mo 装到这里，安装版
+         运行目录下没有 locale/ 子目录，链上只有这一级）。
+    某条字符串由链上第一个拥有它的目录提供，全链都没有的条目显示英文
+    源串；找不到任何目录/语言时回退 NullTranslations（同样直显英文源串），
+    任何情况下不抛异常，单个目录的 .mo 损坏时跳过该级。
   * 语言选择完全由环境（LANGUAGE / LC_ALL / LC_MESSAGES / LANG）驱动——
     gettext 只做字符串解析，不依赖系统是否生成了对应 locale（无 zh_CN
     locale 的机器上 LANG=zh_CN.UTF-8 依然切中文）。
@@ -39,32 +43,50 @@ _SYSTEM_LOCALEDIR = "/usr/share/locale"
 
 
 def _candidate_localedirs():
+    """按优先级返回候选 localedir 列表：环境变量 > 源码目录 > 系统目录。"""
     dirs = []
     env_dir = os.environ.get("KLEINIA_SCHEDMGR_LOCALEDIR", "").strip()
     if env_dir:
         dirs.append(env_dir)
+    # 源码目录里存在当前语言的目录文件才参与解析；安装版运行目录下没有
+    # locale/，此级自然缺席，只剩系统目录
     try:
-        if gettext.find(DOMAIN, _SYSTEM_LOCALEDIR) is not None:
-            dirs.append(_SYSTEM_LOCALEDIR)
+        if gettext.find(DOMAIN, _SOURCE_LOCALEDIR) is not None:
+            dirs.append(_SOURCE_LOCALEDIR)
     except Exception:
         pass
-    dirs.append(_SOURCE_LOCALEDIR)
+    dirs.append(_SYSTEM_LOCALEDIR)
     return dirs
 
 
 def _init_translation():
-    """返回 (translation, localedir)。找不到任何目录时回退 NullTranslations。"""
-    for localedir in _candidate_localedirs():
+    """按候选顺序构建逐条目回退链，返回 (translation, 链首 localedir)。
+
+    每个存在当前语言 .mo 的候选目录成为链上一级，靠前的级优先提供译文，
+    后面的级只补前面缺失的条目；找不到任何目录时返回 NullTranslations。
+    """
+    translation = None
+    localedir = None
+    for candidate in _candidate_localedirs():
         try:
-            found = gettext.find(DOMAIN, localedir)
+            found = gettext.find(DOMAIN, candidate)
         except Exception:
             found = None
-        if found:
-            try:
-                return gettext.translation(DOMAIN, localedir), localedir
-            except Exception:
-                continue  # 损坏的 mo 等：尝试下一个候选目录
-    return gettext.NullTranslations(), None
+        if not found:
+            continue
+        try:
+            level = gettext.translation(DOMAIN, candidate)
+        except Exception:
+            continue  # 损坏的 mo 等：跳过该级，继续接后面的候选目录
+        if translation is None:
+            translation = level
+            localedir = candidate
+        else:
+            # add_fallback 把新一级挂到链尾，靠前的候选目录保持整体靠前
+            translation.add_fallback(level)
+    if translation is None:
+        return gettext.NullTranslations(), None
+    return translation, localedir
 
 
 TRANSLATION, LOCALEDIR = _init_translation()

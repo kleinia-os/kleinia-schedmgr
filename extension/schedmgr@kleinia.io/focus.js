@@ -169,8 +169,12 @@ export class FocusPublisher {
     }
 
     _onNameLost() {
-        // 总线名已被其它进程持有（或被抢占）：没有资格再发信号，整体收摊
-        warn('focus publisher bus name', new Error(`${FOCUS_BUS_NAME} not acquired`));
+        // 名字拿不到（已被其它进程持有）、被抢占或连接断开都会走到这里：
+        // 无论哪种原因都没有资格再发信号，整体收摊。不自动重试，重新发布
+        // 需要用户重新启用扩展（enable 会重走一遍占名流程）
+        warn('focus publisher bus name', new Error(
+            `${FOCUS_BUS_NAME} could not be owned (already owned, preempted or ` +
+            'connection lost); focus signals stopped until the extension is re-enabled'));
         this.stop();
     }
 

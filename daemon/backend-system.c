@@ -27,6 +27,7 @@
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
+#include <glib/gi18n.h>
 #include <glib/gstdio.h>
 #include <signal.h>
 #include <string.h>
@@ -45,13 +46,15 @@
 typedef struct {
     gboolean check_sched_ext; /* CPU: confirmation needs sched_ext enabled */
     GSubprocess *proc;        /* current loader child, NULL if none */
+    gboolean     wait_done;   /* proc was reaped and wait_cb ran for it */
     guint        confirm_id;  /* 2s confirmation timer */
     guint        watch_id;    /* adopted-pid liveness poll */
     guint        step_id;     /* stop-phase polling timer */
     pid_t        adopted_pid; /* loader adopted from a previous daemon */
     gboolean     busy;
     /* pending operation (in flight) */
-    gchar       *pending;     /* NULL = pure stop, "" = apply "none" */
+    gchar       *pending;     /* NULL = pure stop; "none" = apply that
+                               * ends with no loader running */
     gchar      **pending_params;
     PmDoneFn     done;
     gpointer     done_ud;
@@ -115,6 +118,7 @@ static gchar *loader_find_exe(PmObj *o, const gchar *strategy)
 static void loader_fail(PmObj *o, GError *error)
 {
     SysLoader *c = o->priv;
+    gboolean had_policy = o->current && *o->current;
 
     if (c->confirm_id) {
         g_source_remove(c->confirm_id);
@@ -125,18 +129,68 @@ static void loader_fail(PmObj *o, GError *error)
     c->pending = NULL;
     g_strfreev(c->pending_params);
     c->pending_params = NULL;
-    /* section 8.5: the previous strategy was already stopped before the
-     * new one failed to start — do not keep reporting the dead one */
-    if (o->current && *o->current)
-        pm_obj_set_current(o, "", NULL);
+    /* the failure signal goes out first (via done()); only then the
+     * unmount of the stopped previous strategy as StrategyChanged("") —
+     * front ends key their failure notice on StrategyFailed and must
+     * not see it erased by the unmount in the same round */
     c->done(o->app, o, "", NULL, error, c->done_ud);
+    if (had_policy)
+        pm_obj_set_current(o, "", NULL);
+}
+
+/* ---------------- loader child watches ---------------- */
+
+/* A g_subprocess_wait callback has no cancellable source id: the
+ * watch fires whenever the child exits, possibly after the daemon has
+ * torn the loader state down.  Every armed watch is registered here so
+ * shutdown can retire the watches of the loaders it frees; a retired
+ * callback only reaps the child and releases the record. */
+typedef struct {
+    PmObj   *o;        /* borrowed; dereferenced only when not retired */
+    gboolean retired;  /* set by shutdown once o->priv is about to go */
+} SysWatch;
+
+static GPtrArray *sys_watches;   /* SysWatch, lazily created */
+
+static SysWatch *sys_watch_add(PmObj *o)
+{
+    SysWatch *w = g_new(SysWatch, 1);
+
+    w->o = o;
+    w->retired = FALSE;
+    if (!sys_watches)
+        sys_watches = g_ptr_array_new();
+    g_ptr_array_add(sys_watches, w);
+    return w;
+}
+
+static void sys_watch_unregister(SysWatch *w)
+{
+    if (sys_watches)
+        g_ptr_array_remove(sys_watches, w);
+}
+
+/* invalidate the watches of a loader object whose private state is
+ * about to be freed */
+static void sys_watch_retire(PmObj *o)
+{
+    guint i;
+
+    if (!sys_watches)
+        return;
+    for (i = 0; i < sys_watches->len; i++) {
+        SysWatch *w = g_ptr_array_index(sys_watches, i);
+
+        if (w->o == o)
+            w->retired = TRUE;
+    }
 }
 
 static gboolean loader_confirm_cb(gpointer ud)
 {
     PmObj *o = ud;
     SysLoader *c = o->priv;
-    gboolean alive = c->proc && !g_subprocess_get_if_exited(c->proc);
+    gboolean alive = c->proc && !c->wait_done;
     gboolean enabled = TRUE;
     const gchar *reason;
 
@@ -160,7 +214,7 @@ static gboolean loader_confirm_cb(gpointer ud)
         return G_SOURCE_REMOVE;
     }
 
-    if (c->proc)
+    if (c->proc && !c->wait_done)
         g_subprocess_force_exit(c->proc);   /* wait_cb reports / cleans */
     reason = !alive ? "strategy process exited before confirmation"
                     : "sched_ext did not report 'enabled' within 2s";
@@ -168,7 +222,7 @@ static gboolean loader_confirm_cb(gpointer ud)
     return G_SOURCE_REMOVE;
 }
 
-/* unexpected death of a confirmed, running loader (section 8.5) */
+/* unexpected death of a confirmed, running loader */
 static void loader_exited_running(PmObj *o, gboolean signaled, gint code)
 {
     if (!(o->current && *o->current))
@@ -189,33 +243,48 @@ static void loader_exited_running(PmObj *o, gboolean signaled, gint code)
 
 static void loader_wait_cb(GObject *source, GAsyncResult *res, gpointer ud)
 {
-    PmObj *o = ud;
-    SysLoader *c = o->priv;
+    SysWatch *w = ud;
     GSubprocess *p = G_SUBPROCESS(source);
-    gboolean signaled;
-    gint code;
 
     g_subprocess_wait_finish(p, res, NULL);
-    if (c->proc != p)
-        return;                 /* stale watch of an already-replaced child */
-    signaled = g_subprocess_get_if_signaled(p);
-    code = signaled ? (gint)g_subprocess_get_term_sig(p)
-                    : g_subprocess_get_exit_status(p);
-    g_clear_object(&c->proc);
-
-    if (c->confirm_id) {        /* died inside the 2s confirmation window */
-        g_source_remove(c->confirm_id);
-        c->confirm_id = 0;
-        loader_fail(o, g_error_new(PM_ERROR, PM_ERR_FAILED,
-                                   "strategy process exited before "
-                                   "confirmation (%s %d)",
-                                   signaled ? "killed by signal"
-                                            : "exit status", code));
+    sys_watch_unregister(w);
+    if (w->retired) {
+        /* the daemon already freed the loader state this watch belonged
+         * to: reap the child and stop here */
+        g_free(w);
         return;
     }
-    if (c->busy)
-        return;                 /* stop phase: the step poll continues */
-    loader_exited_running(o, signaled, code);
+    {
+        PmObj *o = w->o;
+        SysLoader *c = o->priv;
+        gboolean signaled;
+        gint code;
+
+        if (c->proc != p) {
+            g_free(w);
+            return;             /* stale watch of an already-replaced child */
+        }
+        c->wait_done = TRUE;
+        signaled = g_subprocess_get_if_signaled(p);
+        code = signaled ? (gint)g_subprocess_get_term_sig(p)
+                        : g_subprocess_get_exit_status(p);
+        g_clear_object(&c->proc);
+
+        if (c->confirm_id) {    /* died inside the 2s confirmation window */
+            g_source_remove(c->confirm_id);
+            c->confirm_id = 0;
+            loader_fail(o, g_error_new(PM_ERROR, PM_ERR_FAILED,
+                                       "strategy process exited before "
+                                       "confirmation (%s %d)",
+                                       signaled ? "killed by signal"
+                                                : "exit status", code));
+        } else if (c->busy) {
+            /* stop phase: the step poll continues */
+        } else {
+            loader_exited_running(o, signaled, code);
+        }
+    }
+    g_free(w);
 }
 
 static gboolean loader_adopted_watch_cb(gpointer ud)
@@ -249,6 +318,7 @@ static void loader_spawn(PmObj *o)
     gchar **params = c->pending_params;
     gchar *exe = loader_find_exe(o, strategy);
     GPtrArray *argv;
+    SysWatch *w_new_watch;
     GError *e = NULL;
     gint i;
 
@@ -276,6 +346,7 @@ static void loader_spawn(PmObj *o)
     c->proc = g_subprocess_newv((const gchar *const *)argv->pdata,
                                 G_SUBPROCESS_FLAGS_NONE, &e);
     g_ptr_array_free(argv, TRUE);
+    c->wait_done = FALSE;
     if (!c->proc) {
         GError *err = g_error_new(PM_ERROR, PM_ERR_FAILED,
                                   "failed to spawn %s: %s", strategy,
@@ -284,8 +355,10 @@ static void loader_spawn(PmObj *o)
         loader_fail(o, err);
         return;
     }
-    /* section 8.5: child watch for SIGKILL / abnormal exits */
-    g_subprocess_wait_async(c->proc, NULL, loader_wait_cb, o);
+    /* child watch: reports SIGKILL / abnormal exits while the loader
+     * runs or is being stopped */
+    w_new_watch = sys_watch_add(o);
+    g_subprocess_wait_async(c->proc, NULL, loader_wait_cb, w_new_watch);
     c->confirm_id = g_timeout_add(CONFIRM_MS, loader_confirm_cb, o);
 }
 
@@ -306,8 +379,9 @@ static void loader_stop_done(PmObj *o)
         c->watch_id = 0;
     }
 
-    if (!c->pending || !*c->pending) {
-        /* pure stop, or ApplyStrategy("none") — both end with no policy */
+    if (!c->pending || !*c->pending || g_strcmp0(c->pending, "none") == 0) {
+        /* pure stop, or an apply of "none": both end with no loader
+         * running and are confirmed as "no strategy active" */
         g_free(c->pending);
         c->pending = NULL;
         g_strfreev(c->pending_params);
@@ -326,7 +400,7 @@ static gboolean loader_step_cb(gpointer ud)
     gboolean exited = FALSE;
 
     if (c->proc)
-        exited = g_subprocess_get_if_exited(c->proc);
+        exited = c->wait_done;  /* the wait callback owns exit detection */
     else if (c->adopted_pid > 0) {
         if (kill(c->adopted_pid, 0) == -1 && errno == ESRCH)
             exited = TRUE;
@@ -513,7 +587,7 @@ static void cpu_fill_strategies(PmApp *app, GPtrArray *out)
     fill_spawn_strategies(out, app->cfg.sched_dirs, "scx_",
                           pm_cpu_strategy_description,
                           pm_cpu_strategy_description("none"),
-                          "sched_ext scheduler (%s)");
+                          _("sched_ext scheduler (%s)"));
 }
 
 /* ---------------- device apply (iox_*) with two-phase rollback ------- */
@@ -551,9 +625,9 @@ static void sys_dev_iox_write(SysDevIoxOp *op)
         sys_dev_iox_op_free(op);
         return;
     }
-    /* phase (b) failed: roll back — restore the previous elevator and
+    /* phase (b) failed: roll back — restore the earlier elevator and
      * stop the global loader this operation started (best effort;
-     * a previously running loader was already terminated by the switch
+     * a loader that ran before the switch was already terminated by it
      * and is not resurrected) */
     if (op->old_elevator && *op->old_elevator)
         pm_write_scheduler_file(path, op->old_elevator, NULL, NULL);
@@ -571,6 +645,14 @@ static void sys_dev_iox_global_done(PmApp *app, PmObj *o, gboolean ok,
 
     (void)o;
     if (op->dev->dead) {
+        /* the device was unplugged while the global loader was coming
+         * up: still complete the caller's invocation (with the removed
+         * object the error path is handled by the done callback) */
+        op->done(app, op->dev, "", NULL,
+                 g_error_new(PM_ERROR, PM_ERR_FAILED,
+                             "device %s was removed during the operation",
+                             op->dev->name),
+                 op->ud);
         sys_dev_iox_op_free(op);
         return;
     }
@@ -658,6 +740,15 @@ static pid_t sys_find_pid_of_loader(const gchar *exe_name)
 
 /* ---------------- generic backend entry points ---------------- */
 
+/* the one rejection both StopStrategy and ApplyStrategy("none") return
+ * for a CPU scheduler this daemon did not start */
+static GError *unknown_scheduler_error(void)
+{
+    return g_error_new(PM_ERROR, PM_ERR_FAILED,
+                       "cannot stop: current scheduler is 'unknown' "
+                       "(not started by schedmgrd)");
+}
+
 static void sys_apply(PmApp *app, PmObj *o, gchar *strategy,
                       gchar **params, PmDoneFn done, gpointer ud)
 {
@@ -711,7 +802,7 @@ static void sys_apply(PmApp *app, PmObj *o, gchar *strategy,
             return;
         }
 
-        /* native elevator: v1 write + bracket read-back confirmation */
+        /* native elevator: write + bracket read-back confirmation */
         {
             gchar *path = pm_path_sched(PM_SYSFS_ROOT, o->name);
             gchar *confirmed = NULL;
@@ -736,7 +827,10 @@ static void sys_apply(PmApp *app, PmObj *o, gchar *strategy,
         o->kind == PM_KIND_CACHE) {
         SysLoader *c = o->priv;
 
-        if (o->kind == PM_KIND_CACHE) {
+        if (o->kind == PM_KIND_CACHE &&
+            g_strcmp0(strategy, "none") != 0) {
+            /* only a cax loader spawn needs the cache_ext cgroup;
+             * "none" unloads like StopStrategy and prepares nothing */
             GError *ce = NULL;
 
             if (!sys_cache_ensure_cgroup(app, &ce)) {
@@ -753,6 +847,16 @@ static void sys_apply(PmApp *app, PmObj *o, gchar *strategy,
                  g_error_new(PM_ERROR, PM_ERR_FAILED,
                              "another strategy operation is in progress"),
                  ud);
+            return;
+        }
+        /* applying "none" unloads like StopStrategy, so the same
+         * "unknown" rejection applies: an external scheduler must not
+         * be reported as unloaded */
+        if (g_strcmp0(strategy, "none") == 0 &&
+            pm_unload_rejected_unknown(o->kind, o->current)) {
+            g_strfreev(params);
+            g_free(strategy);
+            done(app, o, "", NULL, unknown_scheduler_error(), ud);
             return;
         }
         c->busy = TRUE;
@@ -784,13 +888,11 @@ static void sys_stop(PmApp *app, PmObj *o, PmDoneFn done, gpointer ud)
                  ud);
             return;
         }
-        /* section 8.5: an "unknown" scheduler cannot be stopped — fail
-         * honestly instead of pretending success */
-        if (o->kind == PM_KIND_CPU && g_strcmp0(o->current, "unknown") == 0) {
-            done(app, o, "", NULL,
-                 g_error_new(PM_ERROR, PM_ERR_FAILED,
-                             "cannot stop: current scheduler is 'unknown' "
-                             "(not started by schedmgrd)"), ud);
+        /* a CPU scheduler recorded as "unknown" was not started by this
+         * daemon and its loader pid is not known: refuse to stop rather
+         * than pretend the stop succeeded */
+        if (pm_unload_rejected_unknown(o->kind, o->current)) {
+            done(app, o, "", NULL, unknown_scheduler_error(), ud);
             return;
         }
         c->busy = TRUE;
@@ -816,12 +918,12 @@ static void sys_list(PmApp *app, PmObj *o, GPtrArray *out)
         fill_spawn_strategies(out, app->cfg.iox_dirs, "iox_",
                               pm_iox_strategy_description,
                               pm_iox_strategy_description("none"),
-                              "iosched_ext policy (%s)");
+                              _("iosched_ext policy (%s)"));
         break;
     case PM_KIND_CACHE:
         fill_spawn_strategies(out, app->cfg.cax_dirs, "cax_",
                               pm_cax_strategy_description, NULL,
-                              "cache_ext policy (%s)");
+                              _("cache_ext policy (%s)"));
         break;
     case PM_KIND_DEVICE: {
         gchar *path = pm_path_sched(PM_SYSFS_ROOT, o->name);
@@ -841,7 +943,8 @@ static void sys_list(PmApp *app, PmObj *o, GPtrArray *out)
         g_strfreev(names);
         g_free(cur);
         g_free(path);
-        /* union with the global iox policies ("全局 eBPF 策略") */
+        /* union with the global iox policies so the device list offers
+         * the combined native+iox choice front ends show */
         {
             GPtrArray *iox = pm_scan_prefix_exes(app->cfg.iox_dirs, "iox_");
             guint i;
@@ -852,7 +955,7 @@ static void sys_list(PmApp *app, PmObj *o, GPtrArray *out)
                 const gchar *d = pm_iox_strategy_description(n);
 
                 s->name = g_strdup(n);
-                s->description = g_strdup_printf("%s (global eBPF policy)",
+                s->description = g_strdup_printf(_("%s (global eBPF policy)"),
                                                  d ? d : n);
                 g_ptr_array_add(out, s);
             }
@@ -899,16 +1002,20 @@ static PmObj *sys_make_device_obj(PmApp *app, const gchar *dev)
 
     ok = pm_read_scheduler_file(path, &names, &cur, &e);
     if (!ok) {
-        status = g_strdup(e ? e->message : "cannot read scheduler file");
+        /* StatusMessage carries the raw read error verbatim: it names the
+         * sysfs path and the errno reason, which is exactly what the user
+         * needs to see here */
+        status = g_strdup(e ? e->message : _("cannot read scheduler file"));
         g_clear_error(&e);
     } else {
         gboolean no_loader = FALSE;
 
         eff = pm_effective_io_strategy(cur, app->io ? app->io->current : "",
                                        &no_loader);
+        /* the refresh path (pm_app_refresh_io_devices) recomputes this
+         * status on every poll; both paths must produce the same string */
         if (no_loader)
-            status = g_strdup(
-                "scx_io elevator selected but no iox policy is running");
+            status = g_strdup(pm_iox_no_loader_message());
     }
     g_strfreev(names);
     g_free(path);
@@ -972,10 +1079,14 @@ static gboolean sys_io_poll_cb(gpointer ud)
         g_free(dpath);
     }
     pm_app_refresh_io_devices(app);
-    pm_app_persist_state(app);
-
-    if (changed)
+    /* persist (and announce) only on real device-set changes: refresh
+     * above already persists when an external elevator change moved a
+     * device's effective strategy, and a quiet poll must not rewrite
+     * state.ini every cycle */
+    if (changed) {
+        pm_app_persist_state(app);
         pm_app_devices_changed(app);
+    }
     g_ptr_array_free(names, TRUE);
     return G_SOURCE_CONTINUE;
 }
@@ -983,16 +1094,24 @@ static gboolean sys_io_poll_cb(gpointer ud)
 /* ---------------- startup / shutdown ---------------- */
 
 /* adopt the loader recorded in state.ini (find its pid so Stop can
- * signal it), or re-apply it best-effort when it is not running */
+ * signal it), or re-apply it best-effort when it is not running.
+ * settled (optional) runs exactly once when the domain reached its
+ * final state: immediately when there is nothing to restore or the
+ * loader was adopted, otherwise when the re-apply finished (ok reports
+ * whether it succeeded). */
 static void sys_restore_loader(PmApp *app, PmObj *o, const gchar *strategy,
-                               gchar **params)
+                               gchar **params, PmNotifyFn settled,
+                               gpointer settled_ud)
 {
     SysLoader *c = o->priv;
     pid_t pid;
 
     if (!strategy || !*strategy || g_strcmp0(strategy, "none") == 0 ||
-        !sys_backend_strategy_known(app, o, strategy))
+        !sys_backend_strategy_known(app, o, strategy)) {
+        if (settled)
+            settled(app, o, TRUE, settled_ud);
         return;
+    }
 
     pid = sys_find_pid_of_loader(strategy);
     if (pid > 0) {
@@ -1003,9 +1122,57 @@ static void sys_restore_loader(PmApp *app, PmObj *o, const gchar *strategy,
         o->last_ok_params = g_strdupv(params);
         c->adopted_pid = pid;
         loader_arm_adopted_watch(o);
+        if (settled)
+            settled(app, o, TRUE, settled_ud);
+    } else if (settled) {
+        pm_backend_apply_async_notify(o, strategy, g_strdupv(params),
+                                      settled, settled_ud);
     } else {
         pm_backend_apply_async(o, strategy, g_strdupv(params), NULL);
     }
+}
+
+/* restore the per-device elevators recorded in state.ini; consumes
+ * wants (dev name -> activation name).  A native elevator or plain
+ * "scx_io" is written straight to the device; an "iox_*" entry means
+ * the device sat on the scx_io elevator under that global policy and is
+ * restored through the combined device apply, which also brings the
+ * global loader back when it is not running. */
+static void sys_restore_devices(PmApp *app, GHashTable *wants)
+{
+    guint i;
+
+    for (i = 0; i < app->devices->len; i++) {
+        PmObj *d = g_ptr_array_index(app->devices, i);
+        const gchar *want = g_hash_table_lookup(wants, d->name);
+
+        if (!d->available || !want || !*want)
+            continue;
+        if (g_str_has_prefix(want, "iox_")) {
+            if (g_strcmp0(d->raw, "scx_io") == 0 &&
+                g_strcmp0(app->io->current, want) == 0)
+                continue;   /* loader adopted, elevator still selected */
+            pm_backend_apply_async(d, want, NULL, NULL);
+            continue;
+        }
+        if (g_strcmp0(d->raw, want) == 0)
+            continue;       /* sysfs already holds this elevator */
+        pm_backend_apply_async(d, want, NULL, NULL);
+    }
+    /* native writes above completed synchronously: recompute the
+     * effective names once so a device written to scx_io reports the
+     * running iox policy instead of waiting for the next poll */
+    pm_app_refresh_io_devices(app);
+    g_hash_table_destroy(wants);
+}
+
+/* runs when the global iox policy of a startup restore settled */
+static void sys_global_io_settled(PmApp *app, PmObj *o, gboolean ok,
+                                  gpointer ud)
+{
+    (void)o;
+    (void)ok;   /* per-device restore reads app->io->current and sysfs */
+    sys_restore_devices(app, ud);
 }
 
 static void sys_startup(PmApp *app)
@@ -1023,14 +1190,14 @@ static void sys_startup(PmApp *app)
     if (!state) {
         app->cpu->available = FALSE;
         g_free(app->cpu->status_message);
-        app->cpu->status_message = g_strdup(
-            "kernel lacks sched_ext support (/sys/kernel/sched_ext/state not found)");
+        app->cpu->status_message = g_strdup(_(
+            "kernel lacks sched_ext support (/sys/kernel/sched_ext/state not found)"));
     } else {
         app->cpu->available = TRUE;
         g_free(state);
     }
 
-    /* Cache: v2 spawn model over cax_* loaders */
+    /* Cache: cax_* loader spawn model */
     app->cache = pm_obj_new(app, PM_KIND_CACHE, "Cache");
     app->cache->priv = g_new0(SysLoader, 1);
     {
@@ -1042,7 +1209,7 @@ static void sys_startup(PmApp *app)
             app->cache->available = FALSE;
             g_free(app->cache->status_message);
             app->cache->status_message = g_strdup(
-                "no cax_* policy loaders installed");
+                _("no cache policy loaders are installed"));
         }
         g_ptr_array_free(cax, TRUE);
     }
@@ -1056,7 +1223,7 @@ static void sys_startup(PmApp *app)
         app->io->available = FALSE;
         g_free(app->io->status_message);
         app->io->status_message = g_strdup(
-            "kernel lacks iosched_ext (scx_io elevator)");
+            _("kernel lacks iosched_ext (scx_io elevator)"));
     }
 
     /* devices */
@@ -1103,12 +1270,13 @@ static void sys_startup(PmApp *app)
     }
     g_free(state);
 
-    if (app->io->available)
-        sys_restore_loader(app, app->io, st.io_global, NULL);
+    /* cache before the global iox policy: the per-device pass below
+     * restores iox_* device entries through the combined device apply,
+     * which needs the global IO policy in its final state first */
     if (app->cache->available) {
         if (had_state)
             sys_restore_loader(app, app->cache, st.cache_strategy,
-                               st.cache_params);
+                               st.cache_params, NULL, NULL);
         else if (app->cfg.cache_default && *app->cfg.cache_default &&
                  sys_backend_strategy_known(app, app->cache,
                                             app->cfg.cache_default))
@@ -1116,8 +1284,28 @@ static void sys_startup(PmApp *app)
                                    NULL, NULL);
     }
 
-    /* device defaults when starting from a clean slate */
-    if (!had_state) {
+    if (had_state) {
+        /* devices: replay the activation names recorded in state.ini.
+         * wants is consumed by sys_restore_devices — directly when the
+         * global iox policy has nothing to restore or adopts a running
+         * loader, otherwise from the re-apply completion callback. */
+        GHashTable *wants = g_hash_table_new_full(g_str_hash, g_str_equal,
+                                                  g_free, g_free);
+        GHashTableIter iter;
+        gpointer k, v;
+
+        if (st.io) {
+            g_hash_table_iter_init(&iter, st.io);
+            while (g_hash_table_iter_next(&iter, &k, &v))
+                g_hash_table_insert(wants, g_strdup(k), g_strdup(v));
+        }
+        if (app->io->available)
+            sys_restore_loader(app, app->io, st.io_global, NULL,
+                               sys_global_io_settled, wants);
+        else
+            sys_restore_devices(app, wants);
+    } else {
+        /* device defaults when starting from a clean slate */
         for (i = 0; i < app->devices->len; i++) {
             PmObj *d = g_ptr_array_index(app->devices, i);
             const gchar *def = g_hash_table_lookup(app->cfg.io_dev_defaults,
@@ -1151,15 +1339,19 @@ static void sys_shutdown(PmApp *app)
 
         if (!c)
             continue;
+        /* the wait callbacks of this loader must not touch the state
+         * freed below: g_subprocess_wait cannot be cancelled, so its
+         * records are retired instead */
+        sys_watch_retire(domains[i]);
         if (c->confirm_id)
             g_source_remove(c->confirm_id);
         if (c->watch_id)
             g_source_remove(c->watch_id);
         if (c->step_id)
             g_source_remove(c->step_id);
-        /* a healthy loader keeps running across the restart: drop the
-         * GSubprocess reference without signalling it; state.ini records
-         * what is still running so the next start adopts it (8.5) */
+        /* a healthy loader keeps running across the daemon restart:
+         * drop the GSubprocess reference without signalling it; state.ini
+         * records what is still running so the next start adopts it */
         g_clear_object(&c->proc);
         g_free(c->pending);
         g_strfreev(c->pending_params);

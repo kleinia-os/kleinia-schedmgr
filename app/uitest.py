@@ -2,29 +2,41 @@
 # -*- coding: utf-8 -*-
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 The Kleinia Authors
-"""uitest.py — io.kleinia.SchedMgr UI 结构与行为断言（v2 域模型改版后）。
+"""uitest.py — io.kleinia.SchedMgr UI 结构与行为断言。
 
-在一条**私有测试总线**（socket 激活的 dbus-broker，等效 dbus-run-session）
-上运行 mock-schedmgrd.py（v2 语义：cax_* Cache 域、全局 iox 域、
-设备 native∪iox 组合列表 + 有效名），再经 KLEINIA_SCHEDMGR_ADDRESS 测试钩子
-在进程内真实构建 SchedMgrWindow，按步骤断言：
+在一条**私有测试总线**上运行 mock-schedmgrd.py（sim 语义与 C daemon 一致：
+cax_* Cache 列表、全局 iox 域、设备 native∪iox 组合列表 + 有效名、注入接口
+io.kleinia.Mock1）。总线通路按可用性选择，与 tests/ 下的脚本同一口径：
+有 dbus-run-session 就在它自备的私有 session 总线内重入本脚本（--inner，
+总线地址经环境注入）；没有时用套接字激活的 dbus-broker-launch（fd 3 监听，
+sd_listen_fds 约定），两条通路都没有时显式报错。
+再经 KLEINIA_SCHEDMGR_ADDRESS 测试钩子在进程内真实构建 SchedMgrWindow，
+按步骤断言：
 
   * 信息架构：状态组在每页首位、操作组（含按钮行）在其下、服务信息组在页尾；
   * sim 常驻横幅存在且文案正确；
   * 初始状态行（无 · EEVDF（内核默认调度类）/已停止）、默认策略行、按钮样式
     与灵敏度（**EEVDF 命名**，双语言断言）；
-  * **Cache 页 v2**：策略表 none + cax_*、应用/停止/恢复默认全链路 + 状态行
-    实时跟随；Available=false 时只显示警告行（占位文案）；
-  * **全局 IO 组 v2**：iox 选择 + 应用/停止、副标题实时显示当前全局策略与
+  * **Cache 页**：daemon 列表只有 cax_*（没有 none），界面补合成 none 显示项
+    并在未运行时预选；应用/停止/恢复默认全链路 + 状态行实时跟随；选 none 而
+    域在运行时先弹停止确认；Available=false 时只显示警告行（占位文案）；
+  * **全局 IO 组**：iox 选择 + 应用/停止、副标题实时显示当前全局策略与
     “全局 eBPF 策略”说明、Available=false 占位（警告行）；
   * **iox 设备项**：设备组合列表含 iox 项（描述带“全局 eBPF 策略”标记），
     直接切换即“切 scx_io + 启动该 iox”（设备副标题显示有效名）；
   * **联动刷新**：多设备选不同 iox 后选生效、其余 scx_io 设备有效名经
     PropertiesChanged 自动跟随；别处改全局 iox 同样跟随且不弹 Toast；
   * 操作成功 Toast（已切换到…/已停止/已重启当前策略/已恢复默认策略/设备…）；
-  * busy 防连点（点击后立即 insensitive，完成后恢复）；
+  * busy 防连点（点击后立即 insensitive，完成后恢复）；选中 == 当前策略时
+    Apply 置灰（空操作保护）；
   * 停止需确认（取消不生效 / 确认生效）；批量操作需确认且汇总行计数正确
     （“使用 scx_io”计数含运行 iox 策略的设备）；
+  * **错误契约**：注入授权拒绝 → 横幅给未授权文案与 daemon 原因；注入操作
+    在途 → 专文案；把客户端变更类超时钳制到 300ms 并注入 900ms 延迟 →
+    超时专文案、界面立即恢复、daemon 迟到的完成仍驱动状态行；
+  * **默认值灵敏度**：DefaultStrategy 为空 → 域恢复按钮不可用且默认策略行
+    说明原因；没有任何设备默认值 → 批量恢复不可用、行副标题给出原因、
+    程序化触发给出 Toast 原因；
   * Available=false → 操作组整体隐藏、状态组只显示警告行；
   * 设备热插拔实时增删、别处（非本窗口）变更跟随且不弹 Toast；
   * daemon 掉线 → StatusPage“服务未运行”；
@@ -43,6 +55,7 @@
 """
 
 import os
+import shutil
 import socket
 import subprocess
 import sys
@@ -101,8 +114,9 @@ def dev_panel(win, dev):
 
 
 # ---------------------------------------------------------------------------
-# 私有总线（socket 激活 dbus-broker-launch --scope user，等效 dbus-run-session；
-# sd_listen_fds 约定：监听 fd 必须为 3，LISTEN_PID 经 bash `exec` 保持一致）
+# 私有总线通路之二：socket 激活 dbus-broker-launch --scope user（sd_listen_fds
+# 约定：监听 fd 必须为 3，LISTEN_PID 经 bash `exec` 保持一致）。dbus-run-session
+# 在位时 main() 优先走它，本函数只在回退时使用。
 # ---------------------------------------------------------------------------
 def start_private_bus(tmpdir):
     sock_path = os.path.join(tmpdir, "bus")
@@ -309,13 +323,15 @@ def build_steps():
               cst.state_row.get_title() == _("None (kernel default)")
               and _("Stopped") in cst.state_row.get_subtitle())
         cache_names = [n for n, _ in win.client.strategies("cache")]
-        check("页缓存策略表（v2：none + cax_*）",
-              cache_names[:1] == ["none"] and "cax_mru" in cache_names
-              and "cax_lhd" in cache_names and "cax_s3fifo" in cache_names,
+        check("页缓存策略表（daemon 只列 cax_*，没有 none）",
+              "cax_mru" in cache_names and "cax_lhd" in cache_names
+              and "cax_s3fifo" in cache_names and "none" not in cache_names,
               cache_names)
-        check("页缓存组合框初始选中 none",
-              win.cache_panel.ops.combo.selected_name() == "none",
-              win.cache_panel.ops.combo.selected_name())
+        check("页缓存下拉补合成 none 显示项且初始选中 none（未运行）",
+              win.cache_panel.ops.combo._items[0][0] == "none"
+              and win.cache_panel.ops.combo.selected_name() == "none",
+              (win.cache_panel.ops.combo._items[:1],
+               win.cache_panel.ops.combo.selected_name()))
         check("磁盘 IO 页组顺序（全局组介于状态与批量之间，设备组在批量后）",
               group_titles(win.io_page)
               == [_("Status"), _("Global IO Policy"), _("Batch Operations"),
@@ -347,9 +363,9 @@ def build_steps():
               and (_("Current: %s") % "kyber") in sda.group.get_description(),
               sda.group.get_description())
         sda_items = dict(sda.combo._items)
-        check("sda 策略列表含 iox 项且描述带「全局 eBPF 策略」标记",
+        check("sda 策略列表含 iox 项且描述带「global eBPF policy」标记",
               "iox_fifo" in sda_items and "iox_wedf" in sda_items
-              and "全局 eBPF 策略" in sda_items.get("iox_fifo", ""),
+              and "global eBPF policy" in sda_items.get("iox_fifo", ""),
               sda_items.get("iox_fifo"))
         check("sda 策略列表 native 与 iox 并存（含 scx_io 开关）",
               all(n in sda_items for n in
@@ -375,7 +391,7 @@ def build_steps():
               win.get_title() == _("Kleinia Sched Manager")
               and win.btn_all_scx_io.get_label() == _("Switch All to scx_io"))
         eevdf = _("None (EEVDF · kernel default)")
-        check("i18n：EEVDF 文案（v2 命名，无 CFS 字样）",
+        check("i18n：EEVDF 文案（无 CFS 字样）",
               "EEVDF" in eevdf and "CFS" not in eevdf
               and win.cpu_panel.status.state_row.get_title() == eevdf,
               eevdf)
@@ -408,7 +424,7 @@ def build_steps():
         check("图标审计：每个用途至少一个名字可解析（缺失主名回退备用名）",
               not bad_groups, bad_groups)
 
-    # ---- 深色/浅色用例：建窗前已设 FORCE_DARK（见 on_activate）----
+    # ---- 深色/浅色用例：on_activate 在创建窗口前已设 FORCE_DARK ----
     @step(200)
     def dark_mode_on():
         sm = Adw.StyleManager.get_default()
@@ -452,8 +468,8 @@ def build_steps():
               and _("Running") in st.state_row.get_subtitle()
               and st.state_icon.get_icon_name() == pages._icon(pages.ICON_STATE_OK),
               st.state_row.get_title())
-        check("busy 解除且重启/停止转为可用",
-              ops.apply_button.get_sensitive()
+        check("busy 解除且重启/停止转为可用（Apply 因选中==当前置灰）",
+              not ops.apply_button.get_sensitive()
               and ops.restart_button.get_sensitive()
               and ops.stop_button.get_sensitive())
         check("组合框选中回到当前策略",
@@ -537,6 +553,36 @@ def build_steps():
               and st.state_row.get_title() == "scx_agent",
               (win.toast_log[-1:], st.state_row.get_title()))
 
+    # ---- 运行中选 none 走停止确认（取消/确认两路）----
+    @step(100)
+    def cpu_none_apply():
+        ops = win.cpu_panel.ops
+        combo_select(ops.combo, "none")
+        ops.apply_button.emit("clicked")
+        dlg = win._last_dialog
+        check("运行中选 none 弹停止确认对话框", dlg is not None
+              and dlg.get_heading() == _("Stop Policy"),
+              dlg.get_heading() if dlg else None)
+
+    @step(400)
+    def cpu_none_confirmed():
+        win._last_dialog.emit("response", "ok")
+
+    @step(500)
+    def cpu_none_applied():
+        st = win.cpu_panel.status
+        ops = win.cpu_panel.ops
+        check("none 应用成功（Toast + 无 · EEVDF / 已停止）",
+              win.toast_log[-1]
+              == _("Switched to %s") % _("None (EEVDF · kernel default)")
+              and st.state_row.get_title() == _("None (EEVDF · kernel default)")
+              and _("Stopped") in st.state_row.get_subtitle(),
+              (win.toast_log[-1:], st.state_row.get_title()))
+        check("none 应用后重启/停止不可用、恢复默认可用",
+              not ops.restart_button.get_sensitive()
+              and not ops.stop_button.get_sensitive()
+              and ops.restore_button.get_sensitive())
+
     @step(100)
     def restore_click():
         win.cpu_panel.ops.restore_button.emit("clicked")
@@ -549,7 +595,7 @@ def build_steps():
               and st.state_row.get_title() == _("None (EEVDF · kernel default)"),
               (win.toast_log[-1:], st.state_row.get_title()))
 
-    # ---- 页缓存域（v2 实装：cax_* 全链路）----
+    # ---- 页缓存域（cax_* 全链路；列表没有 none，停止用 StopStrategy）----
     @step(100)
     def cache_apply():
         ops = win.cache_panel.ops
@@ -565,25 +611,32 @@ def build_steps():
               and st.state_row.get_title() == "cax_mru"
               and _("Running") in st.state_row.get_subtitle(),
               (win.toast_log[-1:], st.state_row.get_title()))
-        check("页缓存停止/重启转为可用",
+        check("页缓存停止/重启转为可用（Apply 因选中==当前置灰）",
               ops.stop_button.get_sensitive()
-              and ops.restart_button.get_sensitive())
+              and ops.restart_button.get_sensitive()
+              and not ops.apply_button.get_sensitive())
 
     @step(100)
-    def cache_none_apply():
+    def cache_none_gate():
         ops = win.cache_panel.ops
         combo_select(ops.combo, "none")
         ops.apply_button.emit("clicked")
+        dlg = win._last_dialog
+        check("页缓存运行中选 none 同样先弹停止确认",
+              dlg is not None and dlg.get_heading() == _("Stop Policy"),
+              dlg.get_heading() if dlg else None)
+        dlg.emit("response", "cancel")
 
-    @step(500)
-    def cache_none_applied():
+    @step(400)
+    def cache_none_cancelled():
         st = win.cache_panel.status
-        check("页缓存选 none → 无（内核默认）/已停止",
-              st.state_row.get_title() == _("None (kernel default)")
-              and _("Stopped") in st.state_row.get_subtitle()
-              and win.toast_log[-1]
-              == _("Switched to %s") % _("None (kernel default)"),
-              (st.state_row.get_title(), win.toast_log[-1:]))
+        ops = win.cache_panel.ops
+        check("取消后页缓存仍在运行（cax_mru）且无成功 Toast",
+              st.state_row.get_title() == "cax_mru"
+              and _("Running") in st.state_row.get_subtitle()
+              and not any(t == _("Switched to %s") % _("None (kernel default)")
+                          for t in win.toast_log),
+              (st.state_row.get_title(), win.toast_log[-2:]))
 
     @step(100)
     def cache_restore_click():
@@ -630,11 +683,13 @@ def build_steps():
         check("不可用时操作组整体隐藏（client available=%s status=%r）"
               % (props.get("available"), props.get("status_message")),
               not win.cpu_panel.ops.group.get_visible())
+        # 副标题是 daemon 的 StatusMessage 原文（模拟 daemon 给固定英文串），
+        # 断言只依赖“有原因文案”而不依赖具体措辞
         check("状态组只显示警告行",
               st.alert_row.get_visible()
               and not st.state_row.get_visible()
               and not st.default_row.get_visible()
-              and "模拟不可用" in st.alert_row.get_subtitle(),
+              and bool(st.alert_row.get_subtitle()),
               st.alert_row.get_subtitle())
 
     @step(100)
@@ -660,7 +715,7 @@ def build_steps():
         check("全局组不可用时只显示警告行（组合框与按钮隐藏）",
               gp.alert_row.get_visible()
               and not gp.combo.row.get_visible()
-              and "模拟不可用" in gp.alert_row.get_subtitle()
+              and bool(gp.alert_row.get_subtitle())
               and not gp.apply_button.get_sensitive(),
               gp.alert_row.get_subtitle())
 
@@ -678,7 +733,7 @@ def build_steps():
               == _("Current: %s · global eBPF policy") % "none",
               gp.combo.row.get_subtitle())
 
-    # ---- 全局 IO 策略组（v2：iox 域；应用直接执行，停止需确认）----
+    # ---- 全局 IO 策略组（iox 域；应用直接执行，停止需确认）----
     @step(100)
     def io_global_apply():
         gp = win.io_global_panel
@@ -696,8 +751,8 @@ def build_steps():
               and gp.combo.row.get_subtitle()
               == _("Current: %s · global eBPF policy") % "iox_wedf",
               (win.toast_log[-1:], gp.combo.row.get_subtitle()))
-        check("全局 busy 解除且停止转为可用",
-              gp.apply_button.get_sensitive()
+        check("全局 busy 解除且停止转为可用（Apply 因选中==当前置灰）",
+              not gp.apply_button.get_sensitive()
               and gp.stop_button.get_sensitive())
         check("仅切全局不触设备（汇总仍 0 使用 scx_io）",
               win.io_summary_row.get_subtitle()
@@ -768,7 +823,9 @@ def build_steps():
               win.io_summary_row.get_subtitle()
               == _("%d block devices · %d using scx_io") % (3, 1),
               win.io_summary_row.get_subtitle())
-        check("设备应用后按钮恢复", sda.apply_button.get_sensitive())
+        check("设备应用后 Apply 置灰（选中==当前有效名）、组合框保持可用",
+              not sda.apply_button.get_sensitive()
+              and sda.combo.row.get_sensitive())
 
     # ---- 联动刷新：多设备选不同 iox，后选生效、其余 scx_io 设备自动跟随 ----
     @step(100)
@@ -825,7 +882,7 @@ def build_steps():
         check("别处变更不弹成功 Toast",
               len(win.toast_log) == TOAST_MARK, win.toast_log[TOAST_MARK:])
 
-    # ---- 全局停止：scx_io 设备不回退，有效名=scx_io+提示（§8.2）----
+    # ---- 全局停止：scx_io 设备不回退，有效名=scx_io+未运行提示 ----
     @step(100)
     def io_global_stop2():
         win.io_global_panel.stop_button.emit("clicked")
@@ -843,7 +900,7 @@ def build_steps():
               gp.combo.row.get_subtitle())
         check("scx_io 设备不回退：有效名=scx_io + 未运行提示（StatusMessage 联动）",
               (_("Current: %s") % "scx_io") in sda.group.get_description()
-              and "未运行全局 iox" in sda.group.get_description()
+              and "no iox policy is running" in sda.group.get_description()
               and (_("Current: %s") % "scx_io") in nvme.group.get_description(),
               (sda.group.get_description(), nvme.group.get_description()))
         check("汇总计数不变（elevator 仍为 scx_io）",
@@ -929,6 +986,182 @@ def build_steps():
               (_("Current: %s") % "mq-deadline") in sda.group.get_description(),
               sda.group.get_description())
 
+    # ---- 没有任何设备默认值：批量恢复不可用并说明原因 ----
+    @step(200)
+    def devices_defaults_clear():
+        poke(BUS, "defaults-clear-devices", "")
+
+    @step(600)
+    def devices_defaults_cleared():
+        check("无任何设备默认值时批量恢复不可用",
+              not win.btn_all_default.get_sensitive())
+        check("批量行副标题给出原因",
+              win.io_batch_row.get_subtitle()
+              == _("No device has a default scheduler configured"),
+              win.io_batch_row.get_subtitle())
+        global TOAST_MARK
+        TOAST_MARK = len(win.toast_log)
+        win.btn_all_default.emit("clicked")   # 程序化触发（按钮已置灰）
+
+    @step(400)
+    def devices_defaults_batch_blocked():
+        check("置灰按钮的程序化触发不弹确认框、以 Toast 说明原因",
+              len(win.toast_log) == TOAST_MARK + 1
+              and win.toast_log[-1]
+              == _("No device has a default scheduler configured"),
+              win.toast_log[TOAST_MARK:])
+
+    @step(100)
+    def devices_defaults_restore():
+        for dev in ("sda", "nvme0n1", "nvme1n1"):
+            poke(BUS, "default",
+                 "%s/Io/%s mq-deadline" % (ROOT_PATH, dev))
+
+    @step(600)
+    def devices_defaults_restored():
+        check("默认值恢复后批量恢复重新可用、副标题回默认",
+              win.btn_all_default.get_sensitive()
+              and win.io_batch_row.get_subtitle()
+              == _("Apply one operation to all block devices"),
+              (win.btn_all_default.get_sensitive(),
+               win.io_batch_row.get_subtitle()))
+
+    # ---- 域 DefaultStrategy 为空：恢复按钮不可用并说明原因 ----
+    @step(200)
+    def cpu_default_clear():
+        poke(BUS, "default", "%s/Cpu -" % ROOT_PATH)
+
+    @step(500)
+    def cpu_default_cleared():
+        st = win.cpu_panel.status
+        ops = win.cpu_panel.ops
+        check("无默认值时域恢复按钮不可用",
+              not ops.restore_button.get_sensitive())
+        check("默认策略行说明未配置默认",
+              st.default_row.get_title() == _("Default Policy")
+              and st.default_row.get_subtitle() == _("No default configured"),
+              (st.default_row.get_title(), st.default_row.get_subtitle()))
+
+    @step(200)
+    def cpu_default_reset():
+        poke(BUS, "default", "%s/Cpu none" % ROOT_PATH)
+
+    @step(500)
+    def cpu_default_reset_done():
+        st = win.cpu_panel.status
+        ops = win.cpu_panel.ops
+        check("默认值恢复后按钮可用、默认策略行回到 EEVDF",
+              ops.restore_button.get_sensitive()
+              and st.default_row.get_subtitle()
+              == _("None (EEVDF · kernel default)"),
+              st.default_row.get_subtitle())
+
+    # ---- 错误契约：授权被拒 / 操作在途 / 超时后界面恢复 ----
+    @step(200)
+    def deny_next_apply():
+        poke(BUS, "deny-next",
+             "%s/Cpu the polkit test refused this request" % ROOT_PATH)
+        ops = win.cpu_panel.ops
+        combo_select(ops.combo, "scx_agent")
+        ops.apply_button.emit("clicked")
+        check("被拒调用期间面板 busy",
+              not ops.apply_button.get_sensitive())
+
+    @step(500)
+    def deny_next_state():
+        ops = win.cpu_panel.ops
+        st = win.cpu_panel.status
+        check("授权被拒 → 未授权专文案（含 daemon 原因）",
+              win._banner.get_revealed()
+              and win._banner.get_title().startswith(
+                  _("This action was not authorized.")),
+              win._banner.get_title())
+        check("授权被拒后界面恢复（busy 解除、状态不变）",
+              ops.apply_button.get_sensitive()
+              and ops.combo.row.get_sensitive()
+              and st.state_row.get_title() == _("None (EEVDF · kernel default)"),
+              (ops.apply_button.get_sensitive(), st.state_row.get_title()))
+
+    @step(200)
+    def busy_next_apply():
+        poke(BUS, "busy-next", "%s/Cpu" % ROOT_PATH)
+        ops = win.cpu_panel.ops
+        combo_select(ops.combo, "scx_simple")
+        ops.apply_button.emit("clicked")
+        check("在途调用期间面板 busy",
+              not ops.apply_button.get_sensitive())
+
+    @step(500)
+    def busy_next_state():
+        ops = win.cpu_panel.ops
+        check("操作在途 → 专文案横幅",
+              win._banner.get_revealed()
+              and win._banner.get_title()
+              == _("Another strategy operation is in progress — wait for it "
+                   "to finish and try again."),
+              win._banner.get_title())
+        check("操作在途报错后界面恢复",
+              ops.apply_button.get_sensitive()
+              and ops.combo.row.get_sensitive())
+
+    # ---- 超时按错误域与错误码识别：GLib 的错误消息正文会被系统翻译目录
+    # 本地化，不能按正文匹配分类；反之正文恰好是英文超时短语而错误码不同
+    # 的错误也不得误判为超时 ----
+    @step(100)
+    def timeout_error_code_classification():
+        timeout_text = _("The operation timed out — the daemon may still "
+                         "complete it in the background.")
+        localized = GLib.Error("已到超时限制", Gio.io_error_quark(),
+                               int(Gio.IOErrorEnum.TIMED_OUT))
+        got = window_mod._schedmgr_client.friendly_dbus_error(localized)
+        check("TIMED_OUT 错误码（本地化正文）→ 超时专文案",
+              got == timeout_text, got)
+        misleading = GLib.Error("Timeout was reached", Gio.io_error_quark(),
+                                int(Gio.IOErrorEnum.FAILED))
+        got = window_mod._schedmgr_client.friendly_dbus_error(misleading)
+        check("非 TIMED_OUT 错误码（英文超时正文）→ 不误判为超时",
+              got != timeout_text, got)
+
+    @step(600)
+    def timeout_apply():
+        # 把客户端变更类超时钳制到 300ms（仅本测试进程），并注入 900ms
+        # 的服务端延迟：300ms 时客户端应报超时并恢复界面，900ms 时 daemon
+        # 迟到的完成仍把状态推进
+        window_mod._schedmgr_client.TIMEOUT_MUTATING_MS = 300
+        poke(BUS, "delay-next", "%s/Cpu 900" % ROOT_PATH)
+        ops = win.cpu_panel.ops
+        combo_select(ops.combo, "scx_simple")
+        ops.apply_button.emit("clicked")
+        check("延迟调用期间面板 busy",
+              not ops.apply_button.get_sensitive()
+              and not ops.combo.row.get_sensitive())
+
+    @step(800)
+    def timeout_state():
+        ops = win.cpu_panel.ops
+        st = win.cpu_panel.status
+        check("客户端超时 → 超时专文案横幅",
+              win._banner.get_revealed()
+              and win._banner.get_title()
+              == _("The operation timed out — the daemon may still complete "
+                   "it in the background."),
+              win._banner.get_title())
+        check("超时后界面立即恢复（busy 解除）",
+              ops.apply_button.get_sensitive()
+              and ops.combo.row.get_sensitive()
+              and st.state_row.get_title() == _("None (EEVDF · kernel default)"),
+              st.state_row.get_title())
+
+    @step(1000)
+    def timeout_late_done():
+        st = win.cpu_panel.status
+        check("daemon 迟到的完成仍驱动状态行（scx_simple 运行中）",
+              st.state_row.get_title() == "scx_simple"
+              and _("Running") in st.state_row.get_subtitle(),
+              st.state_row.get_title())
+        window_mod._schedmgr_client.TIMEOUT_MUTATING_MS = 330000
+        dbus_apply(BUS, CPU_PATH, "none")    # 拉回空闲，供后续步骤使用
+
     # ---- 失败路径：fail-next 注入（Banner+Toast 带 reason，按钮恢复）----
     @step(200)
     def fail_next():
@@ -1012,56 +1245,87 @@ TOAST_MARK = 0
 def main():
     global APP, WIN, BUS, MOCK, BROKER, SERVER
     tmpdir = tempfile.mkdtemp(prefix="schedmgr-uitest-")
-    address, BUS, SERVER, BROKER = start_private_bus(tmpdir)
-    os.environ["KLEINIA_SCHEDMGR_ADDRESS"] = address  # 测试钩子：直连私有总线
-
-    mock_log = open(os.path.join(tmpdir, "mock.log"), "w+")
-    MOCK = subprocess.Popen(
-        [sys.executable, os.path.join(HERE, "mock-schedmgrd.py")],
-        env=dict(os.environ, DBUS_SESSION_BUS_ADDRESS=address),
-        stdout=subprocess.DEVNULL, stderr=mock_log)
-    if not wait_name(BUS):
-        print("FAIL: mock-schedmgrd 未在私有总线上就绪", flush=True)
-        print("RESULT: PASS=0 FAIL=1", flush=True)
-        return 1
-
-    APP = Adw.Application(application_id="io.kleinia.SchedMgr.UITest",
-                          flags=Gio.ApplicationFlags.NON_UNIQUE)
-
-    def on_activate(app):
-        global WIN
-        # 深色用例：创建窗口前强制深色（对称的浅色断言与恢复见 dark/light 步骤）
-        Adw.StyleManager.get_default().set_color_scheme(
-            Adw.ColorScheme.FORCE_DARK)
-        WIN = window_mod.SchedMgrWindow(APP, Gio.BusType.SESSION)
-        app.add_window(WIN)
-        WIN.present()
-        build_steps()
-        GLib.timeout_add(700, _run_next_step)
-
-    APP.connect("activate", on_activate)
+    # 无论正常结束、断言失败还是异常退出，都清理本进程创建的临时目录
     try:
-        APP.run([])
+        if "--inner" in sys.argv:
+            # dbus-run-session 通路：总线由外层的 dbus-run-session 提供并经环境
+            # 注入，本进程不再自建
+            address = os.environ.get("DBUS_SESSION_BUS_ADDRESS", "").strip()
+            if not address:
+                print("uitest: FAIL: DBUS_SESSION_BUS_ADDRESS is not set in the "
+                      "dbus-run-session environment", flush=True)
+                return 1
+            BUS = Gio.DBusConnection.new_for_address_sync(
+                address,
+                Gio.DBusConnectionFlags.AUTHENTICATION_CLIENT
+                | Gio.DBusConnectionFlags.MESSAGE_BUS_CONNECTION,
+                None, None)
+            SERVER = None
+            BROKER = None
+        elif shutil.which("dbus-run-session"):
+            # dbus-run-session 自备整条 session 总线，通路选择与 tests/ 下的
+            # daemon-contract.py / system-idle.sh 一致：它优先；在没有它的环境
+            # （如无 dbus-run-session 的宿主机）落到套接字激活的 dbus-broker
+            print("uitest: transport = dbus-run-session", flush=True)
+            return subprocess.run(
+                ["dbus-run-session", "--", sys.executable, "-I",
+                 os.path.abspath(__file__), "--inner"]).returncode
+        else:
+            print("uitest: transport = socket-activated dbus-broker", flush=True)
+            address, BUS, SERVER, BROKER = start_private_bus(tmpdir)
+        os.environ["KLEINIA_SCHEDMGR_ADDRESS"] = address  # 测试钩子：直连私有总线
+
+        mock_log = open(os.path.join(tmpdir, "mock.log"), "w+")
+        MOCK = subprocess.Popen(
+            [sys.executable, os.path.join(HERE, "mock-schedmgrd.py")],
+            env=dict(os.environ, DBUS_SESSION_BUS_ADDRESS=address),
+            stdout=subprocess.DEVNULL, stderr=mock_log)
+        if not wait_name(BUS):
+            print("FAIL: mock-schedmgrd 未在私有总线上就绪", flush=True)
+            print("RESULT: PASS=0 FAIL=1", flush=True)
+            return 1
+
+        APP = Adw.Application(application_id="io.kleinia.SchedMgr.UITest",
+                              flags=Gio.ApplicationFlags.NON_UNIQUE)
+
+        def on_activate(app):
+            global WIN
+            # 深色用例：创建窗口前强制深色；浅色对称用例改为 FORCE_LIGHT 并
+            # 断言后恢复 DEFAULT（跟随系统）
+            Adw.StyleManager.get_default().set_color_scheme(
+                Adw.ColorScheme.FORCE_DARK)
+            WIN = window_mod.SchedMgrWindow(APP, Gio.BusType.SESSION)
+            app.add_window(WIN)
+            WIN.present()
+            build_steps()
+            GLib.timeout_add(700, _run_next_step)
+
+        APP.connect("activate", on_activate)
+        try:
+            APP.run([])
+        finally:
+            for proc in (MOCK, BROKER):
+                if proc is not None and proc.poll() is None:
+                    proc.kill()
+            try:
+                mock_log.flush()
+                mock_log.seek(0)
+                print("--- mock-schedmgrd 日志尾部 ---", flush=True)
+                print(mock_log.read()[-1200:], flush=True)
+            except Exception:
+                pass
+            try:
+                BUS.close()
+            except Exception:
+                pass
+            if SERVER is not None:
+                SERVER.close()
+            mock_log.close()
+        rc = 0 if FAIL == 0 else 1
+        print("uitest 退出码 rc=%d" % rc, flush=True)
+        return rc
     finally:
-        for proc in (MOCK, BROKER):
-            if proc is not None and proc.poll() is None:
-                proc.kill()
-        try:
-            mock_log.flush()
-            mock_log.seek(0)
-            print("--- mock-schedmgrd 日志尾部 ---", flush=True)
-            print(mock_log.read()[-1200:], flush=True)
-        except Exception:
-            pass
-        try:
-            BUS.close()
-        except Exception:
-            pass
-        SERVER.close()
-        mock_log.close()
-    rc = 0 if FAIL == 0 else 1
-    print("uitest 退出码 rc=%d" % rc, flush=True)
-    return rc
+        shutil.rmtree(tmpdir)
 
 
 if __name__ == "__main__":
