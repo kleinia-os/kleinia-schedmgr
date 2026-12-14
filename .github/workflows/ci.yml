@@ -31,15 +31,19 @@ jobs:
         # libglib2.0-bin ships gdbus/glib-compile-schemas (monitor check and
         # schema/translation regeneration); dbus-broker provides
         # dbus-broker-launch, the private-bus backend of daemon-contract.py
-        # and system-idle.sh; gjs + python3-gobject run the extension and
-        # cross-client tests; GTK4/libadwaita GIRs + Xvfb run the GUI
-        # uitest in both locales; gir1.2-mutter-14 ships the Mutter typelib
-        # (Meta, private mutter-14 dir) that the indicator test imports —
-        # the ABI suffix tracks the runner image's mutter and must be
-        # re-checked when ubuntu-latest moves to a new base (26.10 uses
-        # gir1.2-mutter-51); fonts-dejavu-core keeps text rendering
-        # deterministic under Xvfb
-        run: sudo apt-get update && sudo apt-get install -y libglib2.0-dev libglib2.0-bin pkg-config dbus dbus-broker gjs python3-gobject gir1.2-gtk-4.0 gir1.2-adw-1 gir1.2-mutter-14 xvfb fonts-dejavu-core
+        # and system-idle.sh; gjs + python3-gi run the extension and
+        # cross-client tests; GTK4/libadwaita GIRs + Xvfb run the GUI uitest
+        # in both locales; the Mutter GIR package carries the ABI suffix of
+        # the runner image's mutter (gir1.2-mutter-<N>, private mutter-<N>
+        # directory) and is resolved from the archive at install time — the
+        # indicator test imports its Meta typelib; fonts-dejavu-core keeps
+        # text rendering deterministic under Xvfb
+        run: |
+          set -eu
+          sudo apt-get update
+          mutter_gir="$(apt-cache search --names-only '^gir1\.2-mutter-[0-9]+$' | awk '{print $1}' | sort -V | tail -1)"
+          test -n "${mutter_gir}"
+          sudo apt-get install -y libglib2.0-dev libglib2.0-bin pkg-config dbus dbus-broker gjs python3-gi gir1.2-gtk-4.0 gir1.2-adw-1 "${mutter_gir}" xvfb fonts-dejavu-core
       - name: just build
         run: just build
       - name: just test

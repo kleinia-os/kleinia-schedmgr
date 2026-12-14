@@ -24,7 +24,7 @@ build:
 #   tests/e2e-sim.sh      sim-backend e2e (CLI + gdbus monitor + gjs
 #                         cross-client) on a private session bus
 #   tests/daemon-contract.py   polkit authorization contract against a fake
-#                         polkit authority (needs python3-gobject)
+#                         polkit authority (needs PyGObject)
 #   tests/system-idle.sh  system-backend state.ini discipline on a synthetic
 #                         sysfs root (needs gcc)
 #   extension/test/run.sh extension gjs tests (needs gjs + a private bus;
