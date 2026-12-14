@@ -147,10 +147,14 @@ def spawn_daemon(daemon_bin, log_path, tmpdir, backend, config_path=None):
 
 def make_fakesys(root):
     """合成 sysfs 树：sched_ext 关闭（CPU 域可用、无可采用加载器），
-    两块磁盘带方括号激活项。"""
+    enable_seq 计数器在位（dev86 内核有该属性），两块磁盘带方括号
+    激活项。"""
     os.makedirs(os.path.join(root, "kernel", "sched_ext"))
     with open(os.path.join(root, "kernel", "sched_ext", "state"), "w") as f:
         f.write("disabled\n")
+    with open(os.path.join(root, "kernel", "sched_ext",
+                           "enable_seq"), "w") as f:
+        f.write("0\n")
     for dev in ("sda", "nvme0n1"):
         d = os.path.join(root, "block", dev, "queue")
         os.makedirs(d)
@@ -451,6 +455,7 @@ def run_contract(tmpdir, repo, bus_address, broker):
         gc_pid_file = os.path.join(tmpdir, "gc.pids")
         good_pid_file = os.path.join(tmpdir, "good.pid")
         hb2_pid_file = os.path.join(tmpdir, "hb2.pid")
+        good2_pid_file = os.path.join(tmpdir, "good2.pid")
         se_state = os.path.join(tmpdir, "fakesys", "kernel", "sched_ext",
                                 "state")
         write_stub(bin_dir, "scx_utfbad", '''import os, sys
@@ -895,8 +900,177 @@ while True:
             time.sleep(0.1)
         check("Stop 后手工加载器已被信号停止", manual_gone)
 
+        # 启用后被内核卸载：桩短暂 enabled（enable_seq 自增）后回退
+        # disabled 并保持存活 → 守护进程两次轮询确认后立即判败（不等
+        # 30 s deadline），原策略被回滚拉起
+        se_file = os.path.join(tmpdir, "fakesys", "kernel", "sched_ext",
+                               "state")
+        seq_file = os.path.join(tmpdir, "fakesys", "kernel", "sched_ext",
+                                "enable_seq")
+        # 回滚场景删除过 scx_good；这里重写标准版供卸载场景回滚拉起
+        write_stub(bin_dir, "scx_good", '''import os, signal, sys, time
+with open(%r, "w") as f:
+    f.write("enabled\\n")
+with open(%r, "w") as f:
+    f.write(str(os.getpid()) + "\\n")
+signal.signal(signal.SIGINT, lambda *a: sys.exit(0))
+signal.signal(signal.SIGTERM, lambda *a: sys.exit(0))
+while True:
+    time.sleep(0.2)
+''' % (se_file, good_pid_file))
+        cap_daemon = spawn_daemon(
+            os.path.join(tmpdir, "schedmgrd-sysfs"), cap_log, tmpdir,
+            "system", config_path=cap_conf)
+        procs.append(cap_daemon)
+        if not wait_name(conn):
+            print("FAIL: unload-detect schedmgrd never claimed %s"
+                  % BUS_NAME, flush=True)
+            with open(cap_log) as f:
+                print(f.read(), flush=True)
+            return 1
+        write_stub(bin_dir, "scx_unload", '''import os, sys, time
+with open(%r, "w") as f:
+    f.write("enabled\\n")
+with open(%r, "w") as f:
+    f.write("1\\n")
+time.sleep(0.1)
+with open(%r, "w") as f:
+    f.write("disabled\\n")
+sys.stdout.write("unloaded by the kernel mid-startup\\n")
+sys.stdout.flush()
+while True:
+    time.sleep(0.2)
+''' % (se_file, seq_file, se_file))
+        ok, _, msg = call(conn, BUS_NAME, CPU_PATH, "io.kleinia.Sched1",
+                          "ApplyStrategy",
+                          GLib.Variant("(s)", ("scx_good",)))
+        check("卸载场景的初始策略应用成功", ok, msg)
+        t0 = time.time()
+        ok, _, msg = call(conn, BUS_NAME, CPU_PATH, "io.kleinia.Sched1",
+                          "ApplyStrategy",
+                          GLib.Variant("(s)", ("scx_unload",)), 15000)
+        elapsed = time.time() - t0
+        check("启用后被内核卸载在 2 秒内判失败（耗时 %.2fs）" % elapsed,
+              not ok and elapsed < 2.0, repr(msg[:160]))
+        check("卸载失败原因写明启用后又被卸载",
+              "sched_ext enabled the scheduler but unloaded it again "
+              "during startup" in msg, repr(msg[:160]))
+        check("卸载失败原因带加载器自己的输出",
+              "unloaded by the kernel mid-startup" in msg, repr(msg[:160]))
+        check("卸载失败后原策略被回滚拉起",
+              "previous strategy 'scx_good' was restored" in msg,
+              repr(msg[:160]))
+        ok, val, msg = call(conn, BUS_NAME, CPU_PATH,
+                            "org.freedesktop.DBus.Properties", "Get",
+                            GLib.Variant("(ss)", ("io.kleinia.Sched1",
+                                                  "CurrentStrategy")))
+        check("卸载判败后原策略在运行", ok and val[0] == "scx_good",
+              str(val))
+
+        # 瞬态：enable_seq 先自增（state 尚未 enabled），隔一个轮询
+        # 周期后 enabled 出现 → 必须确认成功，不得误判为卸载
+        write_stub(bin_dir, "scx_transient", '''import os, sys, time
+time.sleep(0.1)
+with open(%r, "w") as f:
+    f.write("1\\n")
+time.sleep(0.25)
+with open(%r, "w") as f:
+    f.write("enabled\\n")
+signal.signal(signal.SIGINT, lambda *a: sys.exit(0))
+signal.signal(signal.SIGTERM, lambda *a: sys.exit(0))
+while True:
+    time.sleep(0.2)
+''' % (seq_file, se_file))
+        with open(se_file, "w") as f:
+            f.write("disabled\\n")
+        ok, _, msg = call(conn, BUS_NAME, CPU_PATH, "io.kleinia.Sched1",
+                          "ApplyStrategy",
+                          GLib.Variant("(s)", ("scx_transient",)), 15000)
+        check("瞬态（seq 先行、enabled 隔拍出现）不被误判",
+              ok and "unloaded" not in msg, msg)
+        ok, val, msg = call(conn, BUS_NAME, CPU_PATH,
+                            "org.freedesktop.DBus.Properties", "Get",
+                            GLib.Variant("(ss)", ("io.kleinia.Sched1",
+                                                  "CurrentStrategy")))
+        check("瞬态用例最终在运行", ok and val[0] == "scx_transient",
+              str(val))
+        ok, _, msg = call(conn, BUS_NAME, CPU_PATH, "io.kleinia.Sched1",
+                          "StopStrategy", None, 20000)
+        check("瞬态加载器可被停止", ok, msg)
+
+        # 回滚加载器自身也被内核卸载：好版先运行，切换失败前把它的
+        # 桩改写为卸载行为——回滚拉起的也是卸载桩，两段失败原因合并、
+        # state.ini 写空（跟随运行态）
+        write_stub(bin_dir, "scx_good2", '''import os, signal, sys, time
+with open(%r, "w") as f:
+    f.write("enabled\\n")
+with open(%r, "w") as f:
+    f.write(str(os.getpid()) + "\\n")
+signal.signal(signal.SIGINT, lambda *a: sys.exit(0))
+signal.signal(signal.SIGTERM, lambda *a: sys.exit(0))
+while True:
+    time.sleep(0.2)
+''' % (se_file, good2_pid_file))
+        ok, _, msg = call(conn, BUS_NAME, CPU_PATH, "io.kleinia.Sched1",
+                          "ApplyStrategy",
+                          GLib.Variant("(s)", ("scx_good2",)))
+        check("两段卸载场景的好版应用成功", ok, msg)
+        with open(good2_pid_file) as f:
+            stub_pids.append(int(f.read().strip()))
+        write_stub(bin_dir, "scx_good2", '''import os, sys, time
+seq_file = %r
+cur = int(open(seq_file).read().strip()) + 1
+with open(%r, "w") as f:
+    f.write("enabled\\n")
+with open(seq_file, "w") as f:
+    f.write(str(cur) + "\\n")
+time.sleep(0.1)
+with open(%r, "w") as f:
+    f.write("disabled\\n")
+while True:
+    time.sleep(0.2)
+''' % (seq_file, se_file, se_file))
+        write_stub(bin_dir, "scx_unload2", '''import os, sys, time
+seq_file = %r
+cur = int(open(seq_file).read().strip()) + 1
+with open(%r, "w") as f:
+    f.write("enabled\\n")
+with open(seq_file, "w") as f:
+    f.write(str(cur) + "\\n")
+time.sleep(0.1)
+with open(%r, "w") as f:
+    f.write("disabled\\n")
+while True:
+    time.sleep(0.2)
+''' % (seq_file, se_file, se_file))
+        ok, _, msg = call(conn, BUS_NAME, CPU_PATH, "io.kleinia.Sched1",
+                          "ApplyStrategy",
+                          GLib.Variant("(s)", ("scx_unload2",)), 45000)
+        check("回滚加载器也被卸载时两段失败合并",
+              not ok and "restoring previous strategy 'scx_good2' also "
+              "failed" in msg
+              and msg.count("unloaded it again during startup") == 2,
+              repr(msg[:300]))
+        ok, val, msg = call(conn, BUS_NAME, CPU_PATH,
+                            "org.freedesktop.DBus.Properties", "Get",
+                            GLib.Variant("(ss)", ("io.kleinia.Sched1",
+                                                  "CurrentStrategy")))
+        check("两段都失败后没有策略在运行", ok and val[0] == "",
+              str(val))
+        parser = configparser.ConfigParser()
+        parser.read(state_path)
+        kept = parser.get("cpu", "Strategy", fallback="<no key>")
+        check("两段都失败后 state.ini 写空（%r）" % kept,
+              kept == "", "state.ini: %s"
+              % open(state_path).read() if os.path.exists(state_path)
+              else "<missing>")
+        stop(cap_daemon)
+
         # 确认 deadline（30 s）→ 强杀卡死加载器 → 回滚拉起原策略：失败
-        # 原因带窗口数字与加载器自己的输出，之后域仍可正常操作
+        # 原因带窗口数字与加载器自己的输出，之后域仍可正常操作。
+        # 本用例删掉 enable_seq 文件：没有该属性的内核不做卸载检测，
+        # 行为与旧版一致（等满整个窗口）
+        os.unlink(seq_file)
         cap_daemon = spawn_daemon(
             os.path.join(tmpdir, "schedmgrd-sysfs"), cap_log, tmpdir,
             "system", config_path=cap_conf)

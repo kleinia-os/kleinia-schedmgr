@@ -13,7 +13,7 @@ msgstr ""
 "Plural-Forms: nplurals=1; plural=0;\n"
 "X-Generator: locale/gen-translations.py\n"
 
-#: backend-sim.c:127 backend-system.c:1591
+#: backend-sim.c:127 backend-system.c:1665
 msgid "%s (global eBPF policy)"
 msgstr ""
 
@@ -57,15 +57,15 @@ msgstr ""
 msgid "S3-FIFO page-eviction policy"
 msgstr ""
 
-#: dbus-server.c:325 backend-system.c:260
+#: dbus-server.c:325 backend-system.c:294
 msgid "Strategy '%s' failed: %s"
 msgstr ""
 
-#: backend-system.c:724
+#: backend-system.c:802
 msgid "Switch to %s failed: %s; previous strategy %s is running again"
 msgstr ""
 
-#: backend-system.c:194
+#: backend-system.c:228
 msgid "Switch to %s failed: %s; restoring %s also failed: %s; no strategy is running"
 msgstr ""
 
@@ -85,11 +85,11 @@ msgstr ""
 msgid "budget-fair-queueing iosched_ext policy"
 msgstr ""
 
-#: backend-system.c:1559
+#: backend-system.c:1633
 msgid "cache_ext policy (%s)"
 msgstr ""
 
-#: backend-system.c:1641
+#: backend-system.c:1715
 msgid "cannot read scheduler file"
 msgstr ""
 
@@ -133,15 +133,15 @@ msgstr ""
 msgid "interactive-first vtime scheduler (balanced desktop default)"
 msgstr ""
 
-#: backend-system.c:1554
+#: backend-system.c:1628
 msgid "iosched_ext policy (%s)"
 msgstr ""
 
-#: backend-system.c:1863
+#: backend-system.c:1937
 msgid "kernel lacks iosched_ext (scx_io elevator)"
 msgstr ""
 
-#: backend-system.c:1828
+#: backend-system.c:1902
 msgid "kernel lacks sched_ext support (/sys/kernel/sched_ext/state not found)"
 msgstr ""
 
@@ -177,7 +177,7 @@ msgstr ""
 msgid "multiqueue deadline scheduler"
 msgstr ""
 
-#: backend-system.c:1848
+#: backend-system.c:1922
 msgid "no cache policy loaders are installed"
 msgstr ""
 
@@ -221,7 +221,7 @@ msgstr ""
 msgid "sched_ext IO scheduler"
 msgstr ""
 
-#: backend-system.c:1200
+#: backend-system.c:1274
 msgid "sched_ext scheduler (%s)"
 msgstr ""
 

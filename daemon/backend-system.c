@@ -92,11 +92,21 @@ typedef struct {
     gchar      **rollback_params;
     gboolean     rolling_back;
     GError      *switch_error;
+    gint64       confirm_deadline; /* monotonic: stuck-loader bound */
+    /* kernel-side enable accounting for the confirmation window (CPU
+     * only): the baseline is read when the loader is spawned, and two
+     * consecutive polls seeing the sequence move past the baseline
+     * without "enabled" mean the kernel enabled the scheduler and
+     * unloaded it again during startup.  seq_tracked is FALSE on
+     * kernels without /sys/kernel/sched_ext/enable_seq or when it
+     * cannot be read; then the window degrades to the plain deadline. */
+    gboolean     seq_tracked;
+    gint64       seq_base;
+    guint        unload_strikes;
     /* output capture (stdout+stderr): the running loader writes into
      * an anonymous file (see the capture section below).  One fd and
      * one forwarding timer per loader, released on stop and teardown;
      * cap_fd is -1 while no capture is armed. */
-    gint64       confirm_deadline; /* monotonic: stuck-loader bound */
     gint         cap_fd;
     gint64       cap_forwarded; /* bytes already handed to the log */
     gchar       *cap_strategy;  /* log-line prefix of the current capture */
@@ -106,6 +116,30 @@ typedef struct {
 static gchar *sys_sched_ext_state(void)
 {
     return pm_read_sched_ext_state(PM_SYSFS_ROOT);
+}
+
+/* Read /sys/kernel/sched_ext/enable_seq: the kernel increments it once
+ * per completed scheduler enable (kernel/sched/ext/ext.c increments
+ * scx_enable_seq at the end of the successful enable path only, and
+ * Documentation/scheduler/sched-ext.rst describes it as a
+ * monotonically incrementing counter of completed enables).  Returns
+ * FALSE when the attribute is absent (older kernels) or cannot be
+ * read; the caller then runs the confirmation window without the
+ * unload detection. */
+static gboolean sys_read_enable_seq(gint64 *out)
+{
+    gchar *path = g_build_filename(PM_SYSFS_ROOT, "kernel", "sched_ext",
+                                   "enable_seq", NULL);
+    gchar *buf = NULL;
+    gboolean ok = FALSE;
+
+    if (g_file_get_contents(path, &buf, NULL, NULL)) {
+        *out = g_ascii_strtoll(buf, NULL, 10);
+        ok = TRUE;
+    }
+    g_free(buf);
+    g_free(path);
+    return ok;
 }
 
 static pid_t sys_find_pid_of_loader(const gchar *exe_name);
@@ -676,6 +710,20 @@ static gboolean loader_cap_forward_cb(gpointer ud)
  * enabled (and lives) confirms at the first poll past its startup, one
  * that stays unenabled until the deadline is taken down as stuck, and
  * one that dies inside the window is reported by its reaper */
+/* Report an apply as failed inside the confirmation window and take
+ * the loader down (base text is consumed; the loader's own last output
+ * is appended).  Shared by the deadline and the unload detection. */
+static void loader_confirm_fail(PmObj *o, SysLoader *c, gchar *base)
+{
+    GError *e;
+
+    c->confirm_id = 0;
+    e = loader_error_with_tail(c, base);
+    if (c->proc && !c->wait_done)
+        g_subprocess_force_exit(c->proc);
+    loader_fail(o, e);
+}
+
 static gboolean loader_confirm_cb(gpointer ud)
 {
     PmObj *o = ud;
@@ -692,6 +740,36 @@ static gboolean loader_confirm_cb(gpointer ud)
         gchar *state = sys_sched_ext_state();
 
         enabled = state && g_strcmp0(state, "enabled") == 0;
+        /* A scheduler the kernel enabled and then unloaded again during
+         * startup is a failure right now — waiting out the deadline
+         * would keep a dead scheduler "loading" for 30 s.  The kernel
+         * bumps enable_seq only when an enable completes, so sequence
+         * past the spawn-time baseline together with any state but
+         * "enabled" means the enable completed and the scheduler is
+         * gone; two consecutive polls confirm it (a single one could
+         * straddle the sysfs reads around the enable completion).
+         * Kernels without enable_seq, unreadable attributes and read
+         * failures reset the strike count and keep the plain deadline
+         * behaviour.  A loader that exits before confirmation is
+         * reported by its reaper first, ahead of this detection. */
+        if (c->seq_tracked) {
+            gint64 seq;
+
+            if (state && sys_read_enable_seq(&seq) &&
+                seq > c->seq_base &&
+                g_strcmp0(state, "enabled") != 0) {
+                if (++c->unload_strikes >= 2) {
+                    g_free(state);
+                    loader_confirm_fail(o, c,
+                            g_strdup("sched_ext enabled the scheduler "
+                                     "but unloaded it again during "
+                                     "startup"));
+                    return G_SOURCE_REMOVE;
+                }
+            } else {
+                c->unload_strikes = 0;
+            }
+        }
         g_free(state);
     }
     if (enabled) {
@@ -745,17 +823,9 @@ static gboolean loader_confirm_cb(gpointer ud)
      * and take it down */
     if (g_get_monotonic_time() < c->confirm_deadline)
         return G_SOURCE_CONTINUE;
-    {
-        GError *e;
-
-        c->confirm_id = 0;
-        e = loader_error_with_tail(c,
-                g_strdup_printf("sched_ext did not report 'enabled' "
-                                "within %ds", CONFIRM_MS / 1000));
-        if (c->proc && !c->wait_done)
-            g_subprocess_force_exit(c->proc);
-        loader_fail(o, e);
-    }
+    loader_confirm_fail(o, c,
+            g_strdup_printf("sched_ext did not report 'enabled' "
+                            "within %ds", CONFIRM_MS / 1000));
     return G_SOURCE_REMOVE;
 }
 
@@ -965,6 +1035,10 @@ static void loader_spawn(PmObj *o)
     w_new_watch = sys_watch_add(o);
     g_subprocess_wait_async(c->proc, NULL, loader_wait_cb, w_new_watch);
     c->confirm_deadline = g_get_monotonic_time() + CONFIRM_MS * 1000;
+    /* baseline of the kernel-side enable sequence for the unload
+     * detection; only the CPU domain runs a sched_ext scheduler */
+    c->unload_strikes = 0;
+    c->seq_tracked = c->check_sched_ext && sys_read_enable_seq(&c->seq_base);
     c->confirm_id = g_timeout_add(CONFIRM_POLL_MS, loader_confirm_cb, o);
 }
 
