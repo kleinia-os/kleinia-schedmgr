@@ -51,6 +51,20 @@
     fail-next <strategy|*>   下一次 Cpu 域 ApplyStrategy(<strategy>；*=任意) 在请求
                              被接受之后失败：发 StrategyFailed(strategy, 原因) 并回
                              Failed 方法错误，状态不变（复刻后端确认失败的时序）
+    fail-switch <path> <strategy|*>
+                             该对象下一次 ApplyStrategy(WithParams)（strategy 匹配
+                             或 * = 任意）模拟“切换后新加载器起不来、原策略回滚”：
+                             有策略在运行时先发恢复信号 StrategyChanged(原策略,
+                             原参数) 与属性变更，再发 StrategyFailed(请求策略,
+                             合并原因)，回 Failed 方法错误；原策略保持运行，
+                             StatusMessage 说明失败与恢复（复刻 system 后端
+                             回滚成功的信号顺序）。空闲时退化为普通失败
+                             （StrategyFailed + 状态不变）。
+    fail-switch-lost <path> <strategy|*>
+                             同上，但回滚也失败：先发 StrategyFailed(请求策略,
+                             两者合并的原因)，随后 StrategyChanged("") 与属性
+                             变更（卸载），StatusMessage 说明两者都失败且当前
+                             无策略运行（复刻回滚失败的信号顺序）。
     deny-next <path> <msg>   该对象下一次状态变更方法回 io.kleinia.Sched1.NotAuthorized，
                              消息正文为 <msg>（复刻 polkit 拒绝）
     busy-next <path>         该对象下一次状态变更方法回 Failed
@@ -114,6 +128,12 @@ NO_IOX_LOADER_MESSAGE = \
     "scx_io scheduler selected but no iox policy is running"
 # 域不可用时的 StatusMessage（daemon 的 Sim1.SetAvailable 同文）
 SIMULATED_UNAVAILABLE_MESSAGE = "simulated unavailability"
+
+# fail-switch 注入复刻的 daemon 合并原因（单行，加载器输出行以 "; " 连接，
+# 与 pm_loader_failure_summary 的产物同形）
+SWITCH_LOADER_LINES = ("strategy process exited before confirmation "
+                       "(exit status 1): Error: Failed to load BPF program; "
+                       "Caused by: Invalid argument (os error 22)")
 
 NODE_XML = """
 <node>
@@ -292,6 +312,7 @@ class MockDaemon(object):
         self._reg_ids = []         # 常驻对象（根 / 三域 / Io1）的注册 id
         self._device_regs = {}     # 设备路径 -> 注册 id（拔出时注销）
         self._fail_next = None     # (strategy, reason)：cpu 域下一次应用失败
+        self._fail_switch = None   # (path, strategy, lost)：下一次切换失败注入
         self._injections = {}      # path -> ("deny"|"busy", 名字, 消息) | ("delay", 毫秒)
         self._policy_info = Gio.DBusNodeInfo.new_for_xml(
             NODE_XML).lookup_interface(IFACE_POLICY)
@@ -479,7 +500,73 @@ class MockDaemon(object):
             self._log("INJECT fail-next consumed (%s)" % strategy)
             self._emit_failed(domain, strategy, reason)
             raise MockError("Failed", reason)
+        if self._fail_switch is not None \
+                and self._fail_switch[0] == domain.path \
+                and self._fail_switch[1] in (strategy, "*"):
+            lost = self._fail_switch[2]
+            self._fail_switch = None
+            self._fail_switch_event(domain, strategy, lost)
         self._execute(domain, strategy, params)
+
+    def _fail_switch_event(self, domain, strategy, lost):
+        """复刻 system 后端的切换失败：有原策略时先恢复（回滚成功）或卸载
+        （回滚失败），信号顺序与 daemon 完全一致，方法错误合并两段原因。"""
+        path = domain.path
+        old = domain.current or "?"
+        # 信号顺序与 daemon 一致：StatusMessage 属性先于 StrategyFailed
+        # （失败先落状态面，再发失败信号），失败信号先于卸载信号
+        # （回滚失败时）或后于恢复信号（回滚成功时），保证客户端的失败
+        # 提示不被随后的状态信号抹掉
+        if lost:
+            if domain.current:
+                combined = (
+                    "switch to '%s' failed: %s; restoring previous strategy "
+                    "'%s' also failed: no such strategy: %s; no strategy is "
+                    "running" % (strategy, SWITCH_LOADER_LINES, old, old))
+                domain.status = (
+                    "Switch to %s failed: %s; restoring %s also failed: "
+                    "no such strategy: %s; no strategy is running"
+                    % (strategy, SWITCH_LOADER_LINES, old, old))
+            else:
+                combined = "Strategy '%s' failed: %s" % (
+                    strategy, SWITCH_LOADER_LINES)
+                domain.status = combined
+            self._emit_props(path, IFACE_POLICY, {
+                "StatusMessage": GLib.Variant("s", domain.status)})
+            self._emit_failed(domain, strategy, combined)
+            if domain.current:
+                self._set_current(domain, "", [])
+                self._sync_devices()
+            self._log("INJECT fail-switch-lost consumed (%s on %s)"
+                      % (strategy, path))
+        else:
+            if domain.current:
+                restored = domain.current
+                restored_params = list(domain.params)
+                combined = (
+                    "switch to '%s' failed: %s; previous strategy '%s' was "
+                    "restored" % (strategy, SWITCH_LOADER_LINES, restored))
+                domain.status = ("Switch to %s failed: %s; previous strategy "
+                                 "%s is running again"
+                                 % (strategy, SWITCH_LOADER_LINES, restored))
+                # 恢复信号在前、失败信号在后：客户端在非空 StrategyChanged
+                # 上清失败提示，这个顺序保证提示存活
+                self._set_current(domain, restored, restored_params)
+                if domain.kind in ("cpu", "cache", "io"):
+                    self._sync_devices()
+                self._emit_props(path, IFACE_POLICY, {
+                    "StatusMessage": GLib.Variant("s", domain.status)})
+                self._emit_failed(domain, strategy, combined)
+            else:
+                combined = "Strategy '%s' failed: %s" % (
+                    strategy, SWITCH_LOADER_LINES)
+                domain.status = combined
+                self._emit_props(path, IFACE_POLICY, {
+                    "StatusMessage": GLib.Variant("s", domain.status)})
+                self._emit_failed(domain, strategy, combined)
+            self._log("INJECT fail-switch consumed (%s on %s)"
+                      % (strategy, path))
+        raise MockError("Failed", combined)
 
     def _execute(self, domain, strategy, params):
         if domain.kind == "device" and strategy.startswith("iox_"):
@@ -506,6 +593,11 @@ class MockDaemon(object):
         if domain.kind == "io":
             self._set_current(domain, "" if strategy == "none" else strategy,
                               [])
+            # 一次成功收尾会结束上一轮失败提示（daemon 同语义）
+            if domain.status:
+                domain.status = ""
+                self._emit_props(domain.path, IFACE_POLICY, {
+                    "StatusMessage": GLib.Variant("s", "")})
             self._sync_devices()
             self._log("APPLY Io <- %s" % strategy)
             return
@@ -513,6 +605,11 @@ class MockDaemon(object):
         current = "" if strategy == "none" else strategy
         self._set_current(domain, current,
                           list(params) if current else [])
+        # 加载器域的一次成功收尾会结束上一轮失败提示（daemon 同语义）
+        if domain.kind in ("cpu", "cache", "io") and domain.status:
+            domain.status = ""
+            self._emit_props(domain.path, IFACE_POLICY, {
+                "StatusMessage": GLib.Variant("s", "")})
         self._log("APPLY %s <- %s %s"
                   % (domain.path.rsplit("/", 1)[-1], strategy, params))
 
@@ -562,6 +659,11 @@ class MockDaemon(object):
             return
         # sim 语义：空闲时 Stop 同样成功，CurrentStrategy 规约 ""，信号照发
         self._set_current(domain, "", [])
+        # 加载器域的一次成功收尾会结束上一轮失败提示（daemon 同语义）
+        if domain.status:
+            domain.status = ""
+            self._emit_props(domain.path, IFACE_POLICY, {
+                "StatusMessage": GLib.Variant("s", "")})
         self._sync_devices()
         self._log("STOP  %s" % domain.path.rsplit("/", 1)[-1])
 
@@ -643,6 +745,16 @@ class MockDaemon(object):
             self._fail_next = ((arg or "*"),
                                "simulated confirmation failure (%s)" % arg)
             self._log("INJECT fail-next=%s (cpu)" % self._fail_next[0])
+        elif type_ in ("fail-switch", "fail-switch-lost"):
+            try:
+                path, strategy = arg.split(" ", 1)
+            except ValueError:
+                raise MockError("Failed",
+                                "usage: %s <object-path> <strategy|*>" % type_)
+            self._resolve_path(path)
+            self._fail_switch = (path, strategy or "*",
+                                 type_ == "fail-switch-lost")
+            self._log("INJECT %s=%s on %s" % (type_, strategy, path))
         elif type_ == "deny-next":
             try:
                 path, message = arg.split(" ", 1)
@@ -708,9 +820,9 @@ class MockDaemon(object):
             self._log("INJECT availability %s" % arg)
         else:
             raise MockError("Failed", "unknown poke type '%s' (%s)" % (
-                type_, "hotplug-add|hotplug-remove|fail-next|deny-next|"
-                       "busy-next|delay-next|default|defaults-clear-devices|"
-                       "availability"))
+                type_, "hotplug-add|hotplug-remove|fail-next|fail-switch|"
+                       "fail-switch-lost|deny-next|busy-next|delay-next|"
+                       "default|defaults-clear-devices|availability"))
 
     def dump_state(self):
         data = {"_devices": list(self._dev_order)}

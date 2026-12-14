@@ -140,6 +140,38 @@ gchar *pm_path_size(const gchar *sys_root, const gchar *dev);
 gchar *pm_device_description(const gchar *sys_root, const gchar *dev);
 gchar *pm_read_sched_ext_state(const gchar *sys_root);  /* NULL if absent */
 
+/* ---- loader output tail distillation ---- */
+/* Loader output is arbitrary bytes: before any of it enters a gettext
+ * template, a DBus string or a log line it must pass through
+ * pm_utf8_sanitize() — invalid UTF-8 and multi-byte sequences cut by a
+ * length limit become U+FFFD, well-formed ANSI escape sequences (CSI,
+ * two-byte ESC plus one byte, OSC up to BEL or ESC \) are removed
+ * entirely, and incomplete or unknown escape sequences degrade to the
+ * control-character rules (ESC itself and every other control character
+ * other than newline and tab become spaces), so
+ * g_variant_new_string() and the log functions can never trip over
+ * loader bytes.  len < 0 reads to the first NUL; embedded NULs and a
+ * truncated tail are handled.  Returns a newly allocated, always valid
+ * UTF-8 string ("" for NULL/empty input). */
+gchar *pm_utf8_sanitize(const gchar *text, gssize len);
+
+/* Distill the kept tail of a loader's output (both of its streams are
+ * captured into one file) into the lines that explain a failure: the
+ * last non-empty lines, with a bare "Caused by:" line merged into the
+ * cause line that follows it (loaders in the style of Rust's anyhow
+ * print "Error: ...\n\nCaused by:\n    <cause>").  The input may hold
+ * arbitrary loader bytes; the whole result is sanitized
+ * (pm_utf8_sanitize semantics) and clipped at UTF-8 character
+ * boundaries — a line that outgrows the clip keeps its end (the
+ * message) and loses its front (timestamps, level, module), replaced
+ * with "…"; the joined total is clipped from the front the same way.
+ * The returned string is a single valid-UTF-8 line (lines joined with
+ * "; ", overlong lines and totals clipped) that front ends rendering
+ * the reason inline — error banners, menu rows — can show as-is and
+ * D-Bus strings built from it are always accepted.  Returns NULL when
+ * the tail holds no printable line. */
+gchar *pm_loader_failure_summary(const gchar *tail);
+
 /* ---- domain helpers ---- */
 /* discover <prefix>* executables under a colon-separated dir list;
  * returns a sorted, de-duplicated GPtrArray of file names (g_free) */
@@ -215,7 +247,16 @@ gboolean pm_unload_rejected_unknown(PmObjKind kind, const gchar *current);
  * StrategyChanged("").  Validation failures (unknown strategy,
  * unavailable domain, missing default, ...) and authorization failures
  * never reach the backend: they only return a method error and emit no
- * signal. */
+ * signal.
+ *
+ * A failed switch that relaunches the strategy which ran when the
+ * operation started keeps the object on that strategy: the backend
+ * confirms the relaunch via pm_obj_set_current() (StrategyChanged with
+ * the restored strategy) and only then calls done() with the failure,
+ * so observers always see StrategyFailed after the restoration signal.
+ * The failure notice must outlive the restoration signal in front ends:
+ * they clear a pending failure notice only on a non-empty
+ * StrategyChanged, and here that signal precedes StrategyFailed. */
 typedef void (*PmDoneFn)(PmApp *app, PmObj *o, const gchar *confirmed,
                          gchar **params, GError *error, gpointer user_data);
 
@@ -305,6 +346,11 @@ PmObj *pm_obj_new(PmApp *app, PmObjKind kind, const gchar *name);
 void pm_obj_register(PmObj *o);
 void pm_obj_set_current(PmObj *o, const gchar *strategy, gchar **params /*owned*/);
 void pm_obj_report_failure(PmObj *o, const gchar *strategy, const gchar *reason);
+/* replace StatusMessage (printf-style, skipped when the rendered text is
+ * unchanged) and announce it with PropertiesChanged; used for failure
+ * reasons and restoration notices on the loader domains */
+void pm_obj_set_status_message(PmObj *o, const gchar *format,
+                               ...) G_GNUC_PRINTF(2, 3);
 void pm_obj_set_available(PmObj *o, gboolean available, const gchar *status);
 void pm_backend_apply_async(PmObj *o, const gchar *strategy,
                             gchar **params /*owned, NULL ok*/,

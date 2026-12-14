@@ -19,6 +19,17 @@ dbus-broker-launch（监听套接字占 fd 3，sd_listen_fds 约定）；两条�
 阶段 B（sim 后端）：
   * Sim1.Hotplug 的设备名不在 [A-Za-z0-9_]{1,63} 内 → Failed
     "invalid device name: <name>"，daemon 不崩、后续调用照常工作。
+阶段 C（system 后端 + 每域独立目录里的替身加载器）：
+  * 加载器 stderr 写入非法 UTF-8 或被长度限制切开的多字节行时，失败
+    错误与 StatusMessage 仍是合法 UTF-8（替换为 U+FFFD），daemon 日志
+    里没有 GLib-CRITICAL；
+  * 留下持有 stderr 的孙进程后退出的加载器不泄漏守护进程的采集 fd
+    （对比 /proc/<pid>/fd 里的 memfd 计数），失败上报也不再等待
+    stderr 排水；
+  * 持续大量输出的加载器不阻塞主循环（ListStrategies 全程可应答），
+    采集文件大小保持有界；
+  * 周期写 stderr 的加载器在 daemon 停止再启动后仍然存活、被接管，
+    且其后的输出继续进入新 daemon 的日志。
 
 工具需求：cc + pkg-config + gio-2.0（编译 PM_SYSFS_ROOT 变体 daemon）、
 python3 + PyGObject（假权威）、dbus-run-session 或 dbus-broker-launch
@@ -27,6 +38,7 @@ python3 + PyGObject（假权威）、dbus-run-session 或 dbus-broker-launch
 用法：python3 tests/daemon-contract.py
 """
 
+import configparser
 import os
 import shutil
 import socket
@@ -123,12 +135,14 @@ def wait_name(conn, deadline_s=10.0):
     return False
 
 
-def spawn_daemon(daemon_bin, log_path, tmpdir, backend):
+def spawn_daemon(daemon_bin, log_path, tmpdir, backend, config_path=None):
     env = dict(os.environ, DBUS_SESSION_BUS_ADDRESS=BUS_ADDRESS)
+    argv = [daemon_bin, "--backend=%s" % backend, "--session",
+            "--state-dir=%s" % os.path.join(tmpdir, "state")]
+    if config_path:
+        argv.append("--config=%s" % config_path)
     return subprocess.Popen(
-        [daemon_bin, "--backend=%s" % backend, "--session",
-         "--state-dir=%s" % os.path.join(tmpdir, "state")],
-        env=env, stdout=open(log_path, "w"), stderr=subprocess.STDOUT)
+        argv, env=env, stdout=open(log_path, "w"), stderr=subprocess.STDOUT)
 
 
 def make_fakesys(root):
@@ -226,6 +240,34 @@ def wait_authority_ready(polkit_log, deadline_s=8.0):
             pass
         time.sleep(0.05)
     return False
+
+
+def write_stub(bin_dir, name, body):
+    """替身加载器：可执行 Python 脚本，行为由调用方内插路径后写入。"""
+    path = os.path.join(bin_dir, name)
+    with open(path, "w") as f:
+        f.write("#!/usr/bin/env python3\n" + body)
+    os.chmod(path, 0o755)
+    return path
+
+
+def memfd_fds(pid):
+    """守护进程当前持有的匿名采集文件 fd 路径列表（/proc/<pid>/fd 里
+    链接目标是 memfd 的条目）；采集按"每个 loader 恰好一个 fd"管理，
+    失败收尾后应归零。"""
+    out = []
+    try:
+        names = os.listdir("/proc/%d/fd" % pid)
+    except OSError:
+        return out
+    for fn in names:
+        try:
+            target = os.readlink("/proc/%d/fd/%s" % (pid, fn))
+        except OSError:
+            continue
+        if target.startswith("/memfd:"):
+            out.append("/proc/%d/fd/%s" % (pid, fn))
+    return out
 
 
 def run_contract(tmpdir, repo, bus_address, broker):
@@ -389,9 +431,690 @@ def run_contract(tmpdir, repo, bus_address, broker):
                           GLib.Variant("(ss)", ("io.kleinia.Sched1",
                                                 "CurrentStrategy")))
         check("daemon 在非法热插拔后仍然存活", ok, msg)
+        stop(sim_daemon)
+
+        # ---- 阶段 C：加载器 stderr 采集行为 -------------------------
+        with open(mode_file, "w") as f:
+            f.write("allow 0.05\n")
+        authority = spawn_authority(script, mode_file, polkit_log)
+        procs.append(authority)
+        if not wait_authority_ready(polkit_log):
+            print("FAIL: fake polkit authority never came up for phase C",
+                  flush=True)
+            return 1
+
+        stub_pids = []
+        bin_dir = os.path.join(tmpdir, "loaders")
+        os.makedirs(bin_dir)
+        hb_pid_file = os.path.join(tmpdir, "hb.pid")
+        hb_count_file = os.path.join(tmpdir, "hb.count")
+        gc_pid_file = os.path.join(tmpdir, "gc.pids")
+        good_pid_file = os.path.join(tmpdir, "good.pid")
+        hb2_pid_file = os.path.join(tmpdir, "hb2.pid")
+        se_state = os.path.join(tmpdir, "fakesys", "kernel", "sched_ext",
+                                "state")
+        write_stub(bin_dir, "scx_utfbad", '''import os, sys
+os.write(1, b"Error: raw invalid utf8 \\xff\\xfe\\x80\\x81 end\\n")
+sys.exit(1)
+''')
+        write_stub(bin_dir, "scx_utfcut", '''import os, sys
+msg = ("E" * 196) + "\\u4e2d" + ("X" * 30) + "\\n"
+os.write(2, msg.encode("utf-8"))
+sys.exit(1)
+''')
+        write_stub(bin_dir, "scx_grandchild", '''import os, subprocess, sys
+p = subprocess.Popen(["sleep", "20"], stdout=subprocess.DEVNULL,
+                     stderr=None, close_fds=False)
+with open(%r, "a") as f:
+    f.write(str(p.pid) + "\\n")
+sys.stderr.write("Error: parent died while grandchild holds stderr\\n")
+sys.exit(1)
+''' % gc_pid_file)
+        write_stub(bin_dir, "scx_flood", '''import os, sys, time
+with open(%r, "w") as f:
+    f.write("enabled\\n")
+for batch in range(12):
+    for i in range(700):
+        sys.stderr.write("flood-line-%%03d-%%04d: %%s\\n" %% (batch, i, "A" * 90))
+    sys.stderr.flush()
+    time.sleep(0.4)
+sys.stderr.write("Error: flood root cause\\n")
+sys.exit(1)
+''' % se_state)
+        write_stub(bin_dir, "scx_floodfail", '''import sys
+for i in range(8000):
+    sys.stderr.write("flood-line-%04d: %s\\n" % (i, "B" * 100))
+sys.stderr.write("Error: flood root cause\\n")
+sys.exit(1)
+''')
+        # tracing 风格的真实形态：根因行走 stdout，anyhow 收尾走 stderr，
+        # 两个流必须汇入同一份采集（失败原因两段都在、日志两行都转发）
+        write_stub(bin_dir, "scx_stdoutfail", '''import os, sys
+os.write(1, b"2026-12-14T12:55:04.408980Z  WARN ThreadId(01) "
+         b"scx_utils::libbpf_logger: libbpf: failed to open system "
+         b"Kconfig\\n")
+os.write(1, b"2026-12-14T12:55:04.409024Z  WARN ThreadId(01) "
+         b"scx_utils::libbpf_logger: libbpf: failed to load BPF "
+         b"skeleton 'bpf_bpf': -EINVAL\\n")
+sys.stderr.write("Error: Failed to load BPF program\\n"
+                 "Caused by:\\n"
+                 "    Invalid argument (os error 22)\\n")
+sys.stderr.flush()
+sys.exit(1)
+''')
+        write_stub(bin_dir, "scx_slowload", '''import os, signal, sys, time
+sys.stdout.write("\\x1b[2mslowload: verifying BPF program\\x1b[0m\\n")
+sys.stdout.flush()
+time.sleep(3)
+with open(%r, "w") as f:
+    f.write("enabled\\n")
+signal.signal(signal.SIGINT, lambda *a: sys.exit(0))
+signal.signal(signal.SIGTERM, lambda *a: sys.exit(0))
+while True:
+    time.sleep(0.2)
+''' % se_state)
+        write_stub(bin_dir, "scx_heartbeat", '''import os, signal, sys, time
+with open(%r, "w") as f:
+    f.write("enabled\\n")
+with open(%r, "w") as f:
+    f.write(str(os.getpid()))
+signal.signal(signal.SIGPIPE, signal.SIG_DFL)
+signal.signal(signal.SIGINT, lambda *a: sys.exit(0))
+signal.signal(signal.SIGTERM, lambda *a: sys.exit(0))
+n = 0
+while True:
+    n += 1
+    os.write(2, ("heartbeat %%d\\n" %% n).encode())
+    with open(%r, "w") as f:
+        f.write(str(n))
+    time.sleep(0.3)
+''' % (se_state, hb_pid_file, hb_count_file))
+        cap_conf = os.path.join(tmpdir, "schedmgr-cap.conf")
+        with open(cap_conf, "w") as f:
+            f.write("[Daemon]\nStateDir = %s\nIoPollSec = 2\n"
+                    "[Cpu]\nSchedDirs = %s\nDefaultStrategy = none\n"
+                    "[Io]\nIoxDirs = %s\n[Cache]\nCaxDirs = %s\n"
+                    % (os.path.join(tmpdir, "state"),
+                       bin_dir, bin_dir, bin_dir))
+        cap_log = os.path.join(tmpdir, "schedmgrd-cap.log")
+
+        def loader_check_log_clean(label):
+            with open(cap_log, "rb") as f:
+                log = f.read().decode("utf-8", errors="replace")
+            check(label, "GLib-CRITICAL" not in log and "Invalid UTF-8"
+                  not in log,
+                  "GLib-CRITICAL=%s" % ("GLib-CRITICAL" in log))
+
+        cap_daemon = spawn_daemon(
+            os.path.join(tmpdir, "schedmgrd-sysfs"), cap_log, tmpdir,
+            "system", config_path=cap_conf)
+        procs.append(cap_daemon)
+        if not wait_name(conn):
+            print("FAIL: capture-phase schedmgrd never claimed %s"
+                  % BUS_NAME, flush=True)
+            with open(cap_log) as f:
+                print(f.read(), flush=True)
+            return 1
+
+        # 非法 UTF-8：D-Bus 错误与 StatusMessage 保持合法 UTF-8，原因里的
+        # 原始字节以 U+FFFD 呈现，日志无 GLib 断言
+        ok, _, msg = call(conn, BUS_NAME, CPU_PATH, "io.kleinia.Sched1",
+                          "ApplyStrategy",
+                          GLib.Variant("(s)", ("scx_utfbad",)), 8000)
+        check("非法 UTF-8 输出仍得到失败错误", not ok, msg)
+        check("D-Bus 错误是净化后的合法 UTF-8",
+              "[Invalid UTF-8]" not in msg and "\ufffd" in msg
+              and "raw invalid utf8" in msg, repr(msg))
+        ok, val, msg = call(conn, BUS_NAME, CPU_PATH,
+                            "org.freedesktop.DBus.Properties", "Get",
+                            GLib.Variant("(ss)", ("io.kleinia.Sched1",
+                                                  "StatusMessage")))
+        check("StatusMessage 是合法 UTF-8", ok and "failed" in val[0],
+              str(val))
+        loader_check_log_clean("非法 UTF-8 不产生 GLib 断言")
+
+        # 被长度限制切开的多字节行：同样的净化路径
+        ok, _, msg = call(conn, BUS_NAME, CPU_PATH, "io.kleinia.Sched1",
+                          "ApplyStrategy",
+                          GLib.Variant("(s)", ("scx_utfcut",)), 8000)
+        check("截断多字节输出仍得到失败错误", not ok, msg)
+        check("截断多字节的错误是合法 UTF-8",
+              "[Invalid UTF-8]" not in msg, repr(msg))
+        loader_check_log_clean("截断多字节不产生 GLib 断言")
+
+        # 留下持有 stderr 的孙进程：不再等待 stderr 排水，采集 fd 不增长
+        fd_base = len(memfd_fds(cap_daemon.pid))
+        t0 = time.time()
+        ok, _, msg = call(conn, BUS_NAME, CPU_PATH, "io.kleinia.Sched1",
+                          "ApplyStrategy",
+                          GLib.Variant("(s)", ("scx_grandchild",)), 8000)
+        elapsed = time.time() - t0
+        check("孙进程持写端仍得到失败原因",
+              not ok and "parent died while grandchild holds stderr" in msg,
+              repr(msg))
+        check("失败上报不再等待 stderr 排水", elapsed < 1.5,
+              "%.2fs" % elapsed)
+        time.sleep(0.3)
+        for _ in range(3):
+            call(conn, BUS_NAME, CPU_PATH, "io.kleinia.Sched1",
+                 "ApplyStrategy", GLib.Variant("(s)", ("scx_grandchild",)),
+                 8000)
+        time.sleep(0.3)
+        fd_after = len(memfd_fds(cap_daemon.pid))
+        check("持写端子进程不泄漏采集 fd（%d -> %d）" % (fd_base, fd_after),
+              fd_base == 0 and fd_after == 0)
+        with open(gc_pid_file) as f:
+            for line in f:
+                line = line.strip()
+                if line.isdigit():
+                    stub_pids.append(int(line))
+
+        # 大量输出（慢速、跨多个转发周期、加载器存活）：主循环保持可
+        # 应答，采集文件大小有界
+        ok, _, msg = call(conn, BUS_NAME, CPU_PATH, "io.kleinia.Sched1",
+                          "ApplyStrategy",
+                          GLib.Variant("(s)", ("scx_flood",)), 20000)
+        check("洪泛加载器确认运行", ok, msg)
+        # stub 写 12 批、每批间隔 0.4s（约 5s，共约 900 KiB）：确认在
+        # 2s 处发生，此处覆盖其后的洪泛期
+        deadline = time.time() + 2.5
+        pings_ok = 0
+        pings_bad = 0
+        max_lat = 0.0
+        max_cap = 0
+        while time.time() < deadline:
+            t0 = time.time()
+            okp, _, _ = call(conn, BUS_NAME, CPU_PATH, "io.kleinia.Sched1",
+                             "ListStrategies", None, 2500)
+            max_lat = max(max_lat, time.time() - t0)
+            if okp:
+                pings_ok += 1
+            else:
+                pings_bad += 1
+            for fd_path in memfd_fds(cap_daemon.pid):
+                try:
+                    max_cap = max(max_cap, os.stat(fd_path).st_size)
+                except OSError:
+                    pass
+            time.sleep(0.05)
+        check("洪泛期间 ListStrategies 全部可应答（%d ok, %d 超时, "
+              "最长 %.2fs）" % (pings_ok, pings_bad, max_lat),
+              pings_bad == 0 and pings_ok > 0)
+        # 输出总量约 900 KiB：采集文件在转发裁剪下必须远小于总量
+        check("洪泛期间采集文件大小有界（峰值 %d 字节）" % max_cap,
+              0 < max_cap < 450 * 1024)
+        loader_check_log_clean("洪泛不产生 GLib 断言")
+        # 等待洪泛加载器写完并自行退出（exit 1 按运行中意外死亡处理）
+        time.sleep(2.8)
+        with open(cap_log, "rb") as f:
+            flood_text = f.read().decode("utf-8", errors="replace")
+        flood_rows = [l for l in flood_text.splitlines()
+                      if "schedmgrd: scx_flood: flood-line-" in l]
+        flood_counts = {}
+        for l in flood_rows:
+            flood_counts[l] = flood_counts.get(l, 0) + 1
+        flood_dupes = sorted(l for l, n in flood_counts.items() if n > 1)
+        check("洪流行不重复转发（%d 行全部唯一）" % len(flood_rows),
+              len(flood_rows) > 0 and not flood_dupes,
+              repr(flood_dupes[:2]))
+        check("运行中死亡的加载器在日志里有失败行",
+              "schedmgrd: strategy 'scx_flood' failed on Cpu: "
+              "strategy process exited unexpectedly" in flood_text)
+
+        # 一次性快速洪泛后退出的加载器：失败摘要取自输出末尾
+        ok, _, msg = call(conn, BUS_NAME, CPU_PATH, "io.kleinia.Sched1",
+                          "ApplyStrategy",
+                          GLib.Variant("(s)", ("scx_floodfail",)), 15000)
+        check("洪泛失败的摘要取自末尾",
+              not ok and "flood root cause" in msg
+              and "flood-line-0000" not in msg, repr(msg[:200]))
+        loader_check_log_clean("快速洪泛不产生 GLib 断言")
+
+        # stdout 上的根因行 + stderr 上的 anyhow 收尾：同一份采集的两段
+        # 都要进失败原因与守护进程日志
+        ok, _, msg = call(conn, BUS_NAME, CPU_PATH, "io.kleinia.Sched1",
+                          "ApplyStrategy",
+                          GLib.Variant("(s)", ("scx_stdoutfail",)), 8000)
+        check("stdout 根因行进入失败原因",
+              not ok and "failed to open system Kconfig" in msg, repr(msg[:200]))
+        check("stderr 收尾与 stdout 行合并为一条原因",
+              "Caused by: Invalid argument (os error 22)" in msg, repr(msg[:200]))
+        with open(cap_log, "rb") as f:
+            cap_text = f.read().decode("utf-8", errors="replace")
+        check("stdout 行出现在守护进程日志转发行",
+              "schedmgrd: scx_stdoutfail: " in cap_text
+              and "failed to open system Kconfig" in cap_text)
+        check("stderr 收尾行也出现在守护进程日志转发行",
+              "schedmgrd: scx_stdoutfail: Error: Failed to load BPF "
+              "program" in cap_text)
+        loader_check_log_clean("双流采集不产生 GLib 断言")
+
+        # 加载器加载耗时约 3 秒（BPF 校验与 attach 的实测量级）：确认
+        # 窗口必须容得下它，应用成功。先重置 fake sched_ext 状态，前面
+        # 场景的加载器可能把它留在 enabled
+        with open(se_state, "w") as f:
+            f.write("disabled\n")
+        t0 = time.time()
+        ok, _, msg = call(conn, BUS_NAME, CPU_PATH, "io.kleinia.Sched1",
+                          "ApplyStrategy",
+                          GLib.Variant("(s)", ("scx_slowload",)), 40000)
+        elapsed = time.time() - t0
+        check("慢加载加载器（约 3 秒）应用成功（耗时 %.2fs）" % elapsed,
+              ok, msg)
+        with open(cap_log, "rb") as f:
+            cap_text = f.read().decode("utf-8", errors="replace")
+        check("慢加载加载器写往 stdout 的行出现在守护进程日志",
+              "schedmgrd: scx_slowload: slowload: verifying BPF program"
+              in cap_text)
+        check("ANSI 颜色被剥离（日志无 ESC、无 CSI 残留）",
+              "\x1b" not in cap_text and "[2m" not in cap_text
+              and "[0m" not in cap_text)
+        ok, _, msg = call(conn, BUS_NAME, CPU_PATH, "io.kleinia.Sched1",
+                          "StopStrategy", None, 20000)
+        check("慢加载加载器可被停止", ok, msg)
+
+        # 周期写 stderr 的加载器跨 daemon 重启存活、被接管、继续被采集
+        ok, _, msg = call(conn, BUS_NAME, CPU_PATH, "io.kleinia.Sched1",
+                          "ApplyStrategy",
+                          GLib.Variant("(s)", ("scx_heartbeat",)))
+        check("心跳加载器确认运行", ok, msg)
+        with open(hb_pid_file) as f:
+            hb_pid = int(f.read().strip())
+        stub_pids.append(hb_pid)
+        stop(cap_daemon)
+        time.sleep(1.0)
+        hb_alive = True
+        try:
+            os.kill(hb_pid, 0)
+            with open("/proc/%d/stat" % hb_pid) as f:
+                if f.read().split()[2] == "Z":
+                    hb_alive = False
+        except OSError:
+            hb_alive = False
+        check("daemon 停止后周期写 stderr 的加载器仍然存活", hb_alive)
+        cap_daemon = spawn_daemon(
+            os.path.join(tmpdir, "schedmgrd-sysfs"), cap_log, tmpdir,
+            "system", config_path=cap_conf)
+        procs.append(cap_daemon)
+        if not wait_name(conn):
+            print("FAIL: restarted capture-phase schedmgrd never claimed "
+                  "%s" % BUS_NAME, flush=True)
+            with open(cap_log) as f:
+                print(f.read(), flush=True)
+            return 1
+        ok, val, msg = call(conn, BUS_NAME, CPU_PATH,
+                            "org.freedesktop.DBus.Properties", "Get",
+                            GLib.Variant("(ss)", ("io.kleinia.Sched1",
+                                                  "CurrentStrategy")))
+        check("重启后接管运行中的加载器", ok and val[0] == "scx_heartbeat",
+              str(val))
+        time.sleep(2.5)
+        with open(cap_log, "rb") as f:
+            cap_log_text = f.read().decode("utf-8", errors="replace")
+        check("接管后的加载器输出仍被采集转发",
+              "schedmgrd: scx_heartbeat: heartbeat" in cap_log_text)
+        loader_check_log_clean("接管路径不产生 GLib 断言")
+        ok, _, msg = call(conn, BUS_NAME, CPU_PATH, "io.kleinia.Sched1",
+                          "StopStrategy", None, 20000)
+        check("接管的加载器可被停止", ok, msg)
+        check("停止后采集 fd 归零",
+              len(memfd_fds(cap_daemon.pid)) == 0)
+
+        # 切换失败且回滚也失败：state.ini 记录正在运行的策略，此刻
+        # 没有任何策略在运行，文件必须跟随运行态写成空——否则下次启动
+        # 恢复会在用户已被明确告知"没有策略在运行"之后悄然拉起旧策略
+        write_stub(bin_dir, "scx_good", '''import os, signal, sys, time
+with open(%r, "w") as f:
+    f.write("enabled\\n")
+with open(%r, "w") as f:
+    f.write(str(os.getpid()) + "\\n")
+signal.signal(signal.SIGINT, lambda *a: sys.exit(0))
+signal.signal(signal.SIGTERM, lambda *a: sys.exit(0))
+while True:
+    time.sleep(0.2)
+''' % (se_state, good_pid_file))
+        write_stub(bin_dir, "scx_cosmos", '''import os, sys
+sys.stderr.write(
+    "kernel features: arena=0\\n"
+    "libbpf: failed to open system Kconfig\\n"
+    "Error: Failed to load BPF program\\n"
+    "\\n"
+    "Caused by:\\n"
+    "    Invalid argument (os error 22)\\n")
+sys.stderr.flush()
+sys.exit(1)
+''')
+        ok, _, msg = call(conn, BUS_NAME, CPU_PATH, "io.kleinia.Sched1",
+                          "ApplyStrategy",
+                          GLib.Variant("(s)", ("scx_good",)))
+        check("回滚场景的初始策略应用成功", ok, msg)
+        # 桩的存活期覆盖整个场景；登记 pid 供异常中断时清理
+        with open(good_pid_file) as f:
+            stub_pids.append(int(f.read().strip()))
+        # 回滚目标从磁盘消失：切换进失败路径后，恢复 scx_good 的重新
+        # spawn 会以 "no such strategy" 失败
+        os.unlink(os.path.join(bin_dir, "scx_good"))
+        ok, _, msg = call(conn, BUS_NAME, CPU_PATH, "io.kleinia.Sched1",
+                          "ApplyStrategy",
+                          GLib.Variant("(s)", ("scx_cosmos",)), 10000)
+        check("切换与回滚都失败时如实报告",
+              not ok and "no such strategy: scx_good" in msg
+              and "no strategy is running" in msg
+              and "was restored" not in msg, repr(msg[:200]))
+        ok, val, msg = call(conn, BUS_NAME, CPU_PATH,
+                            "org.freedesktop.DBus.Properties", "Get",
+                            GLib.Variant("(ss)", ("io.kleinia.Sched1",
+                                                  "CurrentStrategy")))
+        check("回滚彻底失败后没有策略在运行", ok and val[0] == "",
+              str(val))
+        # spawn_daemon 以 --state-dir 落盘（config 里的 StateDir 只是
+        # 兜底），全部阶段共用同一个 state 目录
+        state_path = os.path.join(tmpdir, "state", "state.ini")
+        parser = configparser.ConfigParser()
+        parser.read(state_path)
+        kept = parser.get("cpu", "Strategy", fallback="<no key>")
+        check("state.ini 跟随运行态写成空策略（%r）" % kept,
+              kept == "", "state.ini: %s"
+              % open(state_path).read() if os.path.exists(state_path)
+              else "<missing>")
+        stop(cap_daemon)
+
+        # 手工启动的加载器、stderr 重定向到有名普通文件：接管照常进行，
+        # 但有名文件不得被采集机制触碰——守护进程靠截断匿名采集文件
+        # 限制大小，有名文件（st_nlink != 0）一律不附着
+        manual_log = os.path.join(tmpdir, "manual-loader.log")
+        manual_pid_file = os.path.join(tmpdir, "manual.pid")
+        write_stub(bin_dir, "scx_manual", '''import os, signal, sys, time
+with open(%r, "w") as f:
+    f.write("enabled\\n")
+with open(%r, "w") as f:
+    f.write(str(os.getpid()) + "\\n")
+sys.stderr.write("manual loader stderr line\\n")
+sys.stderr.flush()
+signal.signal(signal.SIGINT, lambda *a: sys.exit(0))
+signal.signal(signal.SIGTERM, lambda *a: sys.exit(0))
+while True:
+    time.sleep(0.2)
+''' % (se_state, manual_pid_file))
+        with open(state_path, "w") as f:
+            f.write("[cpu]\nStrategy=scx_manual\n\n[cache]\nStrategy=\n")
+        manual = subprocess.Popen(
+            [os.path.join(bin_dir, "scx_manual")],
+            stdout=subprocess.DEVNULL, stderr=open(manual_log, "wb"))
+        stub_pids.append(manual.pid)
+        time.sleep(0.5)
+        manual_before = open(manual_log, "rb").read()
+        check("手工加载器的重定向文件有内容",
+              manual_before == b"manual loader stderr line\n", repr(manual_before))
+        adopt_log = os.path.join(tmpdir, "schedmgrd-adopt.log")
+        cap_daemon = spawn_daemon(
+            os.path.join(tmpdir, "schedmgrd-sysfs"), adopt_log, tmpdir,
+            "system", config_path=cap_conf)
+        procs.append(cap_daemon)
+        if not wait_name(conn):
+            print("FAIL: adoption-phase schedmgrd never claimed %s"
+                  % BUS_NAME, flush=True)
+            with open(adopt_log) as f:
+                print(f.read(), flush=True)
+            return 1
+        ok, val, msg = call(conn, BUS_NAME, CPU_PATH,
+                            "org.freedesktop.DBus.Properties", "Get",
+                            GLib.Variant("(ss)", ("io.kleinia.Sched1",
+                                                  "CurrentStrategy")))
+        check("守护进程接管手工启动的加载器", ok and val[0] == "scx_manual",
+              str(val))
+        time.sleep(3.5)   # 跨过至少 3 个转发周期
+        manual_after = open(manual_log, "rb").read()
+        check("有名重定向文件一字不变（%d 字节）" % len(manual_after),
+              manual_after == manual_before, repr(manual_after[:120]))
+        with open(adopt_log, "rb") as f:
+            adopt_text = f.read().decode("utf-8", errors="replace")
+        check("守护进程日志没有手工加载器的转发行",
+              "schedmgrd: scx_manual: " not in adopt_text)
+        check("有名文件未附着采集（守护进程 memfd fd=0）",
+              len(memfd_fds(cap_daemon.pid)) == 0)
+        with open(manual_pid_file) as f:
+            manual_pid = int(f.read().strip())
+        ok, _, msg = call(conn, BUS_NAME, CPU_PATH, "io.kleinia.Sched1",
+                          "StopStrategy", None, 20000)
+        check("接管的加载器可被停止", ok, msg)
+        stop(cap_daemon)
+        # 等待桩真正消失（SIGINT 后退出中的进程在父进程 wait 前是
+        # zombie，kill(0) 对它不报 ESRCH）
+        manual_gone = False
+        deadline = time.time() + 4
+        while time.time() < deadline:
+            try:
+                with open("/proc/%d/stat" % manual_pid) as f:
+                    if f.read().split()[2] == "Z":
+                        manual_gone = True
+                        break
+            except OSError:
+                manual_gone = True
+                break
+            time.sleep(0.1)
+        check("Stop 后手工加载器已被信号停止", manual_gone)
+
+        # 确认 deadline（30 s）→ 强杀卡死加载器 → 回滚拉起原策略：失败
+        # 原因带窗口数字与加载器自己的输出，之后域仍可正常操作
+        cap_daemon = spawn_daemon(
+            os.path.join(tmpdir, "schedmgrd-sysfs"), cap_log, tmpdir,
+            "system", config_path=cap_conf)
+        procs.append(cap_daemon)
+        if not wait_name(conn):
+            print("FAIL: stuck-deadline schedmgrd never claimed %s"
+                  % BUS_NAME, flush=True)
+            with open(cap_log) as f:
+                print(f.read(), flush=True)
+            return 1
+        with open(se_state, "w") as f:
+            f.write("disabled\n")
+        write_stub(bin_dir, "scx_good", '''import os, signal, sys, time
+with open(%r, "w") as f:
+    f.write("enabled\\n")
+with open(%r, "w") as f:
+    f.write(str(os.getpid()) + "\\n")
+signal.signal(signal.SIGINT, lambda *a: sys.exit(0))
+signal.signal(signal.SIGTERM, lambda *a: sys.exit(0))
+while True:
+    time.sleep(0.2)
+''' % (se_state, good_pid_file))
+        write_stub(bin_dir, "scx_stuck", '''import os, signal, sys, time
+sys.stdout.write("stuck: waiting for the kernel to come up\\n")
+sys.stdout.flush()
+signal.signal(signal.SIGINT, lambda *a: sys.exit(0))
+signal.signal(signal.SIGTERM, lambda *a: sys.exit(0))
+while True:
+    time.sleep(0.2)
+''')
+        ok, _, msg = call(conn, BUS_NAME, CPU_PATH, "io.kleinia.Sched1",
+                          "ApplyStrategy",
+                          GLib.Variant("(s)", ("scx_good",)))
+        check("卡死场景的初始策略应用成功", ok, msg)
+        # 原策略桩把 fake sched_ext 留在 enabled；卡死桩永不写 enabled，
+        # 先重置才能走到 deadline
+        with open(se_state, "w") as f:
+            f.write("disabled\n")
+        ok, _, msg = call(conn, BUS_NAME, CPU_PATH, "io.kleinia.Sched1",
+                          "ApplyStrategy",
+                          GLib.Variant("(s)", ("scx_stuck",)), 45000)
+        check("卡死加载器在确认窗口后被判失败",
+              not ok and "sched_ext did not report 'enabled' within 30s"
+              in msg, repr(msg[:160]))
+        check("卡死失败原因带加载器自己的输出",
+              "stuck: waiting for the kernel to come up" in msg,
+              repr(msg[:160]))
+        check("回滚把原策略拉起",
+              "previous strategy 'scx_good' was restored" in msg,
+              repr(msg[:160]))
+        ok, val, msg = call(conn, BUS_NAME, CPU_PATH,
+                            "org.freedesktop.DBus.Properties", "Get",
+                            GLib.Variant("(ss)", ("io.kleinia.Sched1",
+                                                  "CurrentStrategy")))
+        check("回滚后原策略在运行", ok and val[0] == "scx_good", str(val))
+        with open(good_pid_file) as f:
+            stub_pids.append(int(f.read().strip()))
+        ok, _, msg = call(conn, BUS_NAME, CPU_PATH, "io.kleinia.Sched1",
+                          "StopStrategy", None, 20000)
+        check("回滚后的域仍可正常操作", ok, msg)
+
+        # 守护进程被 SIGKILL → 新守护进程接管周期输出的桩 → kill -9 桩：
+        # 失败原因必须带桩自己的最后输出行（转发压缩保留尾部，死亡拍
+        # 总能读到）
+        write_stub(bin_dir, "scx_hb2", '''import os, signal, sys, time
+with open(%r, "w") as f:
+    f.write("enabled\\n")
+with open(%r, "w") as f:
+    f.write(str(os.getpid()) + "\\n")
+signal.signal(signal.SIGPIPE, signal.SIG_DFL)
+n = 0
+while True:
+    n += 1
+    sys.stderr.write("hb2 beat %%d\\n" %% n)
+    sys.stderr.flush()
+    time.sleep(0.2)
+''' % (se_state, hb2_pid_file))
+        ok, _, msg = call(conn, BUS_NAME, CPU_PATH, "io.kleinia.Sched1",
+                          "ApplyStrategy",
+                          GLib.Variant("(s)", ("scx_hb2",)))
+        check("接管死亡场景的桩应用成功", ok, msg)
+        with open(hb2_pid_file) as f:
+            stub_pids.append(int(f.read().strip()))
+        cap_daemon.kill()      # SIGKILL：守护进程来不及做任何收尾
+        cap_daemon.wait(timeout=10)
+        procs.remove(cap_daemon)
+        cap_daemon = spawn_daemon(
+            os.path.join(tmpdir, "schedmgrd-sysfs"), cap_log, tmpdir,
+            "system", config_path=cap_conf)
+        procs.append(cap_daemon)
+        if not wait_name(conn):
+            print("FAIL: post-SIGKILL schedmgrd never claimed %s"
+                  % BUS_NAME, flush=True)
+            with open(cap_log) as f:
+                print(f.read(), flush=True)
+            return 1
+        ok, val, msg = call(conn, BUS_NAME, CPU_PATH,
+                            "org.freedesktop.DBus.Properties", "Get",
+                            GLib.Variant("(ss)", ("io.kleinia.Sched1",
+                                                  "CurrentStrategy")))
+        check("新守护进程接管被强杀前的桩", ok and val[0] == "scx_hb2",
+              str(val))
+        time.sleep(1.3)        # 跨过至少一个转发/死亡拍
+        with open(hb2_pid_file) as f:
+            hb2_pid = int(f.read().strip())
+        os.kill(hb2_pid, 9)
+        deadline = time.time() + 6
+        st = ""
+        while time.time() < deadline:
+            ok, val, msg = call(conn, BUS_NAME, CPU_PATH,
+                                "org.freedesktop.DBus.Properties", "Get",
+                                GLib.Variant("(ss)", ("io.kleinia.Sched1",
+                                                      "StatusMessage")))
+            if ok:
+                st = val[0]
+                if "hb2 beat" in st:
+                    break
+            time.sleep(0.2)
+        check("被接管桩的失败原因带它最后的输出行",
+              "hb2 beat" in st and "adopted pid" in st, repr(st[:200]))
+        with open(cap_log, "rb") as f:
+            hb2_log = f.read().decode("utf-8", errors="replace")
+        check("接管桩死亡在日志里也有失败行",
+              "schedmgrd: strategy 'scx_hb2' failed on Cpu: "
+              "strategy process (adopted pid) exited unexpectedly"
+              in hb2_log)
+        stop(cap_daemon)
+
+        # 安静加载器：启动写 5 行后保持安静，转发行必须恰好一轮——
+        # 转发位置推进后同一行内容不得每拍重复（派生路径）
+        cap_daemon = spawn_daemon(
+            os.path.join(tmpdir, "schedmgrd-sysfs"), cap_log, tmpdir,
+            "system", config_path=cap_conf)
+        procs.append(cap_daemon)
+        if not wait_name(conn):
+            print("FAIL: quiet schedmgrd never claimed %s" % BUS_NAME,
+                  flush=True)
+            with open(cap_log) as f:
+                print(f.read(), flush=True)
+            return 1
+        quiet_pid_file = os.path.join(tmpdir, "quiet.pid")
+        write_stub(bin_dir, "scx_quiet", '''import os, signal, sys, time
+with open(%r, "w") as f:
+    f.write("enabled\\n")
+with open(%r, "w") as f:
+    f.write(str(os.getpid()) + "\\n")
+for i in range(1, 6):
+    sys.stderr.write("quiet line %%d\\n" %% i)
+sys.stderr.flush()
+signal.signal(signal.SIGINT, lambda *a: sys.exit(0))
+signal.signal(signal.SIGTERM, lambda *a: sys.exit(0))
+while True:
+    time.sleep(0.2)
+''' % (se_state, quiet_pid_file))
+        ok, _, msg = call(conn, BUS_NAME, CPU_PATH, "io.kleinia.Sched1",
+                          "ApplyStrategy",
+                          GLib.Variant("(s)", ("scx_quiet",)))
+        check("安静加载器应用成功", ok, msg)
+        with open(quiet_pid_file) as f:
+            stub_pids.append(int(f.read().strip()))
+
+        def quiet_rows(path):
+            with open(path, "rb") as f:
+                text = f.read().decode("utf-8", errors="replace")
+            return [l for l in text.splitlines()
+                    if "schedmgrd: scx_quiet: quiet line " in l]
+
+        time.sleep(3.5)        # 跨过至少 3 个转发周期
+        rows = quiet_rows(cap_log)
+        counts = {}
+        for l in rows:
+            counts[l] = counts.get(l, 0) + 1
+        dupes = sorted(l for l, n in counts.items() if n > 1)
+        check("派生安静加载器的转发行恰好 5 行、各行一次（实得 %d 行）"
+              % len(rows), len(rows) == 5 and not dupes,
+              repr(sorted(counts.items())[:3]))
+
+        # 接管路径：SIGKILL 守护进程 → 新守护进程接管 → 同样恰好一轮
+        cap_daemon.kill()
+        cap_daemon.wait(timeout=10)
+        procs.remove(cap_daemon)
+        cap_daemon = spawn_daemon(
+            os.path.join(tmpdir, "schedmgrd-sysfs"), cap_log, tmpdir,
+            "system", config_path=cap_conf)
+        procs.append(cap_daemon)
+        if not wait_name(conn):
+            print("FAIL: quiet-adopt schedmgrd never claimed %s"
+                  % BUS_NAME, flush=True)
+            with open(cap_log) as f:
+                print(f.read(), flush=True)
+            return 1
+        ok, val, msg = call(conn, BUS_NAME, CPU_PATH,
+                            "org.freedesktop.DBus.Properties", "Get",
+                            GLib.Variant("(ss)", ("io.kleinia.Sched1",
+                                                  "CurrentStrategy")))
+        check("新守护进程接管安静加载器", ok and val[0] == "scx_quiet",
+              str(val))
+        time.sleep(3.5)
+        rows = quiet_rows(cap_log)
+        counts = {}
+        for l in rows:
+            counts[l] = counts.get(l, 0) + 1
+        dupes = sorted(l for l, n in counts.items() if n > 1)
+        check("接管安静加载器的转发行恰好 5 行、各行一次（实得 %d 行）"
+              % len(rows), len(rows) == 5 and not dupes,
+              repr(sorted(counts.items())[:3]))
+        ok, _, msg = call(conn, BUS_NAME, CPU_PATH, "io.kleinia.Sched1",
+                          "StopStrategy", None, 20000)
+        check("安静加载器可被停止", ok, msg)
+        stop(cap_daemon)
 
         return 0
     finally:
+        for pid in stub_pids:
+            try:
+                os.kill(pid, 9)
+            except OSError:
+                pass
         for proc in procs:
             if proc is not None and proc.poll() is None:
                 proc.kill()

@@ -13,7 +13,7 @@ msgstr ""
 "Plural-Forms: nplurals=1; plural=0;\n"
 "X-Generator: locale/gen-translations.py\n"
 
-#: backend-sim.c:127 backend-system.c:958
+#: backend-sim.c:127 backend-system.c:1591
 msgid "%s (global eBPF policy)"
 msgstr ""
 
@@ -25,7 +25,7 @@ msgstr ""
 msgid "Budget Fair Queueing scheduler"
 msgstr ""
 
-#: dbus-server.c:400
+#: dbus-server.c:428
 msgid "CPU scheduler"
 msgstr ""
 
@@ -33,7 +33,7 @@ msgstr ""
 msgid "EEVDF (kernel default scheduling class)"
 msgstr ""
 
-#: dbus-server.c:412
+#: dbus-server.c:440
 msgid "IO policy"
 msgstr ""
 
@@ -49,12 +49,24 @@ msgstr ""
 msgid "LRU-heap-diff page-eviction policy"
 msgstr ""
 
-#: dbus-server.c:406
+#: dbus-server.c:434
 msgid "Page cache policy"
 msgstr ""
 
 #: schedmgr-core.c:686
 msgid "S3-FIFO page-eviction policy"
+msgstr ""
+
+#: dbus-server.c:325 backend-system.c:260
+msgid "Strategy '%s' failed: %s"
+msgstr ""
+
+#: backend-system.c:724
+msgid "Switch to %s failed: %s; previous strategy %s is running again"
+msgstr ""
+
+#: backend-system.c:194
+msgid "Switch to %s failed: %s; restoring %s also failed: %s; no strategy is running"
 msgstr ""
 
 #: schedmgr-core.c:594
@@ -73,11 +85,11 @@ msgstr ""
 msgid "budget-fair-queueing iosched_ext policy"
 msgstr ""
 
-#: backend-system.c:926
+#: backend-system.c:1559
 msgid "cache_ext policy (%s)"
 msgstr ""
 
-#: backend-system.c:1008
+#: backend-system.c:1641
 msgid "cannot read scheduler file"
 msgstr ""
 
@@ -121,15 +133,15 @@ msgstr ""
 msgid "interactive-first vtime scheduler (balanced desktop default)"
 msgstr ""
 
-#: backend-system.c:921
+#: backend-system.c:1554
 msgid "iosched_ext policy (%s)"
 msgstr ""
 
-#: backend-system.c:1226
+#: backend-system.c:1863
 msgid "kernel lacks iosched_ext (scx_io elevator)"
 msgstr ""
 
-#: backend-system.c:1193
+#: backend-system.c:1828
 msgid "kernel lacks sched_ext support (/sys/kernel/sched_ext/state not found)"
 msgstr ""
 
@@ -165,7 +177,7 @@ msgstr ""
 msgid "multiqueue deadline scheduler"
 msgstr ""
 
-#: backend-system.c:1212
+#: backend-system.c:1848
 msgid "no cache policy loaders are installed"
 msgstr ""
 
@@ -209,15 +221,15 @@ msgstr ""
 msgid "sched_ext IO scheduler"
 msgstr ""
 
-#: backend-system.c:590
+#: backend-system.c:1200
 msgid "sched_ext scheduler (%s)"
 msgstr ""
 
-#: dbus-server.c:396
+#: dbus-server.c:424
 msgid "schedmgr policy manager"
 msgstr ""
 
-#: schedmgr-core.c:749
+#: schedmgr-core.c:940
 msgid "scx_io scheduler selected but no iox policy is running"
 msgstr ""
 
@@ -233,7 +245,7 @@ msgstr ""
 msgid "simulated block device (hotplug)"
 msgstr ""
 
-#: dbus-server.c:1348
+#: dbus-server.c:1380
 msgid "simulated unavailability"
 msgstr ""
 

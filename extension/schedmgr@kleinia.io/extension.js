@@ -698,6 +698,11 @@ class DomainController {
         this._failItem = null;
         this._items = [];
 
+        // 失败提示在菜单重建后仍然存活：属性变更（StatusMessage、
+        // Available）落在失败提示显示期间时，不得抹掉失败原因行
+        if (this._failureText)
+            this._showFailure(this._failureText);
+
         // Available=false：该域当前没有任何可应用策略，只显示一条禁用项
         // 展示不可用原因（StatusMessage）
         if (!proxy || proxy.Available === false) {

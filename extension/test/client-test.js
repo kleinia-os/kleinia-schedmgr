@@ -259,6 +259,93 @@ async function main() {
         'CurrentParams cache == ["-v","--test"]',
         `got ${JSON.stringify(cpu.CurrentParams)}`);
 
+    // ---- 切换失败回滚（fail-switch 注入）：恢复信号在前、失败信号在后 ----
+    // 有策略在运行时，daemon 先发 StrategyChanged(原策略)（恢复），再发
+    // StrategyFailed（失败）；客户端在非空 StrategyChanged 上清失败提示，
+    // 这个顺序保证失败提示不被恢复信号抹掉。
+    {
+        const order = [];
+        const idChanged = cpu.connectSignal('StrategyChanged',
+            (p, _o, args) => order.push(['StrategyChanged', args[0]]));
+        const idFailed = cpu.connectSignal('StrategyFailed',
+            (p, _o, args) => order.push(['StrategyFailed', args[0]]));
+        await remote(mock, 'PokeEvent', 'fail-switch', `${ROOT_PATH}/Cpu *`);
+        let switchError = null;
+        try {
+            await remote(cpu, 'ApplyStrategy', 'scx_central');
+        } catch (e) {
+            switchError = e;
+        }
+        await new Promise(res => GLib.timeout_add(
+            GLib.PRIORITY_DEFAULT, 300, () => { res(); return GLib.SOURCE_REMOVE; }));
+        cpu.disconnectSignal(idChanged);
+        cpu.disconnectSignal(idFailed);
+        check(switchError !== null, 'failing switch raises an error');
+        check(String(switchError?.message ?? '').includes(
+                "previous strategy 'scx_agent' was restored"),
+            'switch error merges the rollback outcome',
+            String(switchError?.message ?? ''));
+        check(order.length >= 2 &&
+                order[0][0] === 'StrategyChanged' &&
+                order[0][1] === 'scx_agent' &&
+                order[1][0] === 'StrategyFailed' &&
+                order[1][1] === 'scx_central',
+            'restoration StrategyChanged precedes StrategyFailed',
+            JSON.stringify(order));
+        check(cpu.CurrentStrategy === 'scx_agent',
+            'CurrentStrategy cache is the restored strategy',
+            `got ${cpu.CurrentStrategy}`);
+        check(JSON.stringify(cpu.CurrentParams) ===
+                JSON.stringify(['-v', '--test']),
+            'restored params preserved',
+            `got ${JSON.stringify(cpu.CurrentParams)}`);
+        check(String(cpu.StatusMessage ?? '').includes('running again'),
+            'StatusMessage reports the restoration',
+            `got ${cpu.StatusMessage}`);
+
+        // 回滚也失败的注入：StrategyFailed 在前、StrategyChanged("") 在后，
+        // 结束时没有任何策略在运行
+        const order2 = [];
+        const idChanged2 = cpu.connectSignal('StrategyChanged',
+            (p, _o, args) => order2.push(['StrategyChanged', args[0]]));
+        const idFailed2 = cpu.connectSignal('StrategyFailed',
+            (p, _o, args) => order2.push(['StrategyFailed', args[0]]));
+        await remote(mock, 'PokeEvent', 'fail-switch-lost',
+            `${ROOT_PATH}/Cpu *`);
+        let lostError = null;
+        try {
+            await remote(cpu, 'ApplyStrategy', 'scx_central');
+        } catch (e) {
+            lostError = e;
+        }
+        await new Promise(res => GLib.timeout_add(
+            GLib.PRIORITY_DEFAULT, 300, () => { res(); return GLib.SOURCE_REMOVE; }));
+        cpu.disconnectSignal(idChanged2);
+        cpu.disconnectSignal(idFailed2);
+        check(String(lostError?.message ?? '').includes(
+                'no strategy is running'),
+            'lost-rollback error names both failures',
+            String(lostError?.message ?? ''));
+        check(order2.length >= 2 &&
+                order2[0][0] === 'StrategyFailed' &&
+                order2[1][0] === 'StrategyChanged' &&
+                order2[1][1] === '',
+            'StrategyFailed precedes the unload StrategyChanged("")',
+            JSON.stringify(order2));
+        check(cpu.CurrentStrategy === '',
+            'nothing is running after the lost rollback',
+            `got ${cpu.CurrentStrategy}`);
+        // 失败注入后的 Stop：一次成功收尾清掉失败提示（daemon 同语义）
+        await remote(cpu, 'StopStrategy');
+        await waitForProp(cpu, 'StatusMessage', v => v === '');
+        check(cpu.StatusMessage === '',
+            'a successful Stop clears the failure notice',
+            `got ${cpu.StatusMessage}`);
+        // 回到运行态，供后续设备用例的语义保持（CPU 状态不影响它们，仅复位）
+        await remote(cpu, 'RestartStrategy');
+        await waitForProp(cpu, 'CurrentStrategy', v => v === 'scx_agent');
+    }
+
     // ---- Cache 域（cax_* 全链路；列表没有 none，停止用 StopStrategy）----
     const cache = await mkProxy(PolicyProxy, conn, `${ROOT_PATH}/Cache`);
     check(cache.Available === true, 'Cache.Available == true (sim)');
@@ -322,6 +409,25 @@ async function main() {
         check(errMatches(e, 'NoSuchStrategy'),
             'global Io ApplyStrategy(bogus) raises NoSuchStrategy', errText(e));
     }
+
+    // 失败注入留下提示后，Io 域的一次成功收尾同样清掉它（daemon 同语义）
+    await remote(mock, 'PokeEvent', 'fail-switch', `${ROOT_PATH}/Io *`);
+    try {
+        await remote(ioGlobal, 'ApplyStrategy', 'iox_fifo');
+    } catch (e) {
+        // 注入的失败是预期的
+    }
+    await waitForProp(ioGlobal, 'StatusMessage', v => v !== '');
+    check(String(ioGlobal.StatusMessage ?? '') !== '',
+        'failed Io switch leaves a failure notice',
+        `got ${ioGlobal.StatusMessage}`);
+    await remote(ioGlobal, 'ApplyStrategy', 'iox_fifo');
+    await waitForProp(ioGlobal, 'StatusMessage', v => v === '');
+    check(ioGlobal.StatusMessage === '',
+        'a successful Io apply clears the failure notice',
+        `got ${ioGlobal.StatusMessage}`);
+    await remote(ioGlobal, 'StopStrategy');
+    await waitForProp(ioGlobal, 'CurrentStrategy', v => v === '');
 
     // ---- Io1 设备发现 ------------------------------------------------------
     const ioList = await mkProxy(IoListProxy, conn, `${ROOT_PATH}/Io`);

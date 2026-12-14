@@ -171,6 +171,31 @@ async function main() {
         'subtitle shows the running strategy after success',
         cpu._toggle.subtitle);
 
+    // ---- 切换失败回滚：恢复信号先行，失败提示存活（不被恢复信号抹掉）----
+    // fail-switch 复刻 daemon 的回滚顺序：StrategyChanged(原策略) →
+    // StrategyFailed(合并原因)。DomainController 只在非空 StrategyChanged
+    // 上清失败提示，因此这里断言：失败提示出现、菜单项挂着原因、且原因里
+    // 带有恢复说明（原策略重新运行）。
+    poke('fail-switch', `${CPU_PATH} *`);
+    cpu._apply('scx_central');
+    await until(() => cpu._toggle.subtitle.startsWith('⚠') &&
+            cpu._toggle.subtitle.includes("previous strategy 'scx_simple' was restored"),
+        'switch-failure notice carries the restoration outcome',
+        cpu._toggle.subtitle);
+    await until(() => cpu._failItem !== null &&
+            cpu._failItem.label.text.includes('Caused by: Invalid argument'),
+        'failure menu item quotes the loader lines',
+        cpu._failItem?.label.text);
+    check(cpu._proxy?.CurrentStrategy === 'scx_simple',
+        'restored strategy is reflected in the property cache',
+        cpu._proxy?.CurrentStrategy);
+    // 下一次成功操作清掉失败提示，副标题回到正在运行的策略
+    cpu._apply('scx_simple');
+    await until(() => !cpu._toggle.subtitle.startsWith('⚠') &&
+            cpu._toggle.subtitle === 'scx_simple',
+        'next success clears the rollback failure notice',
+        cpu._toggle.subtitle);
+
     // ---- daemon 重启：名字消失 → offline → 重现 → 自动恢复 ------------
     await stopMock(mock);
     await until(() => cpu._proxy === null &&

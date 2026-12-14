@@ -1184,6 +1184,53 @@ def build_steps():
               st.state_row.get_title() == _("None (EEVDF · kernel default)"))
         check("失败后按钮恢复可用", ops.apply_button.get_sensitive())
 
+    # ---- 回滚显示：切换失败后原策略恢复运行，失败提示与恢复状态并存 ----
+    @step(100)
+    def rollback_setup():
+        ops = win.cpu_panel.ops
+        combo_select(ops.combo, "scx_simple")
+        ops.apply_button.emit("clicked")
+
+    @step(500)
+    def rollback_setup_done():
+        st = win.cpu_panel.status
+        check("回滚场景准备：scx_simple 运行中",
+              st.state_row.get_title() == "scx_simple"
+              and _("Running") in st.state_row.get_subtitle(),
+              st.state_row.get_title())
+
+    @step(100)
+    def rollback_fail_switch():
+        poke(BUS, "fail-switch", "%s/Cpu *" % ROOT_PATH)
+        ops = win.cpu_panel.ops
+        combo_select(ops.combo, "scx_central")
+        ops.apply_button.emit("clicked")
+        check("回滚操作期间面板 busy（整个操作含回滚才解除）",
+              not ops.apply_button.get_sensitive())
+
+    @step(600)
+    def rollback_fail_switch_state():
+        ops = win.cpu_panel.ops
+        st = win.cpu_panel.status
+        failure = _("The policy manager daemon reported a failure.")
+        check("回滚后错误横幅给出合并原因（含原策略恢复说明）",
+              win._banner.get_revealed()
+              and win._banner.get_title().startswith(failure)
+              and "previous strategy 'scx_simple' was restored"
+              in win._banner.get_title(),
+              win._banner.get_title())
+        check("回滚后状态行显示原策略（恢复运行）",
+              st.state_row.get_title() == "scx_simple"
+              and _("Running") in st.state_row.get_subtitle(),
+              st.state_row.get_title())
+        check("回滚后 busy 解除（组合框恢复；Apply 因选中==恢复的策略置灰）",
+              ops.combo.row.get_sensitive()
+              and not ops.apply_button.get_sensitive())
+        props = win.client.domain_props("cpu")
+        check("StatusMessage 数据面携带恢复说明",
+              "running again" in (props.get("status_message") or ""),
+              props.get("status_message"))
+
     # ---- 别处变更跟随（信号驱动，不弹成功 Toast）----
     @step(200)
     def external_change():

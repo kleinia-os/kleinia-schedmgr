@@ -292,11 +292,39 @@ void pm_obj_set_available(PmObj *o, gboolean available, const gchar *status)
                           g_variant_new_string(o->status_message));
 }
 
+void pm_obj_set_status_message(PmObj *o, const gchar *format, ...)
+{
+    va_list ap;
+    gchar *text;
+
+    va_start(ap, format);
+    text = g_strdup_vprintf(format, ap);
+    va_end(ap);
+    if (g_strcmp0(o->status_message ? o->status_message : "", text) == 0) {
+        g_free(text);
+        return;
+    }
+    g_free(o->status_message);
+    o->status_message = text;
+    emit_property_changed(o->app, o->path, PM_IFACE_POLICY, "StatusMessage",
+                          g_variant_new_string(o->status_message));
+}
+
 void pm_obj_report_failure(PmObj *o, const gchar *strategy, const gchar *reason)
 {
     emit_signal_all(o->app, o->path, PM_IFACE_POLICY, "StrategyFailed",
                     g_variant_new("(ss)", strategy ? strategy : "",
                                   reason ? reason : ""));
+    /* the failure stays visible in the journal like every other loader
+     * failure (the switch-failure path logs the same shape): a running
+     * strategy dying is reported for spawned and adopted loaders alike */
+    g_warning("schedmgrd: strategy '%s' failed on %s: %s",
+              strategy ? strategy : "?", o->name, reason ? reason : "");
+    if (o->kind == PM_KIND_CPU || o->kind == PM_KIND_CACHE ||
+        o->kind == PM_KIND_IO)
+        pm_obj_set_status_message(o, _("Strategy '%s' failed: %s"),
+                                  strategy ? strategy : "?",
+                                  reason ? reason : "");
     pm_obj_set_current(o, "", NULL);
     pm_app_persist_state(o->app);
 }
@@ -534,6 +562,10 @@ static void pm_apply_done(PmApp *app, PmObj *o, const gchar *confirmed,
              * recompute the effective name / no-loader status now, not
              * on the next poll */
             pm_app_refresh_io_devices(app);
+        } else {
+            /* a settled operation ends the previous failure notice on
+             * the loader domains: StatusMessage goes back to clean */
+            pm_obj_set_status_message(o, "%s", "");
         }
         pm_app_persist_state(app);
         if (p->inv)

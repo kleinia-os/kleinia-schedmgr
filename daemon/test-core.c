@@ -898,6 +898,197 @@ static void test_unknown_rejection(void)
     g_assert_false(pm_unload_rejected_unknown(PM_KIND_DEVICE, "unknown"));
 }
 
+/* the loader stderr tail must become a single-line failure reason that
+ * keeps the last lines and the "Caused by:" chain */
+static void test_failure_summary(void)
+{
+    gchar *s;
+
+    /* scx-style: error line and cause line, joined into one line */
+    s = pm_loader_failure_summary(
+        "starting sched_ext scheduler\n"
+        "Error: Failed to load BPF program\n"
+        "Caused by: Invalid argument (os error 22)\n");
+    g_assert_nonnull(s);
+    g_assert_nonnull(strstr(s, "Error: Failed to load BPF program"));
+    g_assert_nonnull(strstr(s, "Caused by: Invalid argument (os error 22)"));
+    g_assert_null(strchr(s, '\n'));
+    g_free(s);
+
+    /* anyhow-style output: the bare "Caused by:" header merges with the
+     * indented cause line that follows it */
+    s = pm_loader_failure_summary(
+        "Error: Failed to load BPF program\n"
+        "\n"
+        "Caused by:\n"
+        "    Invalid argument (os error 22)\n");
+    g_assert_nonnull(strstr(s, "Caused by: Invalid argument (os error 22)"));
+    g_assert_null(strchr(s, '\n'));
+    g_free(s);
+
+    /* nothing printable -> no summary */
+    g_assert_null(pm_loader_failure_summary(NULL));
+    g_assert_null(pm_loader_failure_summary(""));
+    g_assert_null(pm_loader_failure_summary("  \n\t\n"));
+
+    /* only the most recent lines survive a longer tail */
+    s = pm_loader_failure_summary("l1\nl2\nl3\nl4\nl5\nthe error line\n");
+    g_assert_nonnull(strstr(s, "the error line"));
+    g_assert_nonnull(strstr(s, "l3"));
+    g_assert_null(strstr(s, "l1"));
+    g_assert_null(strstr(s, "l2"));
+    g_free(s);
+
+    /* real-world tracing-style loader output (timestamps and the
+     * tracing prefix on stdout, the anyhow tail on stderr — the capture
+     * file holds both streams in write order), with the ANSI colour
+     * escapes tracing keeps emitting for non-terminal stdout: the
+     * escapes must vanish, no parameter text may survive as visible
+     * text, and the informative line tails must survive intact */
+    s = pm_loader_failure_summary(
+        "\x1b[2m2026-12-14T12:55:04.408980Z\x1b[0m \x1b[33m WARN\x1b[0m "
+        "\x1b[2mThreadId(01)\x1b[0m \x1b[35mscx_utils::libbpf_logger\x1b[0m"
+        "\x1b[2m:\x1b[0m rust/scx_utils/src/libbpf_logger.rs:12: "
+        "libbpf: failed to open system Kconfig\n"
+        "\x1b[2m2026-12-14T12:55:04.409024Z\x1b[0m \x1b[33m WARN\x1b[0m "
+        "\x1b[2mThreadId(01)\x1b[0m \x1b[35mscx_utils::libbpf_logger\x1b[0m"
+        "\x1b[2m:\x1b[0m rust/scx_utils/src/libbpf_logger.rs:12: "
+        "libbpf: failed to load BPF skeleton 'bpf_bpf': -EINVAL\n"
+        "Error: Failed to load BPF program\n"
+        "Caused by:\n"
+        "Invalid argument (os error 22)\n");
+    g_assert_null(strchr(s, '\x1b'));
+    g_assert_null(strstr(s, "[2m"));
+    g_assert_null(strstr(s, "[0m"));
+    g_assert_null(strstr(s, "[33m"));
+    g_assert_nonnull(strstr(s, "libbpf: failed to open system Kconfig; "));
+    g_assert_nonnull(strstr(s, "libbpf: failed to load BPF skeleton "
+                               "'bpf_bpf': -EINVAL"));
+    g_assert_nonnull(strstr(s, "Caused by: Invalid argument (os error 22)"));
+    g_assert_null(strchr(s, '\n'));
+    g_free(s);
+
+    /* an overlong line keeps its tail: the message sits at the end of
+     * the line, the front (timestamp, level, module) is replaceable */
+    {
+        GString *line = g_string_new(
+            "2026-12-14T12:55:04.408980Z  WARN ThreadId(01) module: ");
+        gint i;
+
+        for (i = 0; i < 40; i++)
+            g_string_append(line, "MSG_TAIL_");
+        g_string_append(line, "final root cause\n");
+        s = pm_loader_failure_summary(line->str);
+        g_assert_nonnull(strstr(s, "MSG_TAIL_MSG_TAIL_final root cause"));
+        g_assert_null(strstr(s, "module:"));
+        g_assert_true(g_str_has_prefix(s, "…"));
+        g_string_free(line, TRUE);
+        g_free(s);
+    }
+
+    /* overlong input stays bounded and still one line */
+    {
+        GString *big = g_string_new("Error: ");
+        gint i;
+
+        for (i = 0; i < 400; i++)
+            g_string_append_c(big, 'x');
+        g_string_append(big, "\nfiller\nfiller\nfiller\nCaused by: boom\n");
+        s = pm_loader_failure_summary(big->str);
+        g_assert_nonnull(strstr(s, "Caused by: boom"));
+        g_assert_cmpuint(strlen(s), <, 700);
+        g_assert_null(strchr(s, '\n'));
+        g_string_free(big, TRUE);
+        g_free(s);
+    }
+}
+
+/* loader output is arbitrary bytes: anything that reaches a gettext
+ * template, a DBus string or a log line must already be sanitized */
+static void test_utf8_sanitize(void)
+{
+    gchar *s;
+
+    /* raw invalid bytes become U+FFFD ("\xef\xbf\xbd"), the rest
+     * survives */
+    s = pm_utf8_sanitize("bad \xff\xfe\x80 tail", -1);
+    g_assert_true(g_utf8_validate(s, -1, NULL));
+    g_assert_nonnull(strstr(s, "bad "));
+    g_assert_nonnull(strstr(s, "\xef\xbf\xbd\xef\xbf\xbd\xef\xbf\xbd tail"));
+    g_free(s);
+
+    /* a multi-byte sequence cut by a length limit sanitizes instead of
+     * staying invalid: "中" is 3 bytes and the third is missing, so the
+     * two orphaned bytes each become U+FFFD */
+    s = pm_utf8_sanitize("\xe4\xb8", -1);
+    g_assert_true(g_utf8_validate(s, -1, NULL));
+    g_assert_cmpstr(s, ==, "\xef\xbf\xbd\xef\xbf\xbd");
+    g_free(s);
+
+    /* control characters other than newline and tab collapse to
+     * spaces; newline and tab are formatting and survive */
+    s = pm_utf8_sanitize("a\x01\x7f" "b\n c\td ", -1);
+    g_assert_cmpstr(s, ==, "a  b\n c\td ");
+    g_free(s);
+
+    /* an embedded NUL does not end the text (gettext treats NUL as an
+     * invalid byte, so it becomes U+FFFD like any other stray byte) */
+    s = pm_utf8_sanitize("a\0b", 3);
+    g_assert_true(g_utf8_validate(s, -1, NULL));
+    g_assert_nonnull(strstr(s, "b"));
+    g_free(s);
+
+    /* ANSI escape sequences vanish: CSI with parameters, two-byte
+     * escapes and OSC (both terminators); an incomplete sequence is
+     * treated conservatively as control characters */
+    s = pm_utf8_sanitize(
+        "a\x1b[2mbold\x1b[0mb\x1b[7mc\x1bM d\x1b]0;title\x07" "e"
+        "\x1b]8;;http://x\x1b\\f\x1b[", -1);
+    g_assert_cmpstr(s, ==, "aboldbc def [");
+    g_free(s);
+
+    /* valid text passes through untouched */
+    s = pm_utf8_sanitize("加载器 normal line\n", -1);
+    g_assert_cmpstr(s, ==, "加载器 normal line\n");
+    g_free(s);
+
+    /* empty and NULL inputs */
+    s = pm_utf8_sanitize(NULL, -1);
+    g_assert_cmpstr(s, ==, "");
+    g_free(s);
+    s = pm_utf8_sanitize("", -1);
+    g_assert_cmpstr(s, ==, "");
+    g_free(s);
+
+    /* end-to-end: a failure reason over raw invalid bytes is a single
+     * valid UTF-8 line, so g_variant_new_string() can never reject it */
+    s = pm_loader_failure_summary(
+        "Error: raw invalid utf8 \xff\xfe\x80\x81 end\n");
+    g_assert_nonnull(s);
+    g_assert_true(g_utf8_validate(s, -1, NULL));
+    g_assert_nonnull(strstr(s, "Error: raw invalid utf8"));
+    g_assert_null(strchr(s, '\n'));
+    g_free(s);
+
+    /* the per-line byte clip never splits a multi-byte character: one
+     * 3-byte character pushed the line past the limit and the clip
+     * lands between characters */
+    {
+        GString *line = g_string_new("");
+        gint i;
+
+        g_string_append(line, "\xE4\xB8\xAD");
+        for (i = 0; i < 210; i++)
+            g_string_append_c(line, 'x');
+        g_string_append(line, "\n");
+        s = pm_loader_failure_summary(line->str);
+        g_assert_true(g_utf8_validate(s, -1, NULL));
+        g_assert_null(strchr(s, '\n'));
+        g_free(s);
+        g_string_free(line, TRUE);
+    }
+}
+
 /* every DBus error the daemon can return keeps its wire name */
 static void test_err_names(void)
 {
@@ -996,6 +1187,8 @@ int main(int argc, char **argv)
     g_test_add_func("/misc/dev-name", test_dev_name_valid);
     g_test_add_func("/domain/none-apply", test_none_apply_domains);
     g_test_add_func("/domain/unknown-rejection", test_unknown_rejection);
+    g_test_add_func("/domain/failure-summary", test_failure_summary);
+    g_test_add_func("/domain/utf8-sanitize", test_utf8_sanitize);
     g_test_add_func("/misc/err-names", test_err_names);
     g_test_add_func("/misc/kernel-release", test_kernel_release);
     return g_test_run();

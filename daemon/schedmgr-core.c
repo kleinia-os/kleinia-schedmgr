@@ -731,6 +731,197 @@ guint64 pm_proc_starttime(pid_t pid)
     return t;
 }
 
+/* ---------------- loader stderr tail distillation ---------------- */
+
+#define TAIL_LINE_MAX   200   /* per-line clip, "…" marks the cut */
+#define TAIL_TOTAL_MAX  512   /* whole-line clip of the joined summary */
+
+gchar *pm_utf8_sanitize(const gchar *text, gssize len)
+{
+    const gchar *p, *end;
+    GString *s;
+
+    if (!text || len == 0)
+        return g_strdup("");
+    if (len < 0)
+        len = (gssize)strlen(text);
+    end = text + len;
+    s = g_string_sized_new((gsize)len);
+    p = text;
+    while (p < end) {
+        gunichar ch = g_utf8_get_char_validated(p, (gssize)(end - p));
+
+        if (ch == 0x1B) {
+            /* Rust schedulers log through tracing, which keeps emitting
+             * colour and style escapes even when stdout is not a
+             * terminal; strip the well-formed sequences so their
+             * parameter bytes never surface as visible text in log
+             * lines or waste summary budget.  Incomplete or unknown
+             * sequences fall through to the control-character branch
+             * below (conservative: never eat plain text). */
+            const gchar *q = p + 1;
+            const gchar *seq_end = NULL;
+
+            if (q < end && *q == '[') {
+                /* CSI: parameter bytes 0x30-0x3F, intermediate bytes
+                 * 0x20-0x2F, a single final byte 0x40-0x7E */
+                const gchar *r = q + 1;
+
+                while (r < end && ((*r >= 0x30 && *r <= 0x3F) ||
+                                   (*r >= 0x20 && *r <= 0x2F)))
+                    r++;
+                if (r < end && *r >= 0x40 && *r <= 0x7E)
+                    seq_end = r + 1;
+            } else if (q < end && *q == ']') {
+                /* OSC: free text up to BEL or the two-byte ST (ESC \) */
+                const gchar *r = q + 1;
+
+                while (r < end) {
+                    if (*r == 0x07) {
+                        seq_end = r + 1;
+                        break;
+                    }
+                    if (*r == 0x1B) {
+                        if (r + 1 < end && r[1] == '\\')
+                            seq_end = r + 2;
+                        break;
+                    }
+                    r++;
+                }
+            } else if (q < end && *q >= 0x30 && *q <= 0x7E) {
+                /* two-byte escape (ESC plus one final byte) */
+                seq_end = q + 1;
+            }
+            if (seq_end) {
+                p = seq_end;
+                continue;
+            }
+        }
+
+        if (ch == (gunichar)-1 || ch == (gunichar)-2) {
+            /* an invalid byte, or the remnant of a multi-byte sequence
+             * that a length limit cut apart: one replacement char per
+             * lost byte */
+            g_string_append_unichar(s, 0xFFFD);
+            p++;
+            continue;
+        }
+        /* control characters other than newline and tab would corrupt
+         * log lines and protocol framing; newline and tab are
+         * formatting, keep them (an embedded NUL never reaches this
+         * branch: the validator classifies it as an invalid byte) */
+        if (g_unichar_iscntrl(ch) && ch != '\n' && ch != '\t') {
+            g_string_append_c(s, ' ');
+            p++;
+            continue;
+        }
+        g_string_append_len(s, p, (gsize)(g_utf8_next_char(p) - p));
+        p = g_utf8_next_char(p);
+    }
+    return g_string_free(s, FALSE);
+}
+
+/* Split a stderr tail into sanitized trimmed non-empty lines, merging a
+ * bare "Caused by:" line with the non-empty line that follows it (loaders
+ * in the style of Rust's anyhow print the cause header and the cause text
+ * on separate lines; clients need them as one line).  Returns a
+ * NULL-terminated array of newly allocated strings. */
+static gchar **tail_compact_lines(const gchar *tail)
+{
+    gchar **raw = g_strsplit(tail ? tail : "", "\n", -1);
+    GPtrArray *out = g_ptr_array_new();
+    gint i;
+    gchar *pending_cause = NULL;
+
+    for (i = 0; raw && raw[i]; i++) {
+        gchar *line = g_strstrip(pm_utf8_sanitize(raw[i], -1));
+
+        if (!*line) {
+            g_free(line);
+            continue;
+        }
+        if (strcmp(line, "Caused by:") == 0) {
+            /* the cause text follows on the next non-empty line */
+            g_free(pending_cause);
+            pending_cause = line;
+            continue;
+        }
+        if (pending_cause) {
+            gchar *joined = g_strdup_printf("Caused by: %s", line);
+
+            g_free(line);
+            g_free(pending_cause);
+            pending_cause = NULL;
+            line = joined;
+        }
+        g_ptr_array_add(out, line);
+    }
+    g_free(pending_cause);
+    g_ptr_array_add(out, NULL);
+    g_strfreev(raw);
+    return (gchar **)g_ptr_array_free(out, FALSE);
+}
+
+gchar *pm_loader_failure_summary(const gchar *tail)
+{
+    gchar **lines = tail_compact_lines(tail);
+    guint n = g_strv_length(lines);
+    GString *s;
+    guint i, first;
+
+    if (n == 0) {
+        g_strfreev(lines);
+        return NULL;
+    }
+    /* the most recent lines explain the failure; keep at most the last
+     * four so progress chatter further back stays out */
+    first = n > 4 ? n - 4 : 0;
+    s = g_string_new("");
+    for (i = first; i < n; i++) {
+        gchar *line = lines[i];
+        gsize len = strlen(line);
+
+        if (s->len)
+            g_string_append(s, "; ");
+        if (len > TAIL_LINE_MAX) {
+            /* the lines are already valid UTF-8 (tail_compact_lines
+             * sanitizes): keep the tail of the line and mark the cut
+             * with a leading "…" — the informative part of a log line
+             * (the message) sits at its end while timestamps, level,
+             * thread and module take the front.  The clip lands on a
+             * character boundary so "…" never splits a multi-byte
+             * character. */
+            const gchar *cut = line + (len - (TAIL_LINE_MAX - 3));
+
+            while (cut > line && ((*cut) & 0xC0) == 0x80)
+                cut--;   /* step back over UTF-8 continuation bytes */
+            g_string_append(s, "…");
+            g_string_append(s, cut);
+        } else {
+            g_string_append(s, line);
+        }
+        /* whole-line clip from the front: the newest lines sit at the
+         * end of the joined text and must survive; cut at the first
+         * "; " separator past the budget when there is one (the
+         * separator itself is ASCII, so the cut stays on a character
+         * boundary) */
+        if (s->len > TAIL_TOTAL_MAX) {
+            const gchar *from = s->str + (s->len - TAIL_TOTAL_MAX);
+            const gchar *sep = strstr(from, "; ");
+            const gchar *cut = sep ? sep + 2 : from;
+
+            g_string_erase(s, 0, (gsize)(cut - s->str));
+            g_string_prepend(s, "…");
+        }
+    }
+    g_strfreev(lines);
+    if (s->len == 0) {
+        g_string_free(s, TRUE);
+        return NULL;
+    }
+    return g_string_free(s, FALSE);
+}
+
 /* ---------------- domain helpers ---------------- */
 
 gboolean pm_apply_none_is_accepted(PmObjKind kind)

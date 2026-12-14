@@ -10,7 +10,8 @@
  *                 scx_io elevator on some block device scheduler file)
  *   Cache cax_*   (cache_ext; spawns `cax_X -c <cgroup> [-w <WatchDir>]`)
  * Stop-old is SIGINT -> 3s -> SIGKILL, apply is confirmed after the
- * child survives 2s, and a g_subprocess_wait_async child watch reports
+ * child survives the confirmation window, and a g_subprocess_wait_async
+ * child watch reports
  * unexpected exits (Running -> Failed/Stopped + StrategyFailed +
  * PropertiesChanged).
  *
@@ -31,15 +32,35 @@
 #include <glib/gstdio.h>
 #include <signal.h>
 #include <string.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
 #include <sys/types.h>
 #include <unistd.h>
 
 #include "schedmgr-core.h"
 
 #define STOP_GRACE_USEC   (3 * G_USEC_PER_SEC)
-#define CONFIRM_MS        2000
+/* How long a spawned loader may take to come up before the apply is
+ * treated as stuck, and how often the confirming state is polled.  A
+ * sched_ext loader must run its BPF programs through verification and
+ * attach before /sys/kernel/sched_ext/state reports "enabled"; on the
+ * development machine scx_eevdf measured 2.44 s from spawn to enabled,
+ * so the former 2 s window failed such loaders every time.  The
+ * deadline only bounds the stuck case (the process alive but never
+ * enabling): a loader that exits early is reported by the child watch
+ * immediately, and one that enables earlier is confirmed at the next
+ * poll. */
+#define CONFIRM_MS        (30 * 1000)
+#define CONFIRM_POLL_MS   200
 #define WATCH_MS          1000
 #define STEP_MS           100
+/* bytes of loader output read back from the capture file for failure
+ * reasons */
+#define STDERR_TAIL_BYTES 8192
+/* forwarding of loader output to the daemon's own stderr happens in
+ * batches of at most this many bytes, once per period */
+#define STDERR_FORWARD_MAX (64 * 1024)
+#define STDERR_FORWARD_MS  1000
 
 /* ---------------- generic loader state machine ---------------- */
 
@@ -47,7 +68,7 @@ typedef struct {
     gboolean check_sched_ext; /* CPU: confirmation needs sched_ext enabled */
     GSubprocess *proc;        /* current loader child, NULL if none */
     gboolean     wait_done;   /* proc was reaped and wait_cb ran for it */
-    guint        confirm_id;  /* 2s confirmation timer */
+    guint        confirm_id;  /* confirmation window timer */
     guint        watch_id;    /* adopted-pid liveness poll */
     guint        step_id;     /* stop-phase polling timer */
     pid_t        adopted_pid; /* loader adopted from a previous daemon */
@@ -60,6 +81,26 @@ typedef struct {
     gpointer     done_ud;
     gint64       stop_deadline;
     gboolean     kill_sent;
+    /* switch failure bookkeeping: switch_target is the strategy this
+     * apply tried to start; a switch that had a loader running at op
+     * start relaunches exactly that strategy (name + params of that
+     * moment, not last_ok) when the new loader fails to come up.  The
+     * original failure is kept in switch_error until the relaunch
+     * settled, then reported as the operation's failure. */
+    gchar       *switch_target;
+    gchar       *rollback;
+    gchar      **rollback_params;
+    gboolean     rolling_back;
+    GError      *switch_error;
+    /* output capture (stdout+stderr): the running loader writes into
+     * an anonymous file (see the capture section below).  One fd and
+     * one forwarding timer per loader, released on stop and teardown;
+     * cap_fd is -1 while no capture is armed. */
+    gint64       confirm_deadline; /* monotonic: stuck-loader bound */
+    gint         cap_fd;
+    gint64       cap_forwarded; /* bytes already handed to the log */
+    gchar       *cap_strategy;  /* log-line prefix of the current capture */
+    guint        forward_id;    /* periodic forwarding timer */
 } SysLoader;
 
 static gchar *sys_sched_ext_state(void)
@@ -68,6 +109,8 @@ static gchar *sys_sched_ext_state(void)
 }
 
 static pid_t sys_find_pid_of_loader(const gchar *exe_name);
+static void loader_spawn(PmObj *o);
+static void loader_cap_release(SysLoader *c);
 
 static const gchar *loader_dirs(PmObj *o)
 {
@@ -115,6 +158,66 @@ static gchar *loader_find_exe(PmObj *o, const gchar *strategy)
     return found;
 }
 
+/* free the switch bookkeeping of a settled operation */
+static void loader_op_clear(SysLoader *c)
+{
+    g_free(c->switch_target);
+    c->switch_target = NULL;
+    g_free(c->rollback);
+    c->rollback = NULL;
+    g_strfreev(c->rollback_params);
+    c->rollback_params = NULL;
+    c->rolling_back = FALSE;
+    g_clear_error(&c->switch_error);
+}
+
+/* The relaunch of the previous strategy failed too: report both
+ * failures honestly.  The object ends with no strategy running (the
+ * StrategyChanged("") unload follows done() below, matching the usual
+ * failed-then-unloaded signal order). */
+static void loader_rollback_finish(PmObj *o, GError *rollback_error)
+{
+    SysLoader *c = o->priv;
+    gboolean had_policy = o->current && *o->current;
+    gchar *target = g_strdup(c->switch_target);
+    gchar *old = g_strdup(c->rollback);
+    GError *e;
+
+    e = g_error_new(PM_ERROR, c->switch_error ? c->switch_error->code
+                                              : PM_ERR_FAILED,
+                    "switch to '%s' failed: %s; restoring previous strategy "
+                    "'%s' also failed: %s; no strategy is running",
+                    target ? target : "?",
+                    c->switch_error ? c->switch_error->message : "?",
+                    old ? old : "?",
+                    rollback_error->message);
+    pm_obj_set_status_message(o, _("Switch to %s failed: %s; restoring %s also failed: %s; no strategy is running"),
+                              target ? target : "?",
+                              c->switch_error ? c->switch_error->message : "?",
+                              old ? old : "?",
+                              rollback_error->message);
+    loader_op_clear(c);
+    loader_cap_release(c);
+    c->busy = FALSE;
+    g_free(c->pending);
+    c->pending = NULL;
+    g_strfreev(c->pending_params);
+    c->pending_params = NULL;
+    c->done(o->app, o, "", NULL, e, c->done_ud);
+    if (had_policy)
+        pm_obj_set_current(o, "", NULL);
+    /* state.ini records what is running, and nothing runs after a
+     * rollback that failed twice: the file follows the runtime to an
+     * empty strategy.  Leaving the old record in place would make the
+     * next start silently bring the strategy back, while this very
+     * operation told the user that no strategy is running.  A failing
+     * restore reports its failure through the startup recovery. */
+    pm_app_persist_state(o->app);
+    g_free(target);
+    g_free(old);
+    g_error_free(rollback_error);
+}
+
 static void loader_fail(PmObj *o, GError *error)
 {
     SysLoader *c = o->priv;
@@ -124,17 +227,48 @@ static void loader_fail(PmObj *o, GError *error)
         g_source_remove(c->confirm_id);
         c->confirm_id = 0;
     }
+    /* A switch whose target loader failed to come up relaunches the
+     * strategy that was running when the operation started (same name
+     * and params, no second authorization: the relaunch is part of the
+     * operation the caller already asked for).  The operation completes
+     * only after the relaunch settled, so the in-progress guard and the
+     * method reply cover the whole rollback. */
+    if (c->rollback && !c->rolling_back) {
+        c->switch_error = error;   /* takes ownership */
+        c->rolling_back = TRUE;
+        g_free(c->pending);
+        c->pending = g_strdup(c->rollback);
+        g_strfreev(c->pending_params);
+        c->pending_params = g_strdupv(c->rollback_params);
+        loader_spawn(o);
+        return;
+    }
+    if (c->rolling_back) {
+        /* the relaunch itself failed: nothing will be running */
+        loader_rollback_finish(o, error);
+        return;
+    }
+    /* the loader that failed is gone (or being forced down and its
+     * output already went into the composed reason): the capture has no
+     * owner past this point */
+    loader_cap_release(c);
     c->busy = FALSE;
     g_free(c->pending);
     c->pending = NULL;
     g_strfreev(c->pending_params);
     c->pending_params = NULL;
+    pm_obj_set_status_message(o, _("Strategy '%s' failed: %s"),
+                              c->switch_target ? c->switch_target : "?",
+                              error->message);
+    loader_op_clear(c);
     /* the failure signal goes out first (via done()); only then the
      * unmount of the stopped previous strategy as StrategyChanged("") —
      * front ends key their failure notice on StrategyFailed and must
-     * not see it erased by the unmount in the same round */
+     * not see it erased by the unmount in the same round.  A CPU
+     * scheduler recorded as "unknown" was never signalled by this
+     * daemon, so it is still running: unmounting it would be false. */
     c->done(o->app, o, "", NULL, error, c->done_ud);
-    if (had_policy)
+    if (had_policy && g_strcmp0(o->current, "unknown") != 0)
         pm_obj_set_current(o, "", NULL);
 }
 
@@ -186,61 +320,448 @@ static void sys_watch_retire(PmObj *o)
     }
 }
 
+/* ---------------- loader output capture file ----------------
+ *
+ * Both the stdout and the stderr of every spawned loader are attached
+ * to one anonymous capture file, created fresh for each spawn with
+ * memfd_create(2) and immediately made unreachable on the filesystem:
+ * the file lives only as long as some fd references it, so there is no
+ * cleanup path and no name a loader could clobber.  Both streams go in
+ * because sched_ext loaders split their output: the Rust ones log
+ * through tracing on stdout (verification warnings, libbpf errors —
+ * including the lines that name the root cause) and only the final
+ * anyhow error lands on stderr, so a stderr-only capture would lose
+ * exactly the lines a failure reason needs.  Capturing both keeps the
+ * full chronology; C loaders keep their usual libc buffering (stdout
+ * is fully buffered on a regular file just as it was on the inherited
+ * journal stream).  memfd_create is used instead of O_TMPFILE because
+ * it works on every filesystem (O_TMPFILE needs explicit filesystem
+ * support) and sched_ext-capable kernels always provide it; if it ever
+ * fails the spawn fails loudly — running without a capture would
+ * silently degrade failure reasons and logging.
+ *
+ * The child's write ends and the daemon's handle are dup()s of the
+ * same open file description, so they share one file offset state: the
+ * write ends carry O_APPEND (the flag lives on the open file
+ * description), which forces every write from either descriptor to the
+ * current end of file — the two streams interleave in write order, and
+ * truncation cannot punch holes into the file.  The daemon handle is
+ * only ever used for pread() and ftruncate(), to which O_APPEND is
+ * irrelevant.
+ *
+ * Two things read the file, both from the main loop:
+ *   * failure reasons — when the loader must be reported as failed, the
+ *     last STDERR_TAIL_BYTES are read back.  The child's writes are
+ *     complete before it exits, so the report can happen as soon as
+ *     the death is observed; there is no EOF wait, which also means a
+ *     grandchild holding a write end can no longer stall an operation.
+ *   * log forwarding — a 1 s timer hands newly written output to the
+ *     daemon's log, line by line and sanitized, capped per callback;
+ *     once the file outgrew twice the forwarding cap it is compacted
+ *     to its last STDERR_TAIL_BYTES (see loader_cap_forward_cb), so
+ *     the size stays bounded and a death that needs the loader's own
+ *     last lines always finds them.
+ *
+ * A loader inherited from a previous daemon is adopted together with
+ * its capture file by reopening /proc/<pid>/fd/2 (both of the child's
+ * write ends are dups of that one file, so fd 2 identifies it); see
+ * loader_cap_adopt.  Each loader holds exactly one fd and one timer;
+ * both are released when the loader stops or the daemon tears down.
+ * Boundary: after the release the daemon can no longer compact the
+ * file — a loader that leaves behind a child holding a write end keeps
+ * growing the anonymous file with its output until that child exits. */
+
+static void loader_cap_forward_lines(SysLoader *c, const gchar *buf,
+                                     gsize len, gint64 skipped);
+
+static gint loader_cap_file_create(GError **error)
+{
+    gint fd = memfd_create("schedmgrd-loader-output", MFD_CLOEXEC);
+
+    if (fd >= 0 && fchmod(fd, 0600) != 0) {
+        gint saved = errno;
+
+        close(fd);
+        fd = -1;
+        errno = saved;
+    }
+    if (fd < 0)
+        g_set_error(error, PM_ERROR, PM_ERR_FAILED,
+                    "cannot create the loader output capture file: %s",
+                    g_strerror(errno));
+    return fd;
+}
+
+/* hand whatever the loader printed since the last forwarding tick to
+ * the log; a loader that stops (or dies) within the forwarding period
+ * would otherwise take its output to the grave — a switch, for
+ * instance, stops the old loader long before its first tick */
+static void loader_cap_flush(SysLoader *c)
+{
+    struct stat st;
+    gint64 size, avail, start, skipped = 0;
+    gsize want, got = 0;
+    gchar *buf;
+
+    if (c->cap_fd < 0 || fstat(c->cap_fd, &st) != 0 ||
+        (size = (gint64)st.st_size) <= c->cap_forwarded)
+        return;
+    avail = size - c->cap_forwarded;
+    start = c->cap_forwarded;
+    if (avail > (gint64)STDERR_FORWARD_MAX) {
+        start = size - (gint64)STDERR_FORWARD_MAX;
+        skipped = avail - (gint64)STDERR_FORWARD_MAX;
+    }
+    want = (gsize)(size - start);
+    buf = g_malloc(want);
+    while (got < want) {
+        gssize chunk = (gssize)(want - got);
+        gssize n = pread(c->cap_fd, buf + got, (gsize)chunk,
+                         start + (gint64)got);
+
+        if (n <= 0)
+            break;
+        got += (gsize)n;
+    }
+    loader_cap_forward_lines(c, buf, got, skipped);
+    g_free(buf);
+}
+
+/* release the capture of a loader that stopped or is being torn down:
+ * the forwarding timer is removed, the unforwarded output goes to the
+ * log and the fd is closed — no timer source and no fd survive the
+ * loader */
+static void loader_cap_release(SysLoader *c)
+{
+    if (c->forward_id) {
+        g_source_remove(c->forward_id);
+        c->forward_id = 0;
+    }
+    if (c->cap_fd >= 0) {
+        loader_cap_flush(c);
+        close(c->cap_fd);
+        c->cap_fd = -1;
+    }
+    c->cap_forwarded = 0;
+    g_free(c->cap_strategy);
+    c->cap_strategy = NULL;
+}
+
+static gboolean loader_cap_forward_cb(gpointer ud);
+
+/* arm a fresh capture for a spawned loader (releasing any previous one
+ * first — a capture belongs to exactly one loader run) */
+static void loader_cap_start(PmObj *o, gint cap_fd, const gchar *strategy)
+{
+    SysLoader *c = o->priv;
+
+    loader_cap_release(c);
+    c->cap_fd = cap_fd;
+    c->cap_forwarded = 0;
+    c->cap_strategy = g_strdup(strategy);
+    c->forward_id = g_timeout_add(STDERR_FORWARD_MS, loader_cap_forward_cb, o);
+}
+
+/* adopt the capture file of a loader inherited from a previous daemon:
+ * reopen the child's fd 2 through /proc read-write (both of its write
+ * ends are dups of the one capture file), so failure reasons and
+ * log forwarding keep working for the adopted loader.  Only an
+ * anonymous file is reattached — regular but with no link count at all
+ * (a memfd's fstat result).  This daemon bounds the capture by
+ * truncating it, which is only acceptable for a file that has no path
+ * name anywhere: a loader started by hand with its output redirected
+ * to a named file would lose that file's contents to the first
+ * forwarding tick.  Anything else — a named redirect, a pipe, a
+ * socket — is simply not adopted: the loader keeps running normally,
+ * just without a capture.  Capability detection, not an error. */
+static void loader_cap_adopt(PmObj *o, pid_t pid, const gchar *strategy)
+{
+    gchar *path;
+    gint fd;
+    struct stat st;
+
+    if (pid <= 0)
+        return;
+    path = g_strdup_printf("/proc/%ld/fd/2", (long)pid);
+    fd = open(path, O_RDWR | O_CLOEXEC);
+    g_free(path);
+    if (fd < 0)
+        return;
+    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_nlink != 0) {
+        close(fd);
+        return;
+    }
+    loader_cap_start(o, fd, strategy);
+}
+
+/* read the last STDERR_TAIL_BYTES of the capture file into buf (which
+ * must hold STDERR_TAIL_BYTES + 1 bytes) and NUL-terminate; returns the
+ * byte count */
+static gsize loader_cap_read_tail(SysLoader *c, gchar *buf)
+{
+    struct stat st;
+    gsize want, got = 0;
+    gint64 start;
+
+    if (c->cap_fd < 0 || fstat(c->cap_fd, &st) != 0 || st.st_size <= 0)
+        return 0;
+    if (st.st_size >= (gint64)STDERR_TAIL_BYTES) {
+        want = STDERR_TAIL_BYTES;
+        start = st.st_size - STDERR_TAIL_BYTES;
+    } else {
+        want = (gsize)st.st_size;
+        start = 0;
+    }
+    while (got < want) {
+        gssize chunk = (gssize)(want - got);
+        gssize n;
+
+        if (chunk <= 0)
+            break;
+        n = pread(c->cap_fd, buf + got, (gsize)chunk, start + (gint64)got);
+        if (n <= 0)
+            break;
+        got += (gsize)n;
+    }
+    buf[got] = '\0';
+    return got;
+}
+
+/* the failure reason quotes the loader's own last lines when it printed
+ * anything; the summary is sanitized, so the composed message is always
+ * valid UTF-8 (base is consumed) */
+static GError *loader_error_with_tail(SysLoader *c, gchar *base)
+{
+    gchar tail[STDERR_TAIL_BYTES + 1];
+    GError *e;
+    gchar *summary = NULL;
+
+    if (loader_cap_read_tail(c, tail) > 0)
+        summary = pm_loader_failure_summary(tail);
+    if (summary && *summary)
+        e = g_error_new(PM_ERROR, PM_ERR_FAILED, "%s: %s", base, summary);
+    else
+        e = g_error_new(PM_ERROR, PM_ERR_FAILED, "%s", base);
+    g_free(summary);
+    g_free(base);
+    return e;
+}
+
+/* forward the loader's new output to the daemon's own stderr (under
+ * systemd: the journal, which keeps loader output visible there — the
+ * loader lines now appear under the schedmgrd identity with the
+ * strategy name as prefix, where the inherited-descriptor days showed
+ * them under the loader's own pid).  Every line is sanitized before it
+ * reaches the log function; a backlog beyond STDERR_FORWARD_MAX is
+ * skipped with one explanatory line. */
+static void loader_cap_forward_lines(SysLoader *c, const gchar *buf,
+                                     gsize len, gint64 skipped)
+{
+    const gchar *p = buf, *end = buf + len;
+    const gchar *name = c->cap_strategy ? c->cap_strategy : "?";
+
+    if (skipped > 0)
+        g_message("schedmgrd: %s: %lld bytes of earlier output skipped",
+                  name, (long long)skipped);
+    while (p < end) {
+        const gchar *nl = memchr(p, '\n', (gsize)(end - p));
+        const gchar *line_end = nl ? nl : end;
+        gchar *line = g_strndup(p, (gsize)(line_end - p));
+        gchar *clean = pm_utf8_sanitize(line, (gssize)(line_end - p));
+
+        g_free(line);
+        g_strstrip(clean);
+        if (*clean)
+            g_message("schedmgrd: %s: %s", name, clean);
+        g_free(clean);
+        p = nl ? nl + 1 : end;
+    }
+}
+
+static gboolean loader_cap_forward_cb(gpointer ud)
+{
+    PmObj *o = ud;
+    SysLoader *c = o->priv;
+    struct stat st;
+
+    if (c->cap_fd < 0)
+        return G_SOURCE_REMOVE;   /* released while the id was armed */
+    if (fstat(c->cap_fd, &st) != 0 || st.st_size <= c->cap_forwarded)
+        return G_SOURCE_CONTINUE;
+    {
+        gint64 size = (gint64)st.st_size;
+        gint64 avail = size - c->cap_forwarded;
+        gint64 start = c->cap_forwarded;
+        gint64 skipped = 0;
+        gsize want, got = 0;
+        gchar *buf;
+
+        if (avail > (gint64)STDERR_FORWARD_MAX) {
+            start = size - (gint64)STDERR_FORWARD_MAX;
+            skipped = avail - (gint64)STDERR_FORWARD_MAX;
+        }
+        want = (gsize)(size - start);
+        buf = g_malloc(want);
+        while (got < want) {
+            gssize n = pread(c->cap_fd, buf + got, want - got,
+                             start + (gint64)got);
+
+            if (n <= 0)
+                break;
+            got += (gsize)n;
+        }
+        loader_cap_forward_lines(c, buf, got, skipped);
+        g_free(buf);
+        /* Everything forwarded above now sits behind the forward
+         * position.  Compaction: once the file outgrew twice the
+         * forwarding cap, move its last STDERR_TAIL_BYTES to offset 0
+         * and truncate behind them.  That keeps the size bounded (well
+         * under 128 KiB) while the loader's most recent output stays
+         * readable at all times — an adopted loader's death check runs
+         * on the same 1 s beat as this timer, and truncating to empty
+         * would make that check read an empty file every single time,
+         * losing the loader's own last lines from the failure reason.
+         * The tail must not be written through the capture fd itself:
+         * O_APPEND lives on the shared open file description and would
+         * force the pwrite to the end of file, and stripping the flag
+         * here would strip it from the child's write ends too.  A
+         * throw-away /proc/self/fd reopen hands back a fresh open file
+         * description of the same file without O_APPEND, and is closed
+         * right away.  Bytes written between the pread above and this
+         * compaction are cut away with the rest — the copytruncate
+         * trade-off, whose window is now just the compaction step: two
+         * adjacent syscalls inside one main-loop callback, affecting
+         * log forwarding only; failure reasons read the file in the
+         * death-classification callbacks, which never run concurrently
+         * with this timer. */
+        if (size > (gint64)(2 * STDERR_FORWARD_MAX)) {
+            gchar tail[STDERR_TAIL_BYTES + 1];
+            gsize tail_len = loader_cap_read_tail(c, tail);
+            gchar *rw_path;
+            gint rw_fd;
+
+            if (tail_len == 0)
+                return G_SOURCE_CONTINUE;
+            rw_path = g_strdup_printf("/proc/self/fd/%d", c->cap_fd);
+            rw_fd = open(rw_path, O_RDWR | O_CLOEXEC);
+            g_free(rw_path);
+            if (rw_fd < 0 ||
+                pwrite(rw_fd, tail, tail_len, 0) != (gssize)tail_len ||
+                ftruncate(rw_fd, (off_t)tail_len) != 0) {
+                /* cannot happen for a self-managed memfd; reported
+                 * loudly if it ever does: stop the forwarding instead
+                 * of letting the file grow unbounded */
+                g_warning("schedmgrd: cannot compact the output capture "
+                          "file of %s: %s",
+                          c->cap_strategy ? c->cap_strategy : "?",
+                          g_strerror(errno));
+                if (rw_fd >= 0)
+                    close(rw_fd);
+                loader_cap_release(c);
+                return G_SOURCE_REMOVE;
+            }
+            close(rw_fd);
+            c->cap_forwarded = (gint64)tail_len;
+        } else {
+            /* no compaction: the file keeps everything, and the forward
+             * position moves to what was just handed to the log so the
+             * next tick reads only the writes that happened since */
+            c->cap_forwarded = size;
+        }
+    }
+    return G_SOURCE_CONTINUE;
+}
+
+/* poll the confirmation state every CONFIRM_POLL_MS: a loader that
+ * enabled (and lives) confirms at the first poll past its startup, one
+ * that stays unenabled until the deadline is taken down as stuck, and
+ * one that dies inside the window is reported by its reaper */
 static gboolean loader_confirm_cb(gpointer ud)
 {
     PmObj *o = ud;
     SysLoader *c = o->priv;
     gboolean alive = c->proc && !c->wait_done;
     gboolean enabled = TRUE;
-    const gchar *reason;
 
-    c->confirm_id = 0;
+    if (!alive) {
+        /* died inside the window: the reaper armed the failure report */
+        c->confirm_id = 0;
+        return G_SOURCE_REMOVE;
+    }
     if (c->check_sched_ext) {
         gchar *state = sys_sched_ext_state();
 
         enabled = state && g_strcmp0(state, "enabled") == 0;
         g_free(state);
     }
-
-    if (alive && enabled) {
+    if (enabled) {
         gchar *strategy = c->pending;
         gchar **params = c->pending_params;
 
+        c->confirm_id = 0;
         c->pending = NULL;
         c->pending_params = NULL;
+        if (c->rolling_back) {
+            /* the relaunch of the previous strategy confirmed: the
+             * object runs that strategy again.  The operation still
+             * fails — its failure signal is emitted only after the
+             * restoration state signals, so front ends that clear a
+             * failure notice on a non-empty StrategyChanged see the
+             * restoration first and keep the notice visible. */
+            gchar *target = g_strdup(c->switch_target);
+            const gchar *old_msg = c->switch_error
+                                       ? c->switch_error->message : "?";
+            PmErrCode code = c->switch_error ? c->switch_error->code
+                                             : PM_ERR_FAILED;
+            GError *e;
+
+            g_free(o->last_ok);
+            o->last_ok = g_strdup(strategy);
+            g_strfreev(o->last_ok_params);
+            o->last_ok_params = g_strdupv(params);
+            pm_obj_set_current(o, strategy, params);   /* takes ownership */
+            pm_app_persist_state(o->app);
+            pm_obj_set_status_message(o, _("Switch to %s failed: %s; previous strategy %s is running again"),
+                                      target, old_msg, strategy);
+            e = g_error_new(PM_ERROR, code,
+                            "switch to '%s' failed: %s; previous strategy "
+                            "'%s' was restored", target, old_msg, strategy);
+            loader_op_clear(c);
+            c->busy = FALSE;
+            c->done(o->app, o, "", NULL, e, c->done_ud);
+            g_free(strategy);
+            g_free(target);
+            return G_SOURCE_REMOVE;
+        }
         c->busy = FALSE;
+        loader_op_clear(c);
         c->done(o->app, o, strategy, params, NULL, c->done_ud);
         g_free(strategy);       /* params ownership moved into done() */
         return G_SOURCE_REMOVE;
     }
 
-    if (c->proc && !c->wait_done)
-        g_subprocess_force_exit(c->proc);   /* wait_cb reports / cleans */
-    reason = !alive ? "strategy process exited before confirmation"
-                    : "sched_ext did not report 'enabled' within 2s";
-    loader_fail(o, g_error_new(PM_ERROR, PM_ERR_FAILED, "%s", reason));
+    /* the loader is alive but still not confirmed: keep polling until
+     * the deadline, then take what it printed so far into the reason
+     * and take it down */
+    if (g_get_monotonic_time() < c->confirm_deadline)
+        return G_SOURCE_CONTINUE;
+    {
+        GError *e;
+
+        c->confirm_id = 0;
+        e = loader_error_with_tail(c,
+                g_strdup_printf("sched_ext did not report 'enabled' "
+                                "within %ds", CONFIRM_MS / 1000));
+        if (c->proc && !c->wait_done)
+            g_subprocess_force_exit(c->proc);
+        loader_fail(o, e);
+    }
     return G_SOURCE_REMOVE;
 }
 
-/* unexpected death of a confirmed, running loader */
-static void loader_exited_running(PmObj *o, gboolean signaled, gint code)
-{
-    if (!(o->current && *o->current))
-        return;                 /* already reported as stopped/failed */
-    if (signaled || code != 0) {
-        gchar *reason = g_strdup_printf(
-            "strategy process exited unexpectedly (%s %d)",
-            signaled ? "killed by signal" : "exit status", code);
-
-        pm_obj_report_failure(o, o->current, reason);
-        g_free(reason);
-    } else {
-        /* clean exit: the loader stopped itself */
-        pm_obj_set_current(o, "", NULL);
-        pm_app_persist_state(o->app);
-    }
-}
-
+/* reaper of every spawned loader: classifies the exit — confirmation
+ * death, stop-phase exit, unexpected death of a running loader or clean
+ * self-exit — and routes the report accordingly */
 static void loader_wait_cb(GObject *source, GAsyncResult *res, gpointer ud)
 {
     SysWatch *w = ud;
@@ -270,18 +791,41 @@ static void loader_wait_cb(GObject *source, GAsyncResult *res, gpointer ud)
                         : g_subprocess_get_exit_status(p);
         g_clear_object(&c->proc);
 
-        if (c->confirm_id) {    /* died inside the 2s confirmation window */
+        if (c->confirm_id) {    /* died inside the confirmation window */
+            gchar *base;
+
             g_source_remove(c->confirm_id);
             c->confirm_id = 0;
-            loader_fail(o, g_error_new(PM_ERROR, PM_ERR_FAILED,
-                                       "strategy process exited before "
-                                       "confirmation (%s %d)",
-                                       signaled ? "killed by signal"
-                                                : "exit status", code));
+            base = g_strdup_printf("strategy process exited before "
+                                   "confirmation (%s %d)",
+                                   signaled ? "killed by signal"
+                                            : "exit status",
+                                   code);
+            /* the child's writes are complete by the time the
+             * death is observed: report immediately with its own last
+             * lines, no EOF wait */
+            loader_fail(o, loader_error_with_tail(c, base));
         } else if (c->busy) {
             /* stop phase: the step poll continues */
+        } else if (signaled || code != 0) {
+            gchar *base = g_strdup_printf(
+                "strategy process exited unexpectedly (%s %d)",
+                signaled ? "killed by signal" : "exit status", code);
+            GError *e = loader_error_with_tail(c, base);
+
+            /* unexpected death of a confirmed, running loader; an
+             * object that no longer records a running strategy (it was
+             * already unloaded or replaced) needs no report */
+            if (o->current && *o->current) {
+                loader_cap_release(c);
+                pm_obj_report_failure(o, o->current, e->message);
+            }
+            g_error_free(e);
         } else {
-            loader_exited_running(o, signaled, code);
+            /* clean exit: the loader stopped itself */
+            loader_cap_release(c);
+            pm_obj_set_current(o, "", NULL);
+            pm_app_persist_state(o->app);
         }
     }
     g_free(w);
@@ -300,10 +844,15 @@ static gboolean loader_adopted_watch_cb(gpointer ud)
         c->watch_id = 0;
         c->adopted_pid = 0;
         if (o->current && *o->current) {
-            pm_obj_report_failure(o, o->current,
-                                  "strategy process (adopted pid) exited "
-                                  "unexpectedly");
+            GError *e = loader_error_with_tail(
+                c, g_strdup("strategy process (adopted pid) exited "
+                            "unexpectedly"));
+
+            loader_cap_release(c);
+            pm_obj_report_failure(o, o->current, e->message);
+            g_error_free(e);
         } else {
+            loader_cap_release(c);
             pm_obj_set_current(o, "", NULL);
         }
         return G_SOURCE_REMOVE;
@@ -319,6 +868,8 @@ static void loader_spawn(PmObj *o)
     gchar *exe = loader_find_exe(o, strategy);
     GPtrArray *argv;
     SysWatch *w_new_watch;
+    GSubprocessLauncher *launcher;
+    gint cap_fd = -1, err_fd = -1, out_fd = -1;
     GError *e = NULL;
     gint i;
 
@@ -343,8 +894,58 @@ static void loader_spawn(PmObj *o)
         g_ptr_array_add(argv, g_strdup(params[i]));
     g_ptr_array_add(argv, NULL);
 
-    c->proc = g_subprocess_newv((const gchar *const *)argv->pdata,
-                                G_SUBPROCESS_FLAGS_NONE, &e);
+    /* Both stdout and stderr go into the anonymous capture file: the
+     * child receives one dup of the daemon's handle per stream, with
+     * O_APPEND set on the shared open file description (see the capture
+     * section above), so writes from the two descriptors interleave at
+     * the end of file in write order.  The daemon keeps its own handle
+     * for reading back and shrinking the file.  The dup'ed descriptors
+     * become property of the launcher; the capture fd never leaves
+     * this function's ownership. */
+    cap_fd = loader_cap_file_create(&e);
+    if (cap_fd >= 0) {
+        out_fd = fcntl(cap_fd, F_DUPFD_CLOEXEC, 0);
+
+        if (out_fd >= 0) {
+            fcntl(out_fd, F_SETFL, O_APPEND);   /* shared OFD flag */
+            err_fd = fcntl(cap_fd, F_DUPFD_CLOEXEC, 0);
+        }
+        if (out_fd < 0 || err_fd < 0) {
+            g_clear_error(&e);
+            g_set_error(&e, PM_ERROR, PM_ERR_FAILED,
+                        "cannot duplicate the output capture fd: %s",
+                        g_strerror(errno));
+            if (err_fd >= 0)
+                close(err_fd);
+            if (out_fd >= 0)
+                close(out_fd);
+            close(cap_fd);
+            cap_fd = -1;
+        }
+    }
+    if (cap_fd < 0) {
+        GError *err;
+
+        g_ptr_array_free(argv, TRUE);
+        err = g_error_new(PM_ERROR, PM_ERR_FAILED,
+                          "failed to prepare %s output capture: %s",
+                          strategy, e ? e->message : "unknown error");
+        g_clear_error(&e);
+        loader_fail(o, err);
+        return;
+    }
+    launcher = g_subprocess_launcher_new(G_SUBPROCESS_FLAGS_NONE);
+    g_subprocess_launcher_take_stdout_fd(launcher, out_fd);
+    g_subprocess_launcher_take_stderr_fd(launcher, err_fd);
+    /* A rollback spawn arrives while the stuck loader of the failed
+     * apply is still on its way out: drop the old reference here so the
+     * object is freed.  The old loader's reaper watch stays registered
+     * and classifies its callback as stale (its subprocess is no longer
+     * the current one), so the new loader is never touched by it. */
+    g_clear_object(&c->proc);
+    c->proc = g_subprocess_launcher_spawnv(
+        launcher, (const gchar *const *)argv->pdata, &e);
+    g_object_unref(launcher);   /* closes the taken fds it kept */
     g_ptr_array_free(argv, TRUE);
     c->wait_done = FALSE;
     if (!c->proc) {
@@ -352,14 +953,19 @@ static void loader_spawn(PmObj *o)
                                   "failed to spawn %s: %s", strategy,
                                   e ? e->message : "unknown error");
         g_clear_error(&e);
+        close(cap_fd);
         loader_fail(o, err);
         return;
     }
+    /* the capture file collects the loader's output (failure reasons +
+     * periodic log forwarding) and the confirmation window starts */
+    loader_cap_start(o, cap_fd, strategy);
     /* child watch: reports SIGKILL / abnormal exits while the loader
      * runs or is being stopped */
     w_new_watch = sys_watch_add(o);
     g_subprocess_wait_async(c->proc, NULL, loader_wait_cb, w_new_watch);
-    c->confirm_id = g_timeout_add(CONFIRM_MS, loader_confirm_cb, o);
+    c->confirm_deadline = g_get_monotonic_time() + CONFIRM_MS * 1000;
+    c->confirm_id = g_timeout_add(CONFIRM_POLL_MS, loader_confirm_cb, o);
 }
 
 /* the previous loader is gone (or there was none): finish the stop,
@@ -378,6 +984,9 @@ static void loader_stop_done(PmObj *o)
         g_source_remove(c->watch_id);
         c->watch_id = 0;
     }
+    /* the loader that was being stopped is gone: its capture belongs to
+     * that loader run and ends here (a follow-up spawn arms a new one) */
+    loader_cap_release(c);
 
     if (!c->pending || !*c->pending || g_strcmp0(c->pending, "none") == 0) {
         /* pure stop, or an apply of "none": both end with no loader
@@ -387,6 +996,7 @@ static void loader_stop_done(PmObj *o)
         g_strfreev(c->pending_params);
         c->pending_params = NULL;
         c->busy = FALSE;
+        loader_op_clear(c);
         c->done(o->app, o, "", NULL, NULL, c->done_ud);
         return;
     }
@@ -864,6 +1474,27 @@ static void sys_apply(PmApp *app, PmObj *o, gchar *strategy,
         c->done_ud = ud;
         c->pending = strategy;           /* takes ownership */
         c->pending_params = params;
+        g_free(c->switch_target);
+        c->switch_target =
+            (strategy && *strategy && g_strcmp0(strategy, "none") != 0)
+                ? g_strdup(strategy) : NULL;
+        /* A switch over a running loader arms the rollback target: the
+         * strategy (with its params) that ran when this operation
+         * started — not last_ok, which can name an older generation.  A
+         * CPU scheduler recorded as "unknown" was not started by this
+         * daemon: it is never signalled here, so there is nothing to
+         * relaunch and nothing that could be honestly restored. */
+        g_free(c->rollback);
+        g_strfreev(c->rollback_params);
+        c->rollback = NULL;
+        c->rollback_params = NULL;
+        c->rolling_back = FALSE;
+        g_clear_error(&c->switch_error);
+        if (c->switch_target && o->current && *o->current &&
+            g_strcmp0(o->current, "unknown") != 0) {
+            c->rollback = g_strdup(o->current);
+            c->rollback_params = g_strdupv(o->current_params);
+        }
         loader_stop_old_start(o);
         return;
     }
@@ -900,6 +1531,8 @@ static void sys_stop(PmApp *app, PmObj *o, PmDoneFn done, gpointer ud)
         c->done_ud = ud;
         c->pending = NULL;      /* pure stop */
         c->pending_params = NULL;
+        g_free(c->switch_target);
+        c->switch_target = NULL;
         loader_stop_old_start(o);
         return;
     }
@@ -1121,6 +1754,7 @@ static void sys_restore_loader(PmApp *app, PmObj *o, const gchar *strategy,
         g_strfreev(o->last_ok_params);
         o->last_ok_params = g_strdupv(params);
         c->adopted_pid = pid;
+        loader_cap_adopt(o, pid, strategy);
         loader_arm_adopted_watch(o);
         if (settled)
             settled(app, o, TRUE, settled_ud);
@@ -1186,6 +1820,7 @@ static void sys_startup(PmApp *app)
     app->cpu = pm_obj_new(app, PM_KIND_CPU, "Cpu");
     app->cpu->priv = g_new0(SysLoader, 1);
     ((SysLoader *)app->cpu->priv)->check_sched_ext = TRUE;
+    ((SysLoader *)app->cpu->priv)->cap_fd = -1;
     state = sys_sched_ext_state();
     if (!state) {
         app->cpu->available = FALSE;
@@ -1200,6 +1835,7 @@ static void sys_startup(PmApp *app)
     /* Cache: cax_* loader spawn model */
     app->cache = pm_obj_new(app, PM_KIND_CACHE, "Cache");
     app->cache->priv = g_new0(SysLoader, 1);
+    ((SysLoader *)app->cache->priv)->cap_fd = -1;
     {
         GPtrArray *cax = pm_scan_prefix_exes(app->cfg.cax_dirs, "cax_");
 
@@ -1217,6 +1853,7 @@ static void sys_startup(PmApp *app)
     /* global IO: iox_* policy domain */
     app->io = pm_obj_new(app, PM_KIND_IO, "Io");
     app->io->priv = g_new0(SysLoader, 1);
+    ((SysLoader *)app->io->priv)->cap_fd = -1;
     if (pm_kernel_has_scx_io(PM_SYSFS_ROOT)) {
         app->io->available = TRUE;
     } else {
@@ -1253,6 +1890,7 @@ static void sys_startup(PmApp *app)
             g_strfreev(app->cpu->last_ok_params);
             app->cpu->last_ok_params = g_strdupv(st.cpu_params);
             c->adopted_pid = sys_find_pid_of_loader(st.cpu_strategy);
+            loader_cap_adopt(app->cpu, c->adopted_pid, st.cpu_strategy);
             loader_arm_adopted_watch(app->cpu);
         } else {
             g_free(app->cpu->current);
@@ -1339,9 +1977,9 @@ static void sys_shutdown(PmApp *app)
 
         if (!c)
             continue;
-        /* the wait callbacks of this loader must not touch the state
-         * freed below: g_subprocess_wait cannot be cancelled, so its
-         * records are retired instead */
+        /* the wait callback of this loader must not touch the state
+         * freed below: g_subprocess_wait cannot be cancelled, so the
+         * record is retired instead and releases itself */
         sys_watch_retire(domains[i]);
         if (c->confirm_id)
             g_source_remove(c->confirm_id);
@@ -1349,12 +1987,14 @@ static void sys_shutdown(PmApp *app)
             g_source_remove(c->watch_id);
         if (c->step_id)
             g_source_remove(c->step_id);
+        loader_cap_release(c);
         /* a healthy loader keeps running across the daemon restart:
          * drop the GSubprocess reference without signalling it; state.ini
          * records what is still running so the next start adopts it */
         g_clear_object(&c->proc);
         g_free(c->pending);
         g_strfreev(c->pending_params);
+        loader_op_clear(c);
         g_free(c);
         domains[i]->priv = NULL;
     }

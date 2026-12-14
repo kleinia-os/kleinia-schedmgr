@@ -13,20 +13,20 @@ msgstr ""
 "Plural-Forms: nplurals=1; plural=0;\n"
 "X-Generator: locale/gen-translations.py\n"
 
-#: extension.js:919
+#: extension.js:924
 msgid "%d device"
 msgid_plural "%d devices"
 msgstr[0] ""
 
-#: extension.js:1082 extension.js:1085
+#: extension.js:1087 extension.js:1090
 msgid "%s — %s"
 msgstr ""
 
-#: extension.js:954
+#: extension.js:959
 msgid "%s — not available"
 msgstr ""
 
-#: extension.js:972 extension.js:1067
+#: extension.js:977 extension.js:1072
 msgid "%s: %s"
 msgstr ""
 
@@ -34,7 +34,7 @@ msgstr ""
 msgid "About"
 msgstr ""
 
-#: extension.js:1135
+#: extension.js:1140
 msgid "CPU Sched"
 msgstr ""
 
@@ -54,11 +54,11 @@ msgstr ""
 msgid "Daemon"
 msgstr ""
 
-#: extension.js:1137
+#: extension.js:1142
 msgid "Disk I/O"
 msgstr ""
 
-#: extension.js:1140
+#: extension.js:1145
 msgid "EEVDF · kernel default"
 msgstr ""
 
@@ -66,23 +66,23 @@ msgstr ""
 msgid "Extension"
 msgstr ""
 
-#: extension.js:908
+#: extension.js:913
 msgid "Global IO: %s"
 msgstr ""
 
-#: extension.js:912
+#: extension.js:917
 msgid "Global IO: none"
 msgstr ""
 
-#: extension.js:906
+#: extension.js:911
 msgid "IO policy not available"
 msgstr ""
 
-#: extension.js:545 extension.js:784
+#: extension.js:545 extension.js:789
 msgid "Open SchedMgr"
 msgstr ""
 
-#: extension.js:1136
+#: extension.js:1141
 msgid "Page Cache"
 msgstr ""
 
@@ -106,7 +106,7 @@ msgstr ""
 msgid "io.kleinia.SchedMgr on the selected bus"
 msgstr ""
 
-#: extension.js:705 extension.js:1009 extension.js:1083
+#: extension.js:710 extension.js:1014 extension.js:1088
 msgid "not available"
 msgstr ""
 
@@ -114,10 +114,10 @@ msgstr ""
 msgid "schedmgr@kleinia.io — Kleinia policy manager"
 msgstr ""
 
-#: extension.js:542 extension.js:609 extension.js:611 extension.js:775 extension.js:780 extension.js:786 extension.js:856 extension.js:857
+#: extension.js:542 extension.js:609 extension.js:611 extension.js:780 extension.js:785 extension.js:791 extension.js:861 extension.js:862
 msgid "service offline"
 msgstr ""
 
-#: extension.js:569 extension.js:645 extension.js:811 extension.js:877 extension.js:973
+#: extension.js:569 extension.js:645 extension.js:816 extension.js:882 extension.js:978
 msgid "strategy failed"
 msgstr ""
