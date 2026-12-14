@@ -21,6 +21,17 @@ RestartSec=2
 # /var/lib/kleinia/schedmgr before the ProtectSystem=strict sandbox is
 # set up: inside the sandbox the daemon cannot create it itself.
 StateDirectory=kleinia/schedmgr
+# scx_* loaders that expose statistics start a stats server on the
+# fixed socket path /var/run/scx/root/stats: on start they create the
+# directory, remove a stale socket left by an earlier loader and bind a
+# new one, and exit when any step fails. ProtectSystem=strict below
+# leaves /run read-only inside the sandbox, so the directory is
+# declared here for the same reason as StateDirectory above: systemd
+# creates it before the sandbox is set up and it stays writable inside.
+# It is preserved because KillMode=process below leaves loaders (and
+# their bound socket) running past the daemon that spawned them.
+RuntimeDirectory=scx
+RuntimeDirectoryPreserve=yes
 ProtectSystem=strict
 ReadWritePaths=/var/lib/kleinia/schedmgr /sys
 ProtectHome=read-only
