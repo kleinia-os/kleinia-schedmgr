@@ -456,6 +456,7 @@ def run_contract(tmpdir, repo, bus_address, broker):
         good_pid_file = os.path.join(tmpdir, "good.pid")
         hb2_pid_file = os.path.join(tmpdir, "hb2.pid")
         good2_pid_file = os.path.join(tmpdir, "good2.pid")
+        transient_pid_file = os.path.join(tmpdir, "transient.pid")
         se_state = os.path.join(tmpdir, "fakesys", "kernel", "sched_ext",
                                 "state")
         write_stub(bin_dir, "scx_utfbad", '''import os, sys
@@ -968,8 +969,11 @@ while True:
               str(val))
 
         # 瞬态：enable_seq 先自增（state 尚未 enabled），隔一个轮询
-        # 周期后 enabled 出现 → 必须确认成功，不得误判为卸载
-        write_stub(bin_dir, "scx_transient", '''import os, sys, time
+        # 周期后 enabled 出现 → 必须确认成功，不得误判为卸载。桩一直
+        # 活到被停止：结论不能取决于确认轮询与子进程回收谁先到
+        write_stub(bin_dir, "scx_transient", '''import os, signal, sys, time
+with open(%r, "w") as f:
+    f.write(str(os.getpid()) + "\\n")
 time.sleep(0.1)
 with open(%r, "w") as f:
     f.write("1\\n")
@@ -980,7 +984,7 @@ signal.signal(signal.SIGINT, lambda *a: sys.exit(0))
 signal.signal(signal.SIGTERM, lambda *a: sys.exit(0))
 while True:
     time.sleep(0.2)
-''' % (seq_file, se_file))
+''' % (transient_pid_file, seq_file, se_file))
         with open(se_file, "w") as f:
             f.write("disabled\\n")
         ok, _, msg = call(conn, BUS_NAME, CPU_PATH, "io.kleinia.Sched1",
@@ -993,6 +997,25 @@ while True:
                             GLib.Variant("(ss)", ("io.kleinia.Sched1",
                                                   "CurrentStrategy")))
         check("瞬态用例最终在运行", ok and val[0] == "scx_transient",
+              str(val))
+        with open(transient_pid_file) as f:
+            transient_pid = int(f.read().strip())
+        stub_pids.append(transient_pid)
+        # 给子进程回收留出一个窗口：桩若在确认那一刻其实已经退出，
+        # 守护进程会在这段时间里上报失败并把它回收；僵尸状态不算存活
+        time.sleep(0.5)
+        alive = False
+        try:
+            with open("/proc/%d/stat" % transient_pid) as f:
+                alive = f.read().rsplit(")", 1)[1].split()[0] != "Z"
+        except FileNotFoundError:
+            pass
+        check("瞬态用例确认后加载器仍在运行", alive, str(transient_pid))
+        ok, val, msg = call(conn, BUS_NAME, CPU_PATH,
+                            "org.freedesktop.DBus.Properties", "Get",
+                            GLib.Variant("(ss)", ("io.kleinia.Sched1",
+                                                  "CurrentStrategy")))
+        check("瞬态用例确认后状态保持为运行", ok and val[0] == "scx_transient",
               str(val))
         ok, _, msg = call(conn, BUS_NAME, CPU_PATH, "io.kleinia.Sched1",
                           "StopStrategy", None, 20000)
