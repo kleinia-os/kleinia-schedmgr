@@ -34,14 +34,14 @@ mock 侧状态（``io.kleinia.Mock1.DumpState``）、无障碍角色与名称（
 读 AT-SPI 上下文，读不到时用 ``update_property`` 的记录与控件文案回退；
 GTK 自己生成的关闭按钮不计入）、以及逐标签的测量溢出。
 
-导航按 ``AdwNavigationView.replace_with()`` 的单页替换语义断言：进资源页
-后可见页就是该页，1000×700 下内容区没有返回箭头，“回概览”靠激活侧栏的
-概览项；折叠（640×480）时返回侧栏的按钮由 ``AdwNavigationSplitView``
-自己给，不在断言范围内。
+导航按 ``AdwNavigationView.replace()`` 的单页替换语义断言：进资源页后可见
+页就是该页、内容栈始终只有一层，1000×700 下资源页与概览页都没有返回箭头，
+“回概览”靠激活侧栏的概览项；折叠（640×480）时返回侧栏的按钮由
+``AdwNavigationSplitView`` 自己给，不在断言范围内。
 
-``refresh_page()`` 是绕行：切换成功后页面停在“在途”外观（转圈、卡片与
-「停用」都消失）直到下一条域属性变化，见汇报里的 bug；注入一次
-LastChangedAt 变化把界面带出来，后面的步骤才有可断言的控件。
+策略卡是 ``GtkToggleButton.card``（无障碍角色复选框），点按即切换，当前
+策略的那张保持按下。``action-done`` / ``action-error`` 之后页面按客户端状态
+重建，切换一完成“在途”外观就消失，断言直接读重建后的控件。
 
 期望文案一律经 ``i18n._()`` / ``i18n.daemon_()`` 取得，守护进程给的元数据
 （策略名、说明、分组、域标题）走 daemon 域，因此同一套断言在 C 与
@@ -108,6 +108,7 @@ MOCK_OWNER = ""
 TOASTS = []
 DIALOGS = []
 ACCESSIBLE_LABELS = {}
+ACCESSIBLE_DESCRIPTIONS = {}
 ACCESSIBLE_ROLES = {}
 CLIPBOARD = {}
 
@@ -162,6 +163,19 @@ def label_texts(root, css_class):
 def buttons_with_label(root, label):
     return [widget for widget in walk(root)
             if isinstance(widget, Gtk.Button) and widget.get_label() == label]
+
+
+def cards(root):
+    """资源页的策略卡：``GtkToggleButton`` 且带 ``card`` 样式。"""
+    return [widget for widget in walk(root)
+            if isinstance(widget, Gtk.ToggleButton)
+            and widget.has_css_class("card")]
+
+
+def bounds(widget, relative_to):
+    """``widget`` 相对 ``relative_to`` 的矩形；取不到时返回 ``None``。"""
+    ok, rect = widget.compute_bounds(relative_to)
+    return rect if ok else None
 
 
 def page_content(page):
@@ -346,8 +360,9 @@ def accessible_name(widget):
     return widget.get_tooltip_text() or ""
 
 
-A11Y_TYPES = (Gtk.Button, Gtk.CheckButton, Gtk.Switch, Gtk.DropDown,
-              Gtk.SearchEntry, Gtk.Entry, Adw.EntryRow, Gtk.MenuButton)
+A11Y_TYPES = (Gtk.Button, Gtk.ToggleButton, Gtk.CheckButton, Gtk.Switch,
+              Gtk.DropDown, Gtk.SearchEntry, Gtk.Entry, Adw.EntryRow,
+              Gtk.MenuButton)
 
 
 def accessibility_gaps(root):
@@ -461,16 +476,6 @@ def poke_owner(event, argument=""):
     CONN.call_sync(MOCK_OWNER, ROOT_PATH, MOCK_SERVICE, "PokeEvent",
                    GLib.Variant("(ss)", (event, argument)), None,
                    Gio.DBusCallFlags.NONE, -1, None)
-
-
-def refresh_page(kind):
-    """让页面按最新的客户端状态重建。
-
-    成功切换后页面停在“在途”外观（转圈、卡片与「停用」都消失）直到下一条
-    域属性变化——见汇报里的 bug。这条注入只改 LastChangedAt，用来把界面从
-    那个状态里带出来，后面的步骤才有可断言的控件。
-    """
-    poke("set-last-changed", "%s 5" % kind)
 
 
 def mock_state():
@@ -686,6 +691,12 @@ def steps_connecting():
               bool(spinners) and bool(loading) and elapsed >= 250,
               (content.get_visible_child_name(), len(spinners), len(loading),
                round(elapsed), WIN.client.connection))
+        spinner = content._spinner
+        check("连接中：转圈是 42×42 的正方形",
+              spinner.get_size_request() == (42, 42)
+              and spinner.get_width() == 42 and spinner.get_height() == 42,
+              (spinner.get_size_request(), spinner.get_width(),
+               spinner.get_height()))
 
     def own_then_release():
         name_id = Gio.bus_own_name_on_connection(
@@ -798,6 +809,22 @@ def steps_structure():
         check("内容页头标题 = 页名",
               header_title(visible_page()) == _("Overview"),
               header_title(visible_page()))
+        sidebar = WIN._split.get_sidebar()
+        check("侧栏宽 268", abs(sidebar.get_width() - 268) <= 1,
+              (sidebar.get_width(), WIN.get_width(),
+               WIN._split.get_sidebar_width_fraction()))
+        header = sidebar.get_parent().get_first_child()
+        title = [label for label in widgets(header, Gtk.Label)
+                 if label.get_text() == _("Sched Manager")]
+        menu = [button for button in widgets(header, Gtk.MenuButton)]
+        title_rect = bounds(title[0], header) if title else None
+        menu_rect = bounds(menu[0], header) if menu else None
+        check("侧栏头栏的应用名靠左、汉堡菜单在右端",
+              title_rect is not None and 0 <= title_rect.origin.x <= 24
+              and menu_rect is not None
+              and menu_rect.origin.x > header.get_width() * 0.6,
+              (title_rect and (title_rect.origin.x, title_rect.size.width),
+               menu_rect and menu_rect.origin.x, header.get_width()))
 
     def overview_content():
         content = body(WIN._overview)
@@ -834,14 +861,22 @@ def steps_structure():
                   texts[:3] == expected, (texts[:3], expected))
             preview = [button for button in widgets(row, Gtk.Button)
                        if button.get_label() is None]
-            check("概览行 %s：示意图按钮 216×98" % entry.title,
+            diagram = diagram_widgets(preview[0]) if preview else []
+            check("概览行 %s：示意图按钮请求 216×98，绘制区 200×78"
+                  % entry.title,
                   len(preview) == 1
-                  and preview[0].get_width() == 216
-                  and preview[0].get_height() == 98,
-                  (preview[0].get_width(), preview[0].get_height(),
-                   preview[0].get_size_request(), WIN.get_width(),
-                   WIN._split.get_sidebar_width_fraction(),
-                   row.get_width()) if preview else None)
+                  and preview[0].get_size_request() == (216, 98)
+                  and len(diagram) == 1
+                  and diagram[0].get_width() == 200
+                  and diagram[0].get_height() == 78,
+                  (preview and preview[0].get_size_request(),
+                   preview and (preview[0].get_width(),
+                                preview[0].get_height()),
+                   [widget.get_width() for widget in diagram]))
+            check("概览行 %s：行高 134/135" % entry.title,
+                  row.get_height() in (134, 135),
+                  (row.get_height(),
+                   preview and preview[0].get_height()))
             change = buttons_with_label(row, _("Change"))
             check("概览行 %s：「更换」是 GtkButton，带 PopoverMenu，不是 MenuButton"
                   % entry.title,
@@ -870,26 +905,24 @@ def steps_navigation():
         preview.emit("clicked")
 
     def back_affordance():
-        """内容区单页时不该有返回箭头；栈里有两页（push 模型）时才有。"""
+        """内容区只有一页时没有返回箭头；宽窗口下资源页不该有返回按钮。"""
         stack = WIN._nav.get_navigation_stack()
         depth = stack.get_n_items()
         back = [widget for widget in widgets(visible_page(), Gtk.Button)
                 if widget.get_icon_name() == "go-previous-symbolic"
                 and widget.get_visible() and widget.get_mapped()]
-        if depth > 1:
-            check("内容栈两层时页头有返回箭头（push 模型）", bool(back), depth)
-        else:
-            check("1000×700 下资源页没有返回箭头（单页替换）", not back,
-                  [widget.get_icon_name() for widget in
-                   widgets(visible_page(), Gtk.Button)])
+        check("内容栈始终只有一层（replace 单页替换）", depth == 1, depth)
+        check("1000×700 下资源页没有返回箭头", not back,
+              [widget.get_icon_name() for widget in
+               widgets(visible_page(), Gtk.Button)])
 
-    def pushed():
+    def replaced():
         target = WIN.page_for(domain("cpu"))
         check("点示意图按钮 → 内容区换成资源页",
               visible_page() is target,
               (WIN._nav.get_navigation_stack().get_n_items(),
                visible_page().get_title()))
-        check("push 的资源页是 CPU 页",
+        check("内容区就是 CPU 页",
               visible_page().get_title() == daemon_("CPU")
               and header_title(visible_page()) == daemon_("CPU"),
               visible_page().get_title())
@@ -958,7 +991,7 @@ def steps_navigation():
     wait_for("预览按钮打开 CPU 页",
              lambda: visible_page().get_title() == daemon_("CPU"))
     wait_settle("CPU 页")
-    step(0, pushed)
+    step(0, replaced)
     step(0, back_affordance)
     step(0, back_to_overview)
     wait_for("侧栏概览项回到概览页", lambda: visible_page() is WIN._root)
@@ -1000,8 +1033,13 @@ def steps_resource_structure():
                       "programs compete fairly.")
               in [label.get_text() for label in widgets(content, Gtk.Label)],
               [label.get_text()[:30] for label in widgets(content, Gtk.Label)][:6])
-        check("CPU 页：「停用」按钮",
-              len(buttons_with_label(content, _("Stop"))) == 1)
+        stop = buttons_with_label(content, _("Stop"))
+        height = (stop[0].measure(Gtk.Orientation.VERTICAL, -1)[0]
+                  if stop else None)
+        check("CPU 页：「停用」是只改圆角的 stop-pill、最小高 34（不是 pill 的 44）",
+              len(stop) == 1 and stop[0].has_css_class("stop-pill")
+              and not stop[0].has_css_class("pill") and height == 34,
+              (len(stop), stop and list(stop[0].get_css_classes()), height))
         more = [button for button in widgets(content, Gtk.Button)
                 if button.get_icon_name() == "view-more-symbolic"]
         check("CPU 页：更多操作是 GtkButton（图标 view-more-symbolic）",
@@ -1013,8 +1051,8 @@ def steps_resource_structure():
               more and accessible_name(more[0]))
         heading = [label.get_text() for label in walk(content)
                    if isinstance(label, Gtk.Label)
-                   and "heading" in label.get_css_classes()]
-        check("CPU 页：「更换策略」栏标题",
+                   and "title-2" in label.get_css_classes()]
+        check("CPU 页：「更换策略」栏标题是 title-2",
               _("Change policy") in heading, heading[:3])
         expected_count = _n("%d policy; click to switch, undo any time",
                             "%d policies; click to switch, undo any time",
@@ -1038,19 +1076,81 @@ def steps_resource_structure():
               sections[0][1] == "" and sections[1][1] == ""
               and sections[3][1] == "",
               [description for _name, description in sections])
-        cards = widgets(content, Gtk.CheckButton)
-        check("CPU 页：卡片 GtkCheckButton 数 = 策略数",
-              len(cards) == count, (len(cards), count))
-        active = [card for card in cards if card.get_active()]
-        check("CPU 页：当前项 active 且只有一张卡选中",
+        view = visible_content()
+        column = view._diagram_column
+        frame = view._diagram.get_parent()
+        frame_rect = bounds(frame, column)
+        caption_rect = bounds(view._caption, column)
+        check("CPU 页：顶部区示意图框 380×168",
+              view._diagram.get_width() == 380
+              and view._diagram.get_height() == 168
+              and frame_rect is not None
+              and frame_rect.size.width == 380
+              and frame_rect.size.height == 168,
+              (view._diagram.get_width(), view._diagram.get_height(),
+               frame_rect and (frame_rect.size.width, frame_rect.size.height)))
+        check("CPU 页：图注在示意图框下 12",
+              frame_rect is not None and caption_rect is not None
+              and abs(caption_rect.origin.y
+                      - (frame_rect.origin.y + frame_rect.size.height)
+                      - 12) <= 1,
+              (frame_rect and (frame_rect.origin.y, frame_rect.size.height),
+               caption_rect and caption_rect.origin.y))
+        current_row = view._content.get_first_child()
+        check("CPU 页：左列相对顶部区垂直居中",
+              isinstance(current_row, Gtk.Box)
+              and current_row.get_orientation() == Gtk.Orientation.HORIZONTAL
+              and current_row.get_spacing() == 36
+              and current_row.get_first_child().get_valign() == Gtk.Align.CENTER,
+              (current_row.get_spacing(),
+               current_row.get_first_child().get_valign().value_nick))
+        following = current_row.get_next_sibling()
+        check("CPU 页：顶部区与「更换策略」之间有分隔线",
+              isinstance(following, Gtk.Separator)
+              and not isinstance(following.get_next_sibling(), Gtk.Separator),
+              GObject.type_name(following.__gtype__))
+        found = cards(content)
+        check("CPU 页：策略卡是 GtkToggleButton.card，数 = 策略数",
+              len(found) == count, (len(found), count))
+        active = [card for card in found if card.get_active()]
+        check("CPU 页：当前项按下且只有一张卡选中",
               len(active) == 1, len(active))
         check("CPU 页：选中的卡片是当前策略",
               bool(active) and accessible_name(active[0]).startswith(
                   daemon_("System agents first")),
               active and accessible_name(active[0])[:40])
+        check("CPU 页：卡片的无障碍角色是复选框、名称与说明取策略元数据",
+              bool(found)
+              and all(card.get_accessible_role() == Gtk.AccessibleRole.CHECKBOX
+                      for card in found)
+              and accessible_name(found[0]) == daemon_("System agents first")
+              and ACCESSIBLE_DESCRIPTIONS.get(found[0])
+              == daemon_("System agents get more CPU; app agents and ordinary "
+                         "programs compete fairly."),
+              (found and found[0].get_accessible_role().value_nick,
+               found and accessible_name(found[0]),
+               found and ACCESSIBLE_DESCRIPTIONS.get(found[0])))
+        marks = [(card, image) for card in found for image in walk(card)
+                 if isinstance(image, Gtk.Image)
+                 and image.get_icon_name() == "object-select-symbolic"]
+        check("CPU 页：对勾只画在当前策略卡的标题行右端",
+              len(marks) == 1 and bool(active) and marks[0][0] is active[0],
+              [accessible_name(card) for card, _image in marks])
+        flows = widgets(content, Gtk.FlowBox)
+        check("CPU 页：卡片栅格三列、列间距 12",
+              bool(flows)
+              and all(flow.get_max_children_per_line() == 3
+                      and flow.get_column_spacing() == 12 for flow in flows),
+              [(flow.get_max_children_per_line(), flow.get_column_spacing())
+               for flow in flows])
+        diagrams = [diagram for card in found for diagram in walk(card)
+                    if GObject.type_name(diagram.__gtype__) == "SchedMgrDiagram"]
+        check("CPU 页：卡片里的示意图固定 81 高",
+              bool(diagrams) and all(diagram.get_height() == 81
+                                     for diagram in diagrams),
+              [diagram.get_height() for diagram in diagrams][:5])
         check("CPU 页：策略数 > 6 时给出搜索框与用途下拉",
-              visible_content()._search.get_visible()
-              and visible_content()._purpose_dd.get_visible())
+              view._search.get_visible() and view._purpose_dd.get_visible())
 
     def focus_search():
         content = visible_content()
@@ -1065,10 +1165,9 @@ def steps_resource_structure():
 
     def filtered():
         content = visible_content()
-        cards = [card for card in widgets(content, Gtk.CheckButton)]
+        found = cards(content)
         check("搜索文本过滤生效（只留命中的策略）",
-              len(cards) == 1, len(cards))
-        content = visible_content()
+              len(found) == 1, len(found))
         content._search.set_text("zzzz no hit")
 
     def no_hit():
@@ -1087,9 +1186,9 @@ def steps_resource_structure():
     def cleared():
         content = visible_content()
         count = len(domain("cpu").strategies)
-        cards = widgets(content, Gtk.CheckButton)
+        found = cards(content)
         check("清除条件后全部卡片回来",
-              len(cards) == count, (len(cards), count))
+              len(found) == count, (len(found), count))
 
     step(0, open_cpu)
     wait_for("打开 CPU 页", lambda: visible_page().get_title() == daemon_("CPU"))
@@ -1098,15 +1197,14 @@ def steps_resource_structure():
     step(0, focus_search)
     step(0, filter_works)
     wait_for("搜索过滤到一张卡片",
-             lambda: len(widgets(visible_content(), Gtk.CheckButton)) == 1)
+             lambda: len(cards(visible_content())) == 1)
     step(0, filtered)
     wait_for("搜索无结果状态页",
              lambda: any(page.get_title() == _("No policies found")
                          for page in widgets(visible_content(),
                                              Adw.StatusPage)))
     step(100, no_hit)
-    wait_for("清除条件后卡片恢复",
-             lambda: len(widgets(visible_content(), Gtk.CheckButton)) > 1)
+    wait_for("清除条件后卡片恢复", lambda: len(cards(visible_content())) > 1)
     step(0, cleared)
 
 
@@ -1116,11 +1214,11 @@ def steps_resource_structure():
 def steps_interactions():
     def pick_card():
         content = visible_content()
-        cards = [card for card in widgets(content, Gtk.CheckButton)
+        found = [card for card in cards(content)
                  if accessible_name(card).startswith(daemon_("Interactive first"))]
-        check("CPU 页：找到目标策略的卡片", len(cards) == 1, len(cards))
-        if cards:
-            cards[0].set_active(True)
+        check("CPU 页：找到目标策略的卡片", len(found) == 1, len(found))
+        if found:
+            found[0].set_active(True)
 
     def card_applied():
         entry = domain("cpu")
@@ -1139,21 +1237,24 @@ def steps_interactions():
 
     def apply_finished_page():
         content = body(visible_content())
-        check("切换完成后资源页恢复（「停用」按钮回来）",
-              buttons_with_label(content, _("Stop")),
-              ([button.get_label() for button in widgets(content, Gtk.Button)],
-               len(widgets(content, Adw.Spinner))))
-        refresh_page("cpu")
+        shown = [spinner for spinner in widgets(content, Adw.Spinner)
+                 if spinner.get_mapped()]
+        check("切换完成后：进行中的转圈消失、卡片恢复敏感",
+              not shown and all(card.get_sensitive() for card in cards(content)),
+              (len(shown),
+               [card.get_sensitive() for card in cards(content)][:4]))
+        check("切换完成后「停用」按钮回来",
+              len(buttons_with_label(content, _("Stop"))) == 1,
+              [button.get_label() for button in widgets(content, Gtk.Button)])
 
     def undone():
         entry = domain("cpu")
         check("撤销回到 previous 策略", entry.current == "scx_agent",
               entry.current)
+        found = cards(visible_content())
         check("撤销后页面选中项跟随",
-              [card.get_active() for card in
-               widgets(visible_content(), Gtk.CheckButton)].count(True) == 1,
-              [card.get_active() for card in
-               widgets(visible_content(), Gtk.CheckButton)].count(True))
+              [card.get_active() for card in found].count(True) == 1,
+              [card.get_active() for card in found].count(True))
         dismiss_toasts()
         WIN.navigate_overview()
 
@@ -1208,7 +1309,6 @@ def steps_interactions():
                                           daemon_("Fewer stalls"))
               in toast_titles(), toast_titles()[-1:])
         dismiss_toasts()
-        refresh_page("cpu")
         WIN.navigate_to("cpu")
 
     def stop_strategy():
@@ -1318,7 +1418,6 @@ def steps_interactions():
         check("保存 → Toast「已保存并重新启动」",
               _("Saved and restarted") in toast_titles(), toast_titles()[-1:])
         dismiss_toasts()
-        refresh_page("cpu")
 
     def copy_command():
         content = visible_content()
@@ -1346,11 +1445,11 @@ def steps_interactions():
     step(100, card_applied)
     wait_for("撤销后回到 previous", lambda: domain("cpu").current == "scx_agent")
     wait_for("撤销后页面选中项跟随",
-             lambda: [accessible_name(card) for card in
-                      widgets(body(visible_content()), Gtk.CheckButton)
+             lambda: [accessible_name(card)
+                      for card in cards(body(visible_content()))
                       if card.get_active()]
-             == [accessible_name(card) for card in
-                 widgets(body(visible_content()), Gtk.CheckButton)
+             == [accessible_name(card)
+                 for card in cards(body(visible_content()))
                  if accessible_name(card).startswith(
                      daemon_("System agents first"))])
     step(100, apply_finished_page)
@@ -1373,7 +1472,6 @@ def steps_interactions():
              lambda: all(buttons_with_label(row, _("Change"))
                          for row in widgets(body(WIN._overview), Gtk.ListBoxRow)),
              timeout_ms=2000)
-    step(0, lambda: refresh_page("cpu"))
     wait_for("概览行全部给出「更换」按钮",
              lambda: not WIN.client.pending
              and len([button for row in widgets(body(WIN._overview),
@@ -1407,7 +1505,6 @@ def steps_interactions():
              % (daemon_("CPU"), daemon_("System default")) in toast_titles())
     step(100, stopped)
     wait_for("重新应用 scx_agent", lambda: domain("cpu").current == "scx_agent")
-    step(200, lambda: refresh_page("cpu"))
     wait_for("再次运行后页面恢复",
              lambda: buttons_with_label(body(visible_content()), _("Stop")))
     wait_settle("CPU 页（运行中）")
@@ -1423,7 +1520,6 @@ def steps_interactions():
     step(100, restored)
     wait_for("准备：再次运行 scx_agent",
              lambda: domain("cpu").current == "scx_agent")
-    step(200, lambda: refresh_page("cpu"))
     wait_for("参数前页面恢复",
              lambda: buttons_with_label(body(visible_content()), _("Stop")))
     wait_settle("CPU 页（参数前）")
@@ -1738,17 +1834,41 @@ def steps_unavailable():
               pages and pages[0].get_title()
               == _("This kernel can't change the %s policy") % daemon_("CPU"),
               pages and pages[0].get_title())
-        check("CPU 不可用：说明取守护进程的 StatusMessage",
-              pages and pages[0].get_description()
-              and daemon_("simulated unavailability")
-              in pages[0].get_description(),
-              pages and pages[0].get_description())
+        expected = _("%s. The fair default scheduler stays in use; page "
+                     "cache and disk policies are not affected.") % daemon_(
+                         "sched_ext is not enabled in this kernel")
+        check("CPU 不可用：说明取守护进程文案并补一句影响范围",
+              pages and pages[0].get_description() == expected,
+              (pages and pages[0].get_description(), expected))
         WIN.navigate_overview()
 
     def overview_without_cpu():
         content = body(WIN._overview)
         rows = widgets(content, Gtk.ListBoxRow)
-        check("CPU 不可用：概览里 CPU 行消失", len(rows) == 2, len(rows))
+        check("CPU 不可用：概览保留 CPU 所在的行（仍是三行）",
+              len(rows) == 3, len(rows))
+        if len(rows) != 3:
+            return
+        cpu_row = rows[0]
+        labels = [label.get_text() for label in widgets(cpu_row, Gtk.Label)]
+        check("CPU 不可用：行里域名仍是 CPU、策略名写「系统默认」",
+              labels[:2] == [daemon_("CPU"), _("System default")], labels[:3])
+        check("CPU 不可用：行说明是固定的 sched_ext 文案",
+              labels[2:3] == [_("sched_ext is not enabled on this kernel; "
+                                "policies cannot be changed yet.")],
+              labels[2:3])
+        check("CPU 不可用：行里没有「更换」按钮",
+              not buttons_with_label(cpu_row, _("Change")),
+              [button.get_label() for button in widgets(cpu_row, Gtk.Button)])
+        preview = [button for button in widgets(cpu_row, Gtk.Button)
+                   if button.get_label() is None]
+        check("CPU 不可用：示意图框保留（画系统默认的图）",
+              len(preview) == 1 and len(diagram_widgets(preview[0])) == 1,
+              preview and [GObject.type_name(widget.__gtype__)
+                           for widget in widgets(preview[0], Gtk.Widget)])
+        check("CPU 不可用：侧栏该域的尾部值显示「系统默认」",
+              sidebar_value(sidebar_items()[1]) == _("System default"),
+              sidebar_value(sidebar_items()[1]))
         subtitle = first_label(content, "body")
         expected = _("%s use the system default.") % daemon_("CPU")
         check("CPU 不可用：概览副标题列出 CPU 使用系统默认",
@@ -1757,7 +1877,7 @@ def steps_unavailable():
         headline = first_label(content, "title-1")
         expected_headline = _n("%d resource class switched policy",
                                "%d resource classes switched policy", 2) % 2
-        check("CPU 不可用：概览大标题计两资源类",
+        check("CPU 不可用：概览大标题只计仍在运行的两资源类",
               headline is not None and headline.get_text() == expected_headline,
               headline and headline.get_text())
 
@@ -1791,6 +1911,7 @@ def steps_unavailable():
 # ---------------------------------------------------------------------------
 def steps_failure():
     def fail_apply():
+        INTERACT["toasts"] = len(TOASTS)
         poke("fail-next", "scx_lavd")
         WIN.apply_policy(CPU_PATH, "scx_lavd")
 
@@ -1810,6 +1931,8 @@ def steps_failure():
                   for banner in widgets(visible_page(), Adw.Banner)))
         check("失败后策略保持原样", domain("cpu").current == "scx_agent",
               domain("cpu").current)
+        check("失败只走横幅与「详情」，不再弹 Toast",
+              len(TOASTS) == INTERACT.get("toasts"), toast_titles()[-2:])
         banner = [banner for banner in widgets(visible_page(), Adw.Banner)
                   if banner.get_revealed() and banner.get_button_label()
                   == _("Details")]
@@ -1877,8 +2000,7 @@ def steps_small_catalog():
               not content._purpose_dd.get_visible(),
               content._purpose_dd.get_visible())
         check("策略数 ≤ 6 时卡片数 = 策略数",
-              len(widgets(content, Gtk.CheckButton)) == 2,
-              len(widgets(content, Gtk.CheckButton)))
+              len(cards(content)) == 2, len(cards(content)))
         check("小目录页的页头标题是域标题",
               header_title(visible_page()) == daemon_("GPU"),
               header_title(visible_page()))
@@ -2130,6 +2252,8 @@ def install_accessible_recorder():
         for prop, value in zip(properties, values):
             if prop == Gtk.AccessibleProperty.LABEL:
                 ACCESSIBLE_LABELS.setdefault(widget, value)
+            elif prop == Gtk.AccessibleProperty.DESCRIPTION:
+                ACCESSIBLE_DESCRIPTIONS.setdefault(widget, value)
         return original(widget, properties, values)
 
     Gtk.Widget.update_property = update_property
