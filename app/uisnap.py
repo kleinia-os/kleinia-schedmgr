@@ -38,7 +38,6 @@
 
 import argparse
 import hashlib
-import importlib.util
 import json
 import os
 import shutil
@@ -67,13 +66,7 @@ from gi.repository import (  # noqa: E402
 
 import i18n  # noqa: E402,F401  （gettext 初始化：先于窗口模块）
 
-# schedmgr-client.py 的文件名带连字符，无法直接 import；先以常规模块名
-# 装入 sys.modules，window.py 的 `import schedmgr_client` 才会命中同一对象。
-_spec = importlib.util.spec_from_file_location(
-    "schedmgr_client", os.path.join(HERE, "schedmgr-client.py"))
-schedmgr_client = importlib.util.module_from_spec(_spec)
-sys.modules["schedmgr_client"] = schedmgr_client
-_spec.loader.exec_module(schedmgr_client)
+import schedmgr_client  # noqa: E402
 
 import window as window_mod  # noqa: E402
 
@@ -412,6 +405,7 @@ class SnapshotRun:
         self.out_dir = args.out
         self.width = args.width
         self.height = args.height
+        self.font = args.font
         self.requested = list(args.states)
         self.skipped = {}
         self.done = []
@@ -431,6 +425,8 @@ class SnapshotRun:
         payload = {
             "locale": os.environ.get("LANG", ""),
             "theme": self.theme,
+            "font": Gtk.Settings.get_default().get_property("gtk-font-name"),
+            "dpi": Gtk.Settings.get_default().get_property("gtk-xft-dpi"),
             "width": self.width,
             "height": self.height,
             "page": page,
@@ -452,6 +448,8 @@ class SnapshotRun:
         payload = {
             "locale": os.environ.get("LANG", ""),
             "theme": self.theme,
+            "font": Gtk.Settings.get_default().get_property("gtk-font-name"),
+            "dpi": Gtk.Settings.get_default().get_property("gtk-xft-dpi"),
             "width": self.width,
             "height": self.height,
             "page": page,
@@ -558,6 +556,8 @@ class SnapshotRun:
         scheme = (Adw.ColorScheme.FORCE_DARK if self.theme == "dark"
                   else Adw.ColorScheme.FORCE_LIGHT)
         Adw.StyleManager.get_default().set_color_scheme(scheme)
+        if self.font:
+            Gtk.Settings.get_default().set_property("gtk-font-name", self.font)
         self.window = window_mod.SchedMgrWindow(self.app, Gio.BusType.SESSION)
         self.app.add_window(self.window)
         self.window.client.connect("ready", self._on_ready)
@@ -767,6 +767,8 @@ def parse_args(argv):
                         help="pages to enumerate with --states all")
     parser.add_argument("--states", default="overview.default",
                         help="comma-separated <page>.<state> list or 'all'")
+    parser.add_argument("--font", default=None,
+                        help="GTK font for the render, e.g. 'Inter Tight 11'")
     parser.add_argument("--all", action="store_true",
                         help="shortcut for --states all")
     args = parser.parse_args(argv)

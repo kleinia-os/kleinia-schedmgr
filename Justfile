@@ -59,8 +59,8 @@ test: build
 # recorded as skipped.
 snapshots: build
 	rm -rf build-out/snapshots
-	cd app && GDK_BACKEND=x11 LANG=zh_CN.UTF-8 xvfb-run -a -s "-screen 0 1920x1080x24" python3 -I uisnap.py --all --theme both --out ../build-out/snapshots/zh_CN
-	cd app && GDK_BACKEND=x11 LANG=C.UTF-8 xvfb-run -a -s "-screen 0 1920x1080x24" python3 -I uisnap.py --all --out ../build-out/snapshots/C
+	cd app && GDK_BACKEND=x11 LANG=zh_CN.UTF-8 xvfb-run -a -s "-screen 0 1920x1080x24 -dpi 96" python3 -I uisnap.py --all --theme both --out ../build-out/snapshots/zh_CN
+	cd app && GDK_BACKEND=x11 LANG=C.UTF-8 xvfb-run -a -s "-screen 0 1920x1080x24 -dpi 96" python3 -I uisnap.py --all --out ../build-out/snapshots/C
 
 # Package the daemon + GNOME app + shell extension into an RPM.
 # packaging/install-destdir.sh stages the full tree under ./build-out/stage/

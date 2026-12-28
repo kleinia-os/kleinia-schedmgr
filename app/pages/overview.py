@@ -117,7 +117,7 @@ class OverviewRow(Gtk.ListBoxRow):
         self._window.navigate_to(self._domain.path)
 
     def _build_change_button(self, other_busy):
-        button = Gtk.MenuButton(label=_("Change"), valign=Gtk.Align.CENTER)
+        button = Gtk.Button(label=_("Change"), valign=Gtk.Align.CENTER)
         button.update_property([Gtk.AccessibleProperty.LABEL],
                                [_("Change %s policy") % self._domain.title])
         button.set_sensitive(not other_busy)
@@ -152,7 +152,9 @@ class OverviewRow(Gtk.ListBoxRow):
                     "row." + action_name))
             menu.append_section(present.group_name(key), section)
         button.insert_action_group("row", actions)
-        button.set_menu_model(menu)
+        popover = Gtk.PopoverMenu.new_from_model(menu)
+        popover.set_parent(button)
+        button.connect("clicked", lambda _button: popover.popup())
         return button
 
     def _on_pick(self, _action, _parameter, strategy_id):
@@ -170,7 +172,7 @@ class OverviewView(StateView):
         self.client = window.client
 
         self._headline = Gtk.Label(xalign=0, wrap=True,
-                                   css_classes=["title-2", "numeric"])
+                                   css_classes=["title-1", "numeric"])
         self._subtitle = Gtk.Label(xalign=0, wrap=True,
                                    css_classes=["body", "dimmed"])
         say = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)

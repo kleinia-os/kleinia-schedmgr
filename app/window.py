@@ -34,7 +34,7 @@ import gi
 gi.require_version("Adw", "1")
 gi.require_version("Gtk", "4.0")
 
-from gi.repository import Adw, Gio, GLib, GObject, Gtk  # noqa: E402
+from gi.repository import Adw, Gio, GLib, GObject, Gtk, Pango  # noqa: E402
 
 from i18n import _  # noqa: E402
 
@@ -254,7 +254,10 @@ class SchedMgrWindow(Adw.ApplicationWindow):
         self._sidebar_domains = []
         for domain in self.client.domains:
             item = Adw.SidebarItem.new(domain.title)
-            item.set_subtitle(present.current_name(domain))
+            value = Gtk.Label(halign=Gtk.Align.END, ellipsize=Pango.EllipsizeMode.END,
+                              css_classes=["caption", "dimmed"],
+                              label=present.current_name(domain))
+            item.set_suffix(value)
             item.set_icon_name(present.domain_icon(domain.kind))
             section.append(item)
             self._sidebar_domains.append(domain.path)
