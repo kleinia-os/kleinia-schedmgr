@@ -112,7 +112,8 @@ PokeEvent(s type, s arg) 的全部 action：
                                  （- 或空串表示无）
   set-last-changed <domain> <s>  LastChangedAt = 当前 Unix 秒 − <s>
   set-available <domain> <b>     置域/设备可用性，b ∈ true|false|on|off；不可用
-                                 时 StatusMessage="simulated unavailability"，
+                                 时 StatusMessage 用守护进程的不可用文案（CPU
+                                 是 sched_ext 未启用，其余为模拟不可用），
                                  Available 与 StatusMessage 各发一条
   availability <cpu|cache|io> <on|off>
                                  同 set-available，参数用 on|off 且只接受三个
@@ -210,8 +211,10 @@ IN_PROGRESS_MESSAGE = "another strategy operation is in progress"
 # pm_iox_no_loader_message() 同文）
 NO_IOX_LOADER_MESSAGE = \
     "scx_io scheduler selected but no iox policy is running"
-# 域不可用时的 StatusMessage（daemon 的 Sim1.SetAvailable 同文）
+# 域不可用时的 StatusMessage。CPU 用守护进程真实的 sched_ext 文案（客户端按
+# 原型拼出整段说明），其余加载器域用守护进程 Sim1.SetAvailable 的模拟提示。
 SIMULATED_UNAVAILABLE_MESSAGE = "simulated unavailability"
+CPU_UNAVAILABLE_MESSAGE = "sched_ext is not enabled in this kernel"
 
 # 域 Description 的英文 msgid（守护进程域，客户端翻译）
 CPU_DESCRIPTION = "CPU scheduling policy"
@@ -1298,7 +1301,12 @@ class MockDaemon(object):
 
     def _set_available(self, domain, available):
         domain.available = available
-        domain.status = "" if available else SIMULATED_UNAVAILABLE_MESSAGE
+        if available:
+            domain.status = ""
+        elif domain.kind == "cpu":
+            domain.status = CPU_UNAVAILABLE_MESSAGE
+        else:
+            domain.status = SIMULATED_UNAVAILABLE_MESSAGE
         # Available 与 StatusMessage 各发一条独立的 PropertiesChanged
         self._emit_props(domain.path, IFACE_POLICY, {
             "Available": GLib.Variant("b", domain.available)})
