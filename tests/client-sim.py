@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 The Kleinia Authors
-"""client-sim.py — schedmgr-client 对真实 schedmgrd（sim 后端）的契约测试。
+"""client-sim.py — schedmgr_client 对真实 schedmgrd（sim 后端）的契约测试。
 
 在一条**私有**总线上运行，绝不接触用户的会话/系统总线，也不触碰真实
 /sys、/proc 或任何真实策略进程：
@@ -12,7 +12,7 @@
     fd 3，sd_listen_fds 约定）；
   * 两条通路都不可用 => 显式失败并说明缺什么，绝不回退到用户总线。
 
-被测对象是 app/schedmgr-client.py；daemon 用 --backend=sim 与一份临时
+被测对象是 app/schedmgr_client.py；daemon 用 --backend=sim 与一份临时
 策略目录（KLEINIA_CLIENT_SIM_CATALOG 可覆盖）启动，二进制路径默认
 daemon/schedmgrd，可用 KLEINIA_CLIENT_SIM_DAEMON 覆盖。
 
@@ -195,12 +195,7 @@ def inner_main():
               flush=True)
         return 2
     sys.path.insert(0, APP_DIR)
-    import importlib.util
-    spec = importlib.util.spec_from_file_location(
-        "schedmgr_client", os.path.join(APP_DIR, "schedmgr-client.py"))
-    client_module = importlib.util.module_from_spec(spec)
-    sys.modules["schedmgr_client"] = client_module
-    spec.loader.exec_module(client_module)
+    import schedmgr_client as client_module
     SchedMgrClient = client_module.SchedMgrClient
     CONNECTION_CONNECTED = client_module.CONNECTION_CONNECTED
     CLIENT_CPU = client_module.CPU_PATH

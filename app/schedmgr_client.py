@@ -2,7 +2,7 @@
 # -*- coding: utf-8 -*-
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 The Kleinia Authors
-"""schedmgr-client.py — io.kleinia.SchedMgr 的 DBus 客户端封装。
+"""schedmgr_client.py — io.kleinia.SchedMgr 的 DBus 客户端封装。
 
 行为约定：
   * 用 Gio.DBusProxy 连接各对象——代理构造时 GDBus 自动执行 GetAll
@@ -299,7 +299,7 @@ class SchedMgrClient(GObject.Object):
 
     @staticmethod
     def _warn(message):
-        GLib.warning("schedmgr-client: %s", message)
+        GLib.warning("schedmgr_client: %s", message)
 
     def _on_name_appeared(self, conn, name, owner):
         self._conn = conn
