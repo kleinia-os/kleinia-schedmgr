@@ -59,7 +59,7 @@ const hotplug = (action, dev) => bus.call_sync(BUS_NAME, ROOT_PATH, 'io.kleinia.
 const prop = (path, iface, name) => bus.call_sync(BUS_NAME, path,
     'org.freedesktop.DBus.Properties', 'Get',
     GLib.Variant.new('(ss)', [iface, name]), null,
-    Gio.DBusCallFlags.NONE, -1, null).deepUnpack()[0];
+    Gio.DBusCallFlags.NONE, -1, null).recursiveUnpack()[0];
 const callRaw = (path, iface, method, params = null) => bus.call_sync(BUS_NAME,
     path, iface, method, params, null, Gio.DBusCallFlags.NONE, -1, null);
 
@@ -106,12 +106,15 @@ async function main() {
     await sleep(300);
     ok(cpu.CurrentStrategy === 'scx_simple', `cached CurrentStrategy == scx_simple (got '${cpu.CurrentStrategy}')`);
 
-    // 3b) 变更历史：最近一次成功切换之前生效的策略与时间戳
-    ok(prop(cpuPath(), 'io.kleinia.Sched1', 'PreviousStrategy')[0] === 'scx_agent',
-        `PreviousStrategy == scx_agent (got '${prop(cpuPath(), 'io.kleinia.Sched1', 'PreviousStrategy')[0]}')`);
-    const changedAt = prop(cpuPath(), 'io.kleinia.Sched1', 'LastChangedAt')[0];
-    ok(typeof changedAt === 'number' && changedAt > 0,
-        `LastChangedAt is stamped (got ${changedAt})`);
+    // 3b) 变更历史：一次成功切换后，PreviousStrategy 是切换前生效的策略
+    const beforeApply = prop(cpuPath(), 'io.kleinia.Sched1', 'CurrentStrategy');
+    await call(cpu, 'ApplyStrategy', 'scx_agent');
+    await sleep(300);
+    const previous = prop(cpuPath(), 'io.kleinia.Sched1', 'PreviousStrategy');
+    ok(previous === beforeApply,
+        `PreviousStrategy == '${beforeApply}' (got '${previous}')`);
+    const changedAt = prop(cpuPath(), 'io.kleinia.Sched1', 'LastChangedAt');
+    ok(Number(changedAt) > 0, `LastChangedAt is stamped (got ${changedAt})`);
 
     // 4) 错误映射
     try {
@@ -156,11 +159,11 @@ async function main() {
     const sda = await initProxy(PolicyProxy, sdaPath);
     const origCurrent = sda.CurrentStrategy;
     // BlockDevice1：名称/型号/容量
-    ok(prop(sdaPath, 'io.kleinia.BlockDevice1', 'Name')[0] === 'sda' &&
-       prop(sdaPath, 'io.kleinia.BlockDevice1', 'Model')[0] === 'SATA SSD 512G' &&
-       prop(sdaPath, 'io.kleinia.BlockDevice1', 'SizeBytes')[0] > 0,
-        `BlockDevice1 metadata (${JSON.stringify(prop(sdaPath, 'io.kleinia.BlockDevice1', 'Model'))}, ` +
-        `${prop(sdaPath, 'io.kleinia.BlockDevice1', 'SizeBytes')[0]} bytes)`);
+    const devName = prop(sdaPath, 'io.kleinia.BlockDevice1', 'Name');
+    const devModel = prop(sdaPath, 'io.kleinia.BlockDevice1', 'Model');
+    const devSize = prop(sdaPath, 'io.kleinia.BlockDevice1', 'SizeBytes');
+    ok(devName === 'sda' && devModel === 'SATA SSD 512G' && Number(devSize) > 0,
+        `BlockDevice1 metadata (${devName}, ${devModel}, ${devSize} bytes)`);
     const devStrategies = (await call(sda, 'ListStrategies'))[0].map(sd => sd[0]);
     ok(devStrategies.includes('scx_io') && devStrategies.includes('iox_fifo') && devStrategies.includes('mq-deadline'),
         `sda combined list has native + iox (${JSON.stringify(devStrategies)})`);
