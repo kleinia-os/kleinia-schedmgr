@@ -54,6 +54,15 @@ const hotplug = (action, dev) => bus.call_sync(BUS_NAME, ROOT_PATH, 'io.kleinia.
     'Hotplug', GLib.Variant.new('(ss)', [action, dev]), null,
     Gio.DBusCallFlags.NONE, -1, null);
 
+/** raw property read; the extension proxies do not cache the newer
+ *  properties, and their values are what this test asserts on */
+const prop = (path, iface, name) => bus.call_sync(BUS_NAME, path,
+    'org.freedesktop.DBus.Properties', 'Get',
+    GLib.Variant.new('(ss)', [iface, name]), null,
+    Gio.DBusCallFlags.NONE, -1, null).deepUnpack()[0];
+const callRaw = (path, iface, method, params = null) => bus.call_sync(BUS_NAME,
+    path, iface, method, params, null, Gio.DBusCallFlags.NONE, -1, null);
+
 async function main() {
     // 1) Manager1（扩展代理路径）
     const mgr = await initProxy(ManagerProxy, ROOT_PATH);
@@ -66,9 +75,28 @@ async function main() {
     const names = strategies.map(sd => sd[0]);
     ok(names.includes('none'), `cpu strategies include none (${JSON.stringify(names)})`);
     ok(names.includes('scx_agent') && names.includes('scx_central'), 'cpu strategies include scx_agent/scx_central');
-    const noneDesc = strategies.find(sd => sd[0] === 'none')[1];
+    const noneDesc = strategies.find(sd => sd[0] === 'none')[2];
     // 只依赖策略名与描述的存在性（描述文案可翻译，不作为断言依据）
     ok(typeof noneDesc === 'string' && noneDesc.length > 0, `none has a non-empty description ("${noneDesc}")`);
+
+    // 2b) 五元组与目录元数据（显示名/说明/适合用途/分组）
+    ok(strategies.every(sd => sd.length === 5),
+        `ListStrategies returns (id, name, description, suited, group) tuples`);
+    const agent = strategies.find(sd => sd[0] === 'scx_agent');
+    ok(agent && agent[1] === 'System agents first' && agent[3] === 'Agents' && agent[4] === 'Desktop',
+        `scx_agent metadata (${JSON.stringify(agent)})`);
+    const simple = strategies.find(sd => sd[0] === 'scx_simple');
+    ok(simple && simple[1] === '' && simple[4] === '',
+        `unregistered catalog entry keeps empty metadata (${JSON.stringify(simple)})`);
+
+    // 2c) Manager1.ListDomains 的显示顺序与标题 msgid
+    const domains = callRaw(ROOT_PATH, 'io.kleinia.Manager1', 'ListDomains')
+        .deepUnpack()[0];
+    ok(domains.length === 3 &&
+        domains[0][1] === 'cpu' && domains[0][2] === 'CPU' &&
+        domains[1][1] === 'cache' && domains[1][2] === 'Page Cache' &&
+        domains[2][1] === 'io' && domains[2][2] === 'Disk',
+        `ListDomains order/titles (${JSON.stringify(domains)})`);
 
     // 3) 带参应用 + StrategyChanged + 属性缓存
     const sigP = waitSignal('io.kleinia.Sched1', 'StrategyChanged');
@@ -77,6 +105,13 @@ async function main() {
     ok(sig !== null && sig[0] === 'scx_simple', `StrategyChanged == scx_simple (got ${JSON.stringify(sig)})`);
     await sleep(300);
     ok(cpu.CurrentStrategy === 'scx_simple', `cached CurrentStrategy == scx_simple (got '${cpu.CurrentStrategy}')`);
+
+    // 3b) 变更历史：最近一次成功切换之前生效的策略与时间戳
+    ok(prop(cpuPath(), 'io.kleinia.Sched1', 'PreviousStrategy')[0] === 'scx_agent',
+        `PreviousStrategy == scx_agent (got '${prop(cpuPath(), 'io.kleinia.Sched1', 'PreviousStrategy')[0]}')`);
+    const changedAt = prop(cpuPath(), 'io.kleinia.Sched1', 'LastChangedAt')[0];
+    ok(typeof changedAt === 'number' && changedAt > 0,
+        `LastChangedAt is stamped (got ${changedAt})`);
 
     // 4) 错误映射
     try {
@@ -120,6 +155,12 @@ async function main() {
     ok(devices.includes(sdaPath), `Devices includes ${sdaPath}`);
     const sda = await initProxy(PolicyProxy, sdaPath);
     const origCurrent = sda.CurrentStrategy;
+    // BlockDevice1：名称/型号/容量
+    ok(prop(sdaPath, 'io.kleinia.BlockDevice1', 'Name')[0] === 'sda' &&
+       prop(sdaPath, 'io.kleinia.BlockDevice1', 'Model')[0] === 'SATA SSD 512G' &&
+       prop(sdaPath, 'io.kleinia.BlockDevice1', 'SizeBytes')[0] > 0,
+        `BlockDevice1 metadata (${JSON.stringify(prop(sdaPath, 'io.kleinia.BlockDevice1', 'Model'))}, ` +
+        `${prop(sdaPath, 'io.kleinia.BlockDevice1', 'SizeBytes')[0]} bytes)`);
     const devStrategies = (await call(sda, 'ListStrategies'))[0].map(sd => sd[0]);
     ok(devStrategies.includes('scx_io') && devStrategies.includes('iox_fifo') && devStrategies.includes('mq-deadline'),
         `sda combined list has native + iox (${JSON.stringify(devStrategies)})`);

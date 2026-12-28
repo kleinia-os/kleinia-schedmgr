@@ -140,6 +140,7 @@ fi
 # ---- daemon --------------------------------------------------------------
 "$TMP/schedmgrd-sysfs" --backend=system --session \
     --config="$TMP/schedmgr.conf" --state-dir="$TMP/state" \
+    --strategies="$DAEMON_DIR/strategies.ini" \
     >"$TMP/daemon.log" 2>&1 &
 DAEMON_PID=$!
 for i in $(seq 1 60); do

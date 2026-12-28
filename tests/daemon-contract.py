@@ -62,6 +62,7 @@ POLKIT_PATH = "/org/freedesktop/PolicyKit1/Authority"
 FAILS = []
 CHECKS = 0
 BUS_ADDRESS = None  # 当前私有总线地址（子进程与调用共用）
+STRATEGIES = None   # 策略目录文件，所有子进程都用仓库里的那一份
 
 
 def check(label, cond, detail=""):
@@ -138,7 +139,8 @@ def wait_name(conn, deadline_s=10.0):
 def spawn_daemon(daemon_bin, log_path, tmpdir, backend, config_path=None):
     env = dict(os.environ, DBUS_SESSION_BUS_ADDRESS=BUS_ADDRESS)
     argv = [daemon_bin, "--backend=%s" % backend, "--session",
-            "--state-dir=%s" % os.path.join(tmpdir, "state")]
+            "--state-dir=%s" % os.path.join(tmpdir, "state"),
+            "--strategies=%s" % STRATEGIES]
     if config_path:
         argv.append("--config=%s" % config_path)
     return subprocess.Popen(
@@ -1305,6 +1307,125 @@ while True:
         check("安静加载器可被停止", ok, msg)
         stop(cap_daemon)
 
+        # ---- 阶段 D：sim 后端的 D-Bus 契约 -------------------------
+        sim_log = os.path.join(tmpdir, "schedmgrd-sim.log")
+        sim_daemon = spawn_daemon(
+            os.path.join(repo, "daemon", "schedmgrd"), sim_log, tmpdir, "sim")
+        procs.append(sim_daemon)
+        if not wait_name(conn):
+            print("FAIL: sim-backend schedmgrd never claimed %s"
+                  % BUS_NAME, flush=True)
+            with open(sim_log) as f:
+                print(f.read(), flush=True)
+            return 1
+
+        ok, val, msg = call(conn, BUS_NAME, ROOT_PATH,
+                            "io.kleinia.Manager1", "ListDomains")
+        domains = list(val[0]) if ok else []
+        check("ListDomains 按 Cpu/Cache/Io 顺序给出域、类型与标题",
+              ok and domains == [
+                  (ROOT_PATH + "/Cpu", "cpu", "CPU"),
+                  (ROOT_PATH + "/Cache", "cache", "Page Cache"),
+                  (ROOT_PATH + "/Io", "io", "Disk")],
+              str(domains))
+
+        ok, val, msg = call(conn, BUS_NAME, CPU_PATH, "io.kleinia.Sched1",
+                            "ListStrategies")
+        strategies = {e[0]: e for e in val[0]} if ok else {}
+        check("ListStrategies 返回五元组，目录内的策略带完整元数据",
+              ok and strategies.get("scx_agent") ==
+              ("scx_agent", "System agents first",
+               "System agents get more CPU; app agents and ordinary "
+               "programs compete fairly.", "Agents", "Desktop"),
+              str(strategies.get("scx_agent")))
+        check("目录未登记的已安装策略排在其后、后四个字段为空",
+              ok and strategies.get("scx_simple") ==
+              ("scx_simple", "", "simple sched_ext demo scheduler", "", ""),
+              str(strategies.get("scx_simple")))
+        order = [e[0] for e in val[0]] if ok else []
+        check("目录顺序优先于扫描顺序（scx_agent 在 scx_simple 之前）",
+              ok and order.index("scx_agent") < order.index("scx_simple"),
+              str(order))
+
+        def prop(path, iface, name):
+            ok, value, _ = call(conn, BUS_NAME, path,
+                                "org.freedesktop.DBus.Properties", "Get",
+                                GLib.Variant("(ss)", (iface, name)))
+            return ok, (value[0] if ok else None)
+
+        check("初始 PreviousStrategy 为空、LastChangedAt 为 0",
+              prop(CPU_PATH, "io.kleinia.Sched1", "PreviousStrategy") ==
+              (True, "") and
+              prop(CPU_PATH, "io.kleinia.Sched1", "LastChangedAt") ==
+              (True, 0))
+
+        ok, _, msg = call(conn, BUS_NAME, CPU_PATH, "io.kleinia.Sched1",
+                          "ApplyStrategy", GLib.Variant("(s)", ("scx_agent",)))
+        check("sim 应用 scx_agent 成功", ok, msg)
+        check("首次成功变更：PreviousStrategy 仍是空串",
+              prop(CPU_PATH, "io.kleinia.Sched1", "PreviousStrategy") ==
+              (True, ""))
+        ok, stamp = prop(CPU_PATH, "io.kleinia.Sched1", "LastChangedAt")
+        check("首次成功变更新增 LastChangedAt 时间戳",
+              ok and isinstance(stamp, int) and stamp > 0, str(stamp))
+
+        ok, _, msg = call(conn, BUS_NAME, CPU_PATH, "io.kleinia.Sched1",
+                          "ApplyStrategy",
+                          GLib.Variant("(s)", ("scx_simple",)))
+        check("sim 应用 scx_simple 成功", ok, msg)
+        check("PreviousStrategy 记录切换前生效的策略",
+              prop(CPU_PATH, "io.kleinia.Sched1", "PreviousStrategy") ==
+              (True, "scx_agent"))
+        first_stamp = stamp
+        ok, stamp = prop(CPU_PATH, "io.kleinia.Sched1", "LastChangedAt")
+        check("LastChangedAt 随成功切换前移",
+              ok and stamp >= first_stamp, "%s -> %s" % (first_stamp, stamp))
+
+        ok, _, msg = call(conn, BUS_NAME, CPU_PATH, "io.kleinia.Sched1",
+                          "ApplyStrategy", GLib.Variant("(s)", ("bogus",)))
+        check("失败的应用只返回 NoSuchStrategy",
+              (not ok) and "NoSuchStrategy" in msg, msg)
+        check("失败的变更不改 PreviousStrategy",
+              prop(CPU_PATH, "io.kleinia.Sched1", "PreviousStrategy") ==
+              (True, "scx_agent"))
+
+        ok, _, msg = call(conn, BUS_NAME, CPU_PATH, "io.kleinia.Sched1",
+                          "StopStrategy", None)
+        check("sim 停止成功", ok, msg)
+        check("StopStrategy 成功后 PreviousStrategy 是刚停下的策略",
+              prop(CPU_PATH, "io.kleinia.Sched1", "PreviousStrategy") ==
+              (True, "scx_simple") and
+              prop(CPU_PATH, "io.kleinia.Sched1", "CurrentStrategy") ==
+              (True, ""))
+
+        ok, _, msg = call(conn, BUS_NAME, CPU_PATH, "io.kleinia.Sched1",
+                          "RestartStrategy", None)
+        check("从停止状态 RestartStrategy 成功", ok, msg)
+        check("RestartStrategy 成功后 PreviousStrategy 是切换前的空串",
+              prop(CPU_PATH, "io.kleinia.Sched1", "PreviousStrategy") ==
+              (True, ""), msg)
+
+        dev_path = ROOT_PATH + "/Io/sda"
+        check("devices 的 BlockDevice1 属性与 sim 设备数据一致",
+              prop(dev_path, "io.kleinia.BlockDevice1", "Name") ==
+              (True, "sda") and
+              prop(dev_path, "io.kleinia.BlockDevice1", "Model") ==
+              (True, "SATA SSD 512G") and
+              prop(dev_path, "io.kleinia.BlockDevice1", "SizeBytes") ==
+              (True, 512000000000))
+        ok, val, msg = call(conn, BUS_NAME, dev_path, "io.kleinia.Sched1",
+                            "ListStrategies")
+        dev_list = {e[0]: e for e in val[0]} if ok else {}
+        check("设备列表并入 iox_* 时直接给目录元数据，不再拼后缀",
+              ok and dev_list.get("iox_fifo", ("",))[1] ==
+              "First come, first served", str(dev_list.get("iox_fifo")))
+        check("设备对象也带 PreviousStrategy/LastChangedAt",
+              prop(dev_path, "io.kleinia.Sched1", "PreviousStrategy") ==
+              (True, "") and
+              prop(dev_path, "io.kleinia.Sched1", "LastChangedAt") ==
+              (True, 0))
+        stop(sim_daemon)
+
         return 0
     finally:
         for pid in stub_pids:
@@ -1338,6 +1459,7 @@ def select_transport():
 
 
 def main():
+    global STRATEGIES
     if "--authority" in sys.argv:
         idx = sys.argv.index("--authority")
         run_authority(sys.argv[idx + 1], sys.argv[idx + 2])
@@ -1347,6 +1469,7 @@ def main():
         # dbus-run-session 通路：总线地址由 dbus-run-session 注入环境
         idx = sys.argv.index("--inner")
         tmpdir, repo = sys.argv[idx + 1], sys.argv[idx + 2]
+        STRATEGIES = os.path.join(repo, "daemon", "strategies.ini")
         address = os.environ.get("DBUS_SESSION_BUS_ADDRESS", "").strip()
         if not address:
             print("daemon-contract: FAIL: DBUS_SESSION_BUS_ADDRESS is not "
@@ -1359,6 +1482,7 @@ def main():
 
     here = os.path.dirname(os.path.abspath(__file__))
     repo = os.path.dirname(here)
+    STRATEGIES = os.path.join(repo, "daemon", "strategies.ini")
     plain_daemon = os.path.join(repo, "daemon", "schedmgrd")
     if not os.access(plain_daemon, os.X_OK):
         print("daemon-contract: building schedmgrd first...", flush=True)

@@ -118,8 +118,10 @@ start_daemon()
     local conf=""
     [ -f "$TMPDIR_E2E/schedmgr.conf" ] && conf="--config=$TMPDIR_E2E/schedmgr.conf"
     # shellcheck disable=SC2086
-    "$SCHEDMGRD" $PM_E2E_DAEMON_ARGS --backend=sim $conf \
-        --state-dir="$TMPDIR_E2E/state" >"$DAEMON_LOG" 2>&1 &
+    LANG=zh_CN.UTF-8 "$SCHEDMGRD" $PM_E2E_DAEMON_ARGS --backend=sim $conf \
+        --state-dir="$TMPDIR_E2E/state" \
+        --strategies="$REPO_DIR/daemon/strategies.ini" \
+        >"$DAEMON_LOG" 2>&1 &
     DAEMON_PID=$!
 }
 
@@ -220,13 +222,13 @@ EOF
 
     # --- 4. cache full chain (apply / params / stop / restart) ----
     check       "cache apply cax_mru"                                              "${CTL[@]}" cache apply cax_mru
-    check_domain "status: cache cax_mru"         "Cache" "Current:       cax_mru" "${CTL[@]}" status
+    check_domain "status: cache cax_mru"         "Cache" "Current:.*cax_mru" "${CTL[@]}" status
     check       "cache apply cax_lhd with -w override"                             "${CTL[@]}" cache apply cax_lhd -w /tmp/schedmgr-watch
-    check_domain "status: cache params recorded" "Cache" "cax_lhd (params: -w /tmp/schedmgr-watch)" "${CTL[@]}" status
+    check_domain "status: cache params recorded" "Cache" "cax_lhd.*-w /tmp/schedmgr-watch" "${CTL[@]}" status
     check       "cache stop"                                                       "${CTL[@]}" cache stop
     check_domain "status: cache stopped"         "Cache" "Current:       (none)"  "${CTL[@]}" status
     check       "cache restart (last strategy)"                                    "${CTL[@]}" cache restart
-    check_domain "status: cache restarted cax_lhd" "Cache" "Current:       cax_lhd" "${CTL[@]}" status
+    check_domain "status: cache restarted cax_lhd" "Cache" "Current:.*cax_lhd" "${CTL[@]}" status
     # loader domains accept ApplyStrategy("none") even though the cache
     # list does not advertise it (idle-stop signal behavior, C12); the
     # global Io list does carry none, so both sides are exercised
@@ -237,9 +239,9 @@ EOF
 
     # --- 5. global iox policy: apply / switch / stop --------------
     check       "io policy apply iox_fifo"                                         "${CTL[@]}" io policy apply iox_fifo
-    check_domain "status: global io iox_fifo"    "Io"   "Current:       iox_fifo" "${CTL[@]}" status
+    check_domain "status: global io iox_fifo"    "Io"   "Current:.*iox_fifo" "${CTL[@]}" status
     check       "io policy apply iox_wedf (switch)"                                "${CTL[@]}" io policy apply iox_wedf
-    check_domain "status: global io iox_wedf"    "Io"   "Current:       iox_wedf" "${CTL[@]}" status
+    check_domain "status: global io iox_wedf"    "Io"   "Current:.*iox_wedf" "${CTL[@]}" status
     check       "io policy stop"                                                   "${CTL[@]}" io policy stop
     check_domain "status: global io stopped"     "Io"   "Current:       (none)"   "${CTL[@]}" status
 
@@ -341,7 +343,60 @@ EOF
     check_grep "restart: devices back"          "Block devices (3)"              "${CTL[@]}" io devices
     check_fail "restart: cpu restart has nothing" "NotRunning"                  "${CTL[@]}" cpu restart
 
-    # --- 13. gjs cross-client check against the same daemon ------
+    # --- 13. daemon contract over gdbus: ListDomains, the five-field
+    #         strategy list, the change history and BlockDevice1 ---------
+    GDBUS=(gdbus call $PM_E2E_CTL_ARGS --dest io.kleinia.SchedMgr)
+    check_grep "ListDomains reports the cpu domain" "'/io/kleinia/SchedMgr/Cpu', 'cpu', 'CPU'" \
+        "${GDBUS[@]}" --object-path /io/kleinia/SchedMgr \
+        --method io.kleinia.Manager1.ListDomains
+    check_grep "ListDomains reports the cache domain" "'/io/kleinia/SchedMgr/Cache', 'cache', 'Page Cache'" \
+        "${GDBUS[@]}" --object-path /io/kleinia/SchedMgr \
+        --method io.kleinia.Manager1.ListDomains
+    check_grep "ListDomains reports the io domain" "'/io/kleinia/SchedMgr/Io', 'io', 'Disk'" \
+        "${GDBUS[@]}" --object-path /io/kleinia/SchedMgr \
+        --method io.kleinia.Manager1.ListDomains
+    # the daemon runs under LANG=zh_CN.UTF-8: its strings stay English msgids,
+    # translation is the client's job
+    check_grep "Description is an English msgid" "'CPU scheduler'" \
+        "${GDBUS[@]}" --object-path /io/kleinia/SchedMgr/Cpu \
+        --method org.freedesktop.DBus.Properties.Get io.kleinia.Sched1 Description
+    check_grep "ListStrategies carries catalog metadata" \
+        "'scx_agent', 'System agents first'" \
+        "${GDBUS[@]}" --object-path /io/kleinia/SchedMgr/Cpu \
+        --method io.kleinia.Sched1.ListStrategies
+    check       "cpu apply scx_agent (history baseline)"                         "${CTL[@]}" cpu apply scx_agent
+    check       "cpu apply scx_simple (history move)"                           "${CTL[@]}" cpu apply scx_simple
+    check_grep "PreviousStrategy follows the change" "'scx_agent'" \
+        "${GDBUS[@]}" --object-path /io/kleinia/SchedMgr/Cpu \
+        --method org.freedesktop.DBus.Properties.Get io.kleinia.Sched1 PreviousStrategy
+    {
+        LAST_CHANGED="$("${GDBUS[@]}" --object-path /io/kleinia/SchedMgr/Cpu \
+            --method org.freedesktop.DBus.Properties.Get io.kleinia.Sched1 LastChangedAt 2>&1)"
+        case "$LAST_CHANGED" in
+        *"int64 0"*|*"int64 0>"*) fail "LastChangedAt is stamped on a confirmed change: $LAST_CHANGED" ;;
+        *int64*) ok "LastChangedAt is stamped on a confirmed change" ;;
+        *) fail "LastChangedAt is stamped on a confirmed change: $LAST_CHANGED" ;;
+        esac
+    }
+    check       "cpu stop (history move)"                                       "${CTL[@]}" cpu stop
+    check_grep "PreviousStrategy after stop is the stopped strategy" "'scx_simple'" \
+        "${GDBUS[@]}" --object-path /io/kleinia/SchedMgr/Cpu \
+        --method org.freedesktop.DBus.Properties.Get io.kleinia.Sched1 PreviousStrategy
+    "${CTL[@]}" cpu apply bogus >/dev/null 2>&1
+    check_grep "failed apply leaves the history alone" "'scx_simple'" \
+        "${GDBUS[@]}" --object-path /io/kleinia/SchedMgr/Cpu \
+        --method org.freedesktop.DBus.Properties.Get io.kleinia.Sched1 PreviousStrategy
+    check_grep "BlockDevice1.Name" "'sda'" \
+        "${GDBUS[@]}" --object-path /io/kleinia/SchedMgr/Io/sda \
+        --method org.freedesktop.DBus.Properties.Get io.kleinia.BlockDevice1 Name
+    check_grep "BlockDevice1.Model" "'SATA SSD 512G'" \
+        "${GDBUS[@]}" --object-path /io/kleinia/SchedMgr/Io/sda \
+        --method org.freedesktop.DBus.Properties.Get io.kleinia.BlockDevice1 Model
+    check_grep "BlockDevice1.SizeBytes" "uint64 512000000000" \
+        "${GDBUS[@]}" --object-path /io/kleinia/SchedMgr/Io/sda \
+        --method org.freedesktop.DBus.Properties.Get io.kleinia.BlockDevice1 SizeBytes
+
+    # --- 14. gjs cross-client check against the same daemon ------
     if ! command -v gjs >/dev/null 2>&1; then
         fail "cross-client ran (gjs is not installed — install gjs to run the full suite)"
     else
