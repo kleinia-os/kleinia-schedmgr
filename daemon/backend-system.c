@@ -1896,8 +1896,7 @@ static void sys_startup(PmApp *app)
     if (!state) {
         app->cpu->available = FALSE;
         g_free(app->cpu->status_message);
-        app->cpu->status_message = g_strdup(_(
-            "kernel lacks sched_ext support (/sys/kernel/sched_ext/state not found)"));
+        app->cpu->status_message = g_strdup(N_("sched_ext is not enabled in this kernel"));
     } else {
         app->cpu->available = TRUE;
         g_free(state);

@@ -45,7 +45,7 @@ msgstr "BFQ"
 msgid "Balanced partitions"
 msgstr "分区均衡"
 
-#: strategies.ini:259
+#: strategies.ini:260
 msgid "Budget Fair Queueing scheduler"
 msgstr "预算公平队列调度器"
 
@@ -201,7 +201,7 @@ msgstr "Kleinia 策略"
 msgid "Kyber"
 msgstr "Kyber"
 
-#: strategies.ini:256
+#: strategies.ini:257
 msgid "Kyber I/O scheduler"
 msgstr "Kyber I/O 调度器"
 
@@ -244,6 +244,10 @@ msgstr "不让核心空等"
 #: strategies.ini:214
 msgid "No shared policy; every disk's own scheduler decides."
 msgstr "不使用统一的策略，由每个磁盘自己的调度器决定。"
+
+#: strategies.ini:250
+msgid "No sorting"
+msgstr "不排序"
 
 #: strategies.ini:93
 msgid "No tuning wanted"
@@ -421,7 +425,7 @@ msgstr "适合尝鲜，CPU 热插拔后需要重新启动策略"
 msgid "agent-aware sched_ext scheduler (acb build)"
 msgstr "智能体感知的 sched_ext 调度器（acb 构建）"
 
-#: backend-system.c:1709
+#: backend-system.c:1710
 msgid "cannot read scheduler file"
 msgstr "无法读取调度器文件"
 
@@ -441,10 +445,6 @@ msgstr "热核心（大核）调度器"
 msgid "kernel lacks iosched_ext (scx_io elevator)"
 msgstr "内核缺少 iosched_ext（scx_io 调度器）"
 
-#: backend-system.c:1898
-msgid "kernel lacks sched_ext support (/sys/kernel/sched_ext/state not found)"
-msgstr "内核缺少 sched_ext 支持（未找到 /sys/kernel/sched_ext/state）"
-
 #: strategies.ini:134
 msgid "layered user-defined scheduling policy"
 msgstr "用户自定义的分层调度策略"
@@ -457,7 +457,7 @@ msgstr "极简 sched_ext 调度器"
 msgid "mq-deadline"
 msgstr "mq-deadline"
 
-#: strategies.ini:253
+#: strategies.ini:254
 msgid "multiqueue deadline scheduler"
 msgstr "多队列时限调度器"
 
@@ -465,7 +465,7 @@ msgstr "多队列时限调度器"
 msgid "no cache policy loaders are installed"
 msgstr "未安装任何缓存策略加载器"
 
-#: strategies.ini:250
+#: strategies.ini:251
 msgid "no scheduler"
 msgstr "无调度器"
 
@@ -477,15 +477,19 @@ msgstr "成对核心 / CCX 调度器"
 msgid "queue-map demo scheduler"
 msgstr "queue-map 演示调度器"
 
-#: strategies.ini:262
+#: strategies.ini:263
 msgid "sched_ext IO scheduler"
 msgstr "sched_ext IO 调度器"
+
+#: backend-system.c:1899
+msgid "sched_ext is not enabled in this kernel"
+msgstr "当前内核没有启用 sched_ext"
 
 #: dbus-server.c:440
 msgid "schedmgr policy manager"
 msgstr "schedmgr 策略管理器"
 
-#: schedmgr-core.c:1101
+#: schedmgr-core.c:1124
 msgid "scx_io scheduler selected but no iox policy is running"
 msgstr "已选择 scx_io 调度器，但没有正在运行的 iox 策略"
 

@@ -881,7 +881,7 @@ static void test_catalog_load(void)
     g_assert_cmpstr(pm_catalog_find(c, PM_SECTION_DEVICE, "none")->description,
                     ==, "no scheduler");
     g_assert_cmpstr(pm_catalog_find(c, PM_SECTION_DEVICE, "none")->name, ==,
-                    "");
+                    "No sorting");
 
     /* group descriptions are keyed by the group msgid */
     g_assert_nonnull(strstr(pm_catalog_group_description(c, "Experimental"),

@@ -45,7 +45,7 @@ msgstr ""
 msgid "Balanced partitions"
 msgstr ""
 
-#: strategies.ini:259
+#: strategies.ini:260
 msgid "Budget Fair Queueing scheduler"
 msgstr ""
 
@@ -201,7 +201,7 @@ msgstr ""
 msgid "Kyber"
 msgstr ""
 
-#: strategies.ini:256
+#: strategies.ini:257
 msgid "Kyber I/O scheduler"
 msgstr ""
 
@@ -243,6 +243,10 @@ msgstr ""
 
 #: strategies.ini:214
 msgid "No shared policy; every disk's own scheduler decides."
+msgstr ""
+
+#: strategies.ini:250
+msgid "No sorting"
 msgstr ""
 
 #: strategies.ini:93
@@ -421,7 +425,7 @@ msgstr ""
 msgid "agent-aware sched_ext scheduler (acb build)"
 msgstr ""
 
-#: backend-system.c:1709
+#: backend-system.c:1710
 msgid "cannot read scheduler file"
 msgstr ""
 
@@ -441,10 +445,6 @@ msgstr ""
 msgid "kernel lacks iosched_ext (scx_io elevator)"
 msgstr ""
 
-#: backend-system.c:1898
-msgid "kernel lacks sched_ext support (/sys/kernel/sched_ext/state not found)"
-msgstr ""
-
 #: strategies.ini:134
 msgid "layered user-defined scheduling policy"
 msgstr ""
@@ -457,7 +457,7 @@ msgstr ""
 msgid "mq-deadline"
 msgstr ""
 
-#: strategies.ini:253
+#: strategies.ini:254
 msgid "multiqueue deadline scheduler"
 msgstr ""
 
@@ -465,7 +465,7 @@ msgstr ""
 msgid "no cache policy loaders are installed"
 msgstr ""
 
-#: strategies.ini:250
+#: strategies.ini:251
 msgid "no scheduler"
 msgstr ""
 
@@ -477,15 +477,19 @@ msgstr ""
 msgid "queue-map demo scheduler"
 msgstr ""
 
-#: strategies.ini:262
+#: strategies.ini:263
 msgid "sched_ext IO scheduler"
+msgstr ""
+
+#: backend-system.c:1899
+msgid "sched_ext is not enabled in this kernel"
 msgstr ""
 
 #: dbus-server.c:440
 msgid "schedmgr policy manager"
 msgstr ""
 
-#: schedmgr-core.c:1101
+#: schedmgr-core.c:1124
 msgid "scx_io scheduler selected but no iox policy is running"
 msgstr ""
 
