@@ -27,7 +27,7 @@ msgid "%d resource class switched policy"
 msgid_plural "%d resource classes switched policy"
 msgstr[0] ""
 
-#: pages/overview.py:66 pages/overview.py:69
+#: pages/overview.py:88 pages/overview.py:91
 msgid "%s details"
 msgstr ""
 
@@ -47,7 +47,7 @@ msgstr ""
 msgid "%s switched to “%s”"
 msgstr ""
 
-#: present.py:106
+#: present.py:110
 msgid "%s use the system default."
 msgstr ""
 
@@ -71,7 +71,7 @@ msgstr ""
 msgid "%s. The fair default scheduler stays in use; page cache and disk policies are not affected."
 msgstr ""
 
-#: present.py:106
+#: present.py:110
 msgid ", "
 msgstr ""
 
@@ -123,11 +123,11 @@ msgstr ""
 msgid "Cancel"
 msgstr ""
 
-#: pages/overview.py:122
+#: pages/overview.py:154
 msgid "Change"
 msgstr ""
 
-#: pages/overview.py:124
+#: pages/overview.py:156
 msgid "Change %s policy"
 msgstr ""
 
@@ -135,7 +135,7 @@ msgstr ""
 msgid "Change policy"
 msgstr ""
 
-#: present.py:101
+#: present.py:105
 msgid "Choose a policy to change how the system allocates resources."
 msgstr ""
 
@@ -223,7 +223,7 @@ msgstr ""
 msgid "Every task gets a short turn in rotation"
 msgstr ""
 
-#: present.py:93
+#: present.py:97
 msgid "Everything uses the system default"
 msgstr ""
 
@@ -359,7 +359,7 @@ msgstr ""
 msgid "Oldest"
 msgstr ""
 
-#: present.py:78
+#: present.py:82
 msgid "Other policies"
 msgstr ""
 
@@ -471,7 +471,7 @@ msgstr ""
 msgid "Small requests go first, large ones still get a turn"
 msgstr ""
 
-#: pages/overview.py:235
+#: pages/overview.py:267
 msgid "Start Service"
 msgstr ""
 
@@ -503,11 +503,11 @@ msgstr ""
 msgid "Switched on yesterday at %s"
 msgstr ""
 
-#: pages/overview.py:103
+#: pages/overview.py:125
 msgid "Switching…"
 msgstr ""
 
-#: present.py:56
+#: present.py:58 present.py:68
 msgid "System default"
 msgstr ""
 
@@ -583,11 +583,11 @@ msgstr ""
 msgid "The policy manager service is not connected."
 msgstr ""
 
-#: pages/overview.py:232
+#: pages/overview.py:264
 msgid "The scheduler service isn't running"
 msgstr ""
 
-#: pages/overview.py:233
+#: pages/overview.py:265
 msgid "The system is using the default policy. Start the service to choose again."
 msgstr ""
 
@@ -595,7 +595,7 @@ msgstr ""
 msgid "This action was not authorized."
 msgstr ""
 
-#: schedmgr_client.py:87 pages/resource.py:197
+#: schedmgr_client.py:87 pages/overview.py:148 pages/resource.py:197
 msgid "This feature is not available on this system."
 msgstr ""
 
@@ -607,7 +607,7 @@ msgstr ""
 msgid "This operation is not supported on this domain (parameters only apply to the CPU scheduler)."
 msgstr ""
 
-#: present.py:73
+#: present.py:77
 msgid "This policy has no description."
 msgstr ""
 
@@ -619,7 +619,7 @@ msgstr ""
 msgid "Time left"
 msgstr ""
 
-#: present.py:105
+#: present.py:109
 msgid "Turn any of them off to go back to the system default."
 msgstr ""
 
@@ -645,4 +645,8 @@ msgstr ""
 
 #: diagrams.py:562
 msgid "When it slows down, fewer requests run at once"
+msgstr ""
+
+#: pages/overview.py:146
+msgid "sched_ext is not enabled on this kernel; policies cannot be changed yet."
 msgstr ""

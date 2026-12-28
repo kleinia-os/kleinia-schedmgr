@@ -14,9 +14,10 @@ Box(vertical, spacing 36)``；大标题与副标题随“换过策略的资源�
 ``client.apply``，在途期间该行标题改成目标策略、说明改成“正在切换…”、
 按钮换成转圈，其它行的按钮暂时不可用。
 
-不可用域不进入列表；“系统默认”与缺失的名称、说明、分组统一由
-:mod:`present` 回退。连接状态（加载中 / 服务未运行）由本页的
-``StateView`` 呈现，曾连上后断开时的横幅与灰显由窗口负责。
+不可用域仍留在列表里，但只显示域名、目标策略名与固定的原因说明，没有
+“更换”按钮；示意图框保留，点进去是该域的状态页。“系统默认”与缺失的
+名称、说明、分组统一由 :mod:`present` 回退。连接状态（加载中 / 服务未
+运行）由本页的 ``StateView`` 呈现，曾连上后断开时的横幅与灰显由窗口负责。
 """
 
 import re
@@ -26,7 +27,7 @@ import gi
 gi.require_version("Adw", "1")
 gi.require_version("Gtk", "4.0")
 
-from gi.repository import Adw, Gio, GLib, Gtk  # noqa: E402
+from gi.repository import Adw, Gdk, Gio, GLib, Gtk  # noqa: E402
 
 from i18n import _  # noqa: E402
 
@@ -36,7 +37,33 @@ from kleinia_ui.state_view import StateView  # noqa: E402
 from pages import strategies  # noqa: E402
 from widgets import Diagram  # noqa: E402
 
-_SYSTEM_DEFAULT = ("", "none")
+# 概览页的两处尺寸对齐，都只改内边距：
+#
+#   * 示意图框 216×98，框内留给示意图 200×78（原型的 8 / 10 内边距）。按钮
+#     自带的平台内边距是 10 / 5，覆盖后示意图控件拿到正好 200×78 的绘制区，
+#     与原型 320×124 的等比一致；
+#   * 列表行去掉平台的 2px 内缩。内缩会让每行高出原型 4px，行高累计到列表
+#     上；原型的行是 18px 内边距加一条分隔线，与去掉内缩后的 boxed-list
+#     行一致。
+_PREVIEW_CSS = b"""
+button.overview-preview { padding: 10px 8px; }
+list.overview-list > row { padding: 0; }
+"""
+_preview_css_installed = False
+
+
+def _install_preview_css():
+    """把 :data:`_PREVIEW_CSS` 装进默认显示，进程内只装一次。"""
+    global _preview_css_installed
+
+    if _preview_css_installed:
+        return
+    provider = Gtk.CssProvider()
+    provider.load_from_data(_PREVIEW_CSS)
+    Gtk.StyleContext.add_provider_for_display(
+        Gdk.Display.get_default(), provider,
+        Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+    _preview_css_installed = True
 
 
 def _action_id(strategy_id):
@@ -61,7 +88,9 @@ class OverviewRow(Gtk.ListBoxRow):
         box.set_margin_end(18)
         self.set_child(box)
 
-        self._preview = Gtk.Button(css_classes=["flat"],
+        _install_preview_css()
+
+        self._preview = Gtk.Button(css_classes=["flat", "overview-preview"],
                                    valign=Gtk.Align.CENTER,
                                    tooltip_text=_("%s details") % domain.title)
         self._preview.set_size_request(216, 98)
@@ -72,12 +101,14 @@ class OverviewRow(Gtk.ListBoxRow):
             self._preview.set_child(Adw.Spinner())
             self._preview.set_sensitive(False)
         else:
+            # 不可用域画“系统默认”的图，与原型一致（此时没有策略在跑）
+            current = domain.current if domain.available else ""
             self._preview.set_child(Diagram(
-                strategies.diagram_key(domain, domain.current),
+                strategies.diagram_key(domain, current),
                 show_labels=False, backdrop=True))
         box.append(self._preview)
 
-        text = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2,
+        text = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4,
                        hexpand=True, valign=Gtk.Align.CENTER)
         self._kind = Gtk.Label(label=domain.title, xalign=0,
                                css_classes=["caption", "dimmed"])
@@ -102,6 +133,9 @@ class OverviewRow(Gtk.ListBoxRow):
             self._name.set_label(self._pending_name())
             self._detail.set_label(_("Switching…"))
             self._suffix.append(Adw.Spinner())
+        elif not domain.available:
+            self._name.set_label(present.current_name(domain))
+            self._detail.set_label(self._unavailable_detail())
         else:
             self._name.set_label(present.current_name(domain))
             self._detail.set_label(present.strategy_description(
@@ -114,6 +148,13 @@ class OverviewRow(Gtk.ListBoxRow):
         if self._pending == "restart":
             return present.current_name(self._domain)
         return present.strategy_name(self._domain, self._pending)
+
+    def _unavailable_detail(self):
+        """不可用行的固定说明：CPU 缺 sched_ext 时是原型的那句话。"""
+        if self._domain.kind == "cpu":
+            return _("sched_ext is not enabled on this kernel; policies "
+                     "cannot be changed yet.")
+        return _("This feature is not available on this system.")
 
     def _on_preview(self, _button):
         self._window.navigate_to(self._domain.path)
@@ -181,7 +222,7 @@ class OverviewView(StateView):
         say.append(self._headline)
         say.append(self._subtitle)
 
-        self._list = Gtk.ListBox(css_classes=["boxed-list"],
+        self._list = Gtk.ListBox(css_classes=["boxed-list", "overview-list"],
                                  selection_mode=Gtk.SelectionMode.NONE,
                                  valign=Gtk.Align.START)
 
@@ -249,8 +290,7 @@ class OverviewView(StateView):
 
         busy = bool(self.client.pending)
         for domain in domains:
-            if domain.available:
-                self._list.append(OverviewRow(self._window, domain, busy))
+            self._list.append(OverviewRow(self._window, domain, busy))
 
 
 def build(window):

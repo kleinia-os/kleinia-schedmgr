@@ -27,6 +27,8 @@ _DOMAIN_ICONS = {
     "cpu": "power-profile-balanced-symbolic",
     "cache": "drive-multidisk-symbolic",
     "io": "drive-harddisk-symbolic",
+    "gpu": "video-x-generic-symbolic",
+    "net": "network-wireless-symbolic",
 }
 
 
@@ -61,7 +63,9 @@ def strategy_name(domain, strategy):
 
 
 def current_name(domain):
-    """域当前策略的显示名；没有运行策略时为“系统默认”。"""
+    """域当前策略的显示名；不可用域与没有运行策略时都是“系统默认”。"""
+    if not domain.available:
+        return _("System default")
     return strategy_name(domain, domain.current or "none")
 
 

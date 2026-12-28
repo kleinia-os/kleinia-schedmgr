@@ -27,7 +27,7 @@ msgid "%d resource class switched policy"
 msgid_plural "%d resource classes switched policy"
 msgstr[0] "%d 类资源换了策略"
 
-#: pages/overview.py:66 pages/overview.py:69
+#: pages/overview.py:88 pages/overview.py:91
 msgid "%s details"
 msgstr "%s详情"
 
@@ -47,7 +47,7 @@ msgstr "%s的调度器"
 msgid "%s switched to “%s”"
 msgstr "%s 已换成“%s”"
 
-#: present.py:106
+#: present.py:110
 msgid "%s use the system default."
 msgstr "%s使用系统默认。"
 
@@ -71,7 +71,7 @@ msgstr "%s。%s"
 msgid "%s. The fair default scheduler stays in use; page cache and disk policies are not affected."
 msgstr "%s，正在使用系统默认的公平调度。页缓存和磁盘不受影响。"
 
-#: present.py:106
+#: present.py:110
 msgid ", "
 msgstr "、"
 
@@ -123,11 +123,11 @@ msgstr "批量扫描"
 msgid "Cancel"
 msgstr "取消"
 
-#: pages/overview.py:122
+#: pages/overview.py:154
 msgid "Change"
 msgstr "更换"
 
-#: pages/overview.py:124
+#: pages/overview.py:156
 msgid "Change %s policy"
 msgstr "更换%s策略"
 
@@ -135,7 +135,7 @@ msgstr "更换%s策略"
 msgid "Change policy"
 msgstr "更换策略"
 
-#: present.py:101
+#: present.py:105
 msgid "Choose a policy to change how the system allocates resources."
 msgstr "选一种策略，改变系统分配资源的方式。"
 
@@ -223,7 +223,7 @@ msgstr "给每份数据估值，移出最低的"
 msgid "Every task gets a short turn in rotation"
 msgstr "每个任务轮流得到一小段时间"
 
-#: present.py:93
+#: present.py:97
 msgid "Everything uses the system default"
 msgstr "全部使用系统默认"
 
@@ -359,7 +359,7 @@ msgstr "平时使用"
 msgid "Oldest"
 msgstr "最老"
 
-#: present.py:78
+#: present.py:82
 msgid "Other policies"
 msgstr "其他策略"
 
@@ -471,7 +471,7 @@ msgstr "已在快速设置中显示%s"
 msgid "Small requests go first, large ones still get a turn"
 msgstr "小请求先走，大请求也不会一直等"
 
-#: pages/overview.py:235
+#: pages/overview.py:267
 msgid "Start Service"
 msgstr "启动服务"
 
@@ -503,11 +503,11 @@ msgstr "今天 %s 换上"
 msgid "Switched on yesterday at %s"
 msgstr "昨天 %s 换上"
 
-#: pages/overview.py:103
+#: pages/overview.py:125
 msgid "Switching…"
 msgstr "正在切换…"
 
-#: present.py:56
+#: present.py:58 present.py:68
 msgid "System default"
 msgstr "系统默认"
 
@@ -583,11 +583,11 @@ msgstr "策略管理服务返回了无效的策略列表。"
 msgid "The policy manager service is not connected."
 msgstr "策略管理服务未连接。"
 
-#: pages/overview.py:232
+#: pages/overview.py:264
 msgid "The scheduler service isn't running"
 msgstr "调度服务没有运行"
 
-#: pages/overview.py:233
+#: pages/overview.py:265
 msgid "The system is using the default policy. Start the service to choose again."
 msgstr "系统正在使用默认策略。启动服务后可以重新选择。"
 
@@ -595,7 +595,7 @@ msgstr "系统正在使用默认策略。启动服务后可以重新选择。"
 msgid "This action was not authorized."
 msgstr "此操作未获授权。"
 
-#: schedmgr_client.py:87 pages/resource.py:197
+#: schedmgr_client.py:87 pages/overview.py:148 pages/resource.py:197
 msgid "This feature is not available on this system."
 msgstr "该功能在当前系统上不可用。"
 
@@ -607,7 +607,7 @@ msgstr "此内核不能更换 %s 策略"
 msgid "This operation is not supported on this domain (parameters only apply to the CPU scheduler)."
 msgstr "该域不支持此操作（参数仅适用于 CPU 调度器）。"
 
-#: present.py:73
+#: present.py:77
 msgid "This policy has no description."
 msgstr "这个策略没有附带说明。"
 
@@ -619,7 +619,7 @@ msgstr "先分三级，再按期限和位置处理"
 msgid "Time left"
 msgstr "还有时间"
 
-#: present.py:105
+#: present.py:109
 msgid "Turn any of them off to go back to the system default."
 msgstr "停用任意一种，就会恢复系统默认。"
 
@@ -646,3 +646,7 @@ msgstr "观察区"
 #: diagrams.py:562
 msgid "When it slows down, fewer requests run at once"
 msgstr "变慢时，减少同时处理的请求"
+
+#: pages/overview.py:146
+msgid "sched_ext is not enabled on this kernel; policies cannot be changed yet."
+msgstr "当前内核没有启用 sched_ext，暂时不能更换。"
