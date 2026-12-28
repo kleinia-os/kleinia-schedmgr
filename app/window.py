@@ -500,8 +500,10 @@ class SchedMgrWindow(Adw.ApplicationWindow):
     def _on_action_error(self, _client, context, message):
         if context.startswith("apply:") and self.failure_banner.visible:
             # 切换失败已经由失败横幅说明，守护进程原文进详情对话框，
-            # 不再额外弹一条带原文的 Toast（原型在失败后清空 Toast）
+            # 不再额外弹一条带原文的 Toast（原型在失败后清空 Toast）。
+            # pending 在这里才清掉，要再刷新一次概览，其它行的「更换」才会恢复
             self._actions.pop(context, None)
+            self._overview.refresh()
             return
         self.show_toast(message)
         self._overview.refresh()
