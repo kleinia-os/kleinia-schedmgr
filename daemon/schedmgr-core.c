@@ -865,7 +865,10 @@ void pm_strategy_free(gpointer p)
     if (!s)
         return;
     g_free(s->name);
+    g_free(s->display_name);
     g_free(s->description);
+    g_free(s->suited_for);
+    g_free(s->group);
     g_free(s);
 }
 

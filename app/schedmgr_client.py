@@ -306,7 +306,7 @@ class SchedMgrClient(GObject.Object):
 
     @staticmethod
     def _warn(message):
-        GLib.log(None, GLib.LogLevelFlags.LEVEL_WARNING, "schedmgr_client: %s", message)
+        print("schedmgr_client: %s" % message, file=sys.stderr, flush=True)
 
     def _on_name_appeared(self, conn, name, owner):
         self._conn = conn
