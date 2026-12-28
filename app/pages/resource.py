@@ -112,7 +112,9 @@ class ResourceView(StateView):
 
         self._diagram = Diagram("none", show_labels=True, backdrop=True)
         _fit_frame(self._diagram, DIAGRAM_WIDTH)
-        frame = Gtk.Box(css_classes=["card"])
+        # 原型的示意图框只是一层 3.5% 前景色淡底（Diagram 自己垫），没有卡片的
+        # 边框和阴影，所以这里不加 card 类
+        frame = Gtk.Box()
         frame.append(self._diagram)
         self._caption = Gtk.Label(xalign=0.5, wrap=True,
                                   justify=Gtk.Justification.CENTER,
