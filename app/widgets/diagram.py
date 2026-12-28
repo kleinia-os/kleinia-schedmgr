@@ -13,7 +13,9 @@
   * 无障碍：有图的控件角色为图片，名称是「示意图：<说明>」；没有示意图的
     策略画占位图，角色为标签，名称就是那段占位文字；
   * ``show_labels=False`` 对应概览行里的小图：只保留块与数字，不画文字
-    标签（概览行高度有限，标签会互相挤压）。
+    标签（概览行高度有限，标签会互相挤压）；
+  * ``backdrop=True`` 在图下垫一层卡片圆角的前景色淡底（前景色 3.5% 不
+    透明度），用于概览行与资源页的示意图框；策略卡片里的图不加底色。
 
 控件本身不接受输入，也不持有任何全局状态；``key`` 变化后重画并同步无障碍
 名称。
@@ -23,7 +25,7 @@ import gi
 
 gi.require_version("Gtk", "4.0")
 
-from gi.repository import Gtk
+from gi.repository import Gsk, Graphene, Gtk
 
 import i18n
 
@@ -31,16 +33,21 @@ _ = i18n._
 
 import diagrams
 
+# 示意图框垫底的圆角：与主题的卡片圆角一致（规范：卡片圆角 12）
+BACKDROP_RADIUS = 12.0
+BACKDROP_ALPHA = 0.035
+
 
 class Diagram(Gtk.Widget):
     """一张 320×124 的策略示意图。"""
 
     __gtype_name__ = "SchedMgrDiagram"
 
-    def __init__(self, key, show_labels=True):
+    def __init__(self, key, show_labels=True, backdrop=False):
         super().__init__()
         self._key = key
         self._show_labels = show_labels
+        self._backdrop = backdrop
         self._sync_accessible()
 
     @property
@@ -87,6 +94,15 @@ class Diagram(Gtk.Widget):
             return
         palette = diagrams.palette_from_widget(self)
         font = self.get_pango_context().get_font_description()
+        if self._backdrop:
+            rect = Graphene.Rect().init(0.0, 0.0, width, height)
+            rounded = Gsk.RoundedRect()
+            rounded.init(rect, BACKDROP_RADIUS, BACKDROP_RADIUS,
+                         BACKDROP_RADIUS, BACKDROP_RADIUS)
+            tint = self.get_color()
+            tint.alpha = BACKDROP_ALPHA
+            snapshot.append_rounded_rect(rounded)
+            snapshot.append_color(tint, rect)
         if self.caption:
             diagrams.draw(snapshot, self._key, width, height, palette, font,
                           self._show_labels)

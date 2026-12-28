@@ -107,7 +107,7 @@ class ResourceView(StateView):
         self._narrow = None
         self._surface = None
 
-        self._diagram = Diagram("none", show_labels=True)
+        self._diagram = Diagram("none", show_labels=True, backdrop=True)
         _fit_diagram(self._diagram, DIAGRAM_WIDTH)
         frame = Gtk.Box(css_classes=["card"])
         frame.set_margin_top(_FRAME_TOP)
@@ -230,7 +230,7 @@ class ResourceView(StateView):
         say = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6,
                       hexpand=True)
         title = Gtk.Label(label=present.current_name(domain), xalign=0,
-                          wrap=True, css_classes=["title-2"])
+                          wrap=True, css_classes=["title-1"])
         title.set_width_chars(_TITLE_CHARS)
         detail = Gtk.Label(label=present.strategy_description(domain, current),
                            xalign=0, wrap=True,
@@ -260,9 +260,9 @@ class ResourceView(StateView):
         self._window.apply_policy(self._path, "none")
 
     def _build_more_button(self, domain, running):
-        button = Gtk.MenuButton(icon_name="view-more-symbolic",
-                                css_classes=["flat"],
-                                valign=Gtk.Align.CENTER)
+        button = Gtk.Button(icon_name="view-more-symbolic",
+                            css_classes=["flat", "image-button"],
+                            valign=Gtk.Align.CENTER)
         label = _("More options for %s") % domain.title
         button.set_tooltip_text(label)
         button.update_property([Gtk.AccessibleProperty.LABEL], [label])
@@ -310,7 +310,9 @@ class ResourceView(StateView):
         menu.append_section(None, section)
 
         button.insert_action_group("res", actions)
-        button.set_menu_model(menu)
+        popover = Gtk.PopoverMenu.new_from_model(menu)
+        popover.set_parent(button)
+        button.connect("clicked", lambda _button: popover.popup())
         return button
 
     def _on_restart(self, _action, _parameter, domain):

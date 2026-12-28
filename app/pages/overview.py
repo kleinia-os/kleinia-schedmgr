@@ -33,6 +33,7 @@ from i18n import _  # noqa: E402
 import present  # noqa: E402
 import schedmgr_client  # noqa: E402
 from kleinia_ui.state_view import StateView  # noqa: E402
+from pages import strategies  # noqa: E402
 from widgets import Diagram  # noqa: E402
 
 _SYSTEM_DEFAULT = ("", "none")
@@ -71,8 +72,9 @@ class OverviewRow(Gtk.ListBoxRow):
             self._preview.set_child(Adw.Spinner())
             self._preview.set_sensitive(False)
         else:
-            self._preview.set_child(Diagram(domain.current or "none",
-                                           show_labels=False))
+            self._preview.set_child(Diagram(
+                strategies.diagram_key(domain, domain.current),
+                show_labels=False, backdrop=True))
         box.append(self._preview)
 
         text = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2,
