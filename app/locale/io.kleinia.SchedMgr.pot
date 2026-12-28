@@ -53,7 +53,7 @@ msgstr ""
 msgid "An idle core is filled at once"
 msgstr ""
 
-#: schedmgr-client.py:127
+#: schedmgr-client.py:127 schedmgr-client.py:836
 msgid "Another strategy operation is in progress — wait for it to finish and try again."
 msgstr ""
 
@@ -193,8 +193,24 @@ msgstr ""
 msgid "Failed to apply policy “%s”: %s"
 msgstr ""
 
-#: schedmgr-client.py:231
+#: schedmgr-client.py:280
+msgid "Failed to connect to the %s bus: %s"
+msgstr ""
+
+#: schedmgr-client.py:372
 msgid "Failed to create proxy for %s (%s): %s"
+msgstr ""
+
+#: schedmgr-client.py:414
+msgid "Failed to list the scheduler domains: %s"
+msgstr ""
+
+#: schedmgr-client.py:599
+msgid "Failed to list the strategies of %s: %s"
+msgstr ""
+
+#: schedmgr-client.py:521
+msgid "Failed to read the block device list: %s"
 msgstr ""
 
 #: pages.py:656 window.py:74
@@ -489,7 +505,7 @@ msgstr ""
 msgid "Tasks that yield early go first"
 msgstr ""
 
-#: schedmgr-client.py:430
+#: schedmgr-client.py:844
 msgid "That device is no longer present."
 msgstr ""
 
@@ -517,7 +533,19 @@ msgstr ""
 msgid "The policy manager daemon reported a failure."
 msgstr ""
 
-#: schedmgr-client.py:432
+#: schedmgr-client.py:530
+msgid "The policy manager returned an invalid device list."
+msgstr ""
+
+#: schedmgr-client.py:439
+msgid "The policy manager returned an invalid domain list."
+msgstr ""
+
+#: schedmgr-client.py:627
+msgid "The policy manager returned an invalid strategy list."
+msgstr ""
+
+#: schedmgr-client.py:324 schedmgr-client.py:846
 msgid "The policy manager service is not connected."
 msgstr ""
 

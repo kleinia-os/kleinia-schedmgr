@@ -53,7 +53,7 @@ msgstr "全部设备"
 msgid "An idle core is filled at once"
 msgstr "有空闲核心就立刻补上"
 
-#: schedmgr-client.py:127
+#: schedmgr-client.py:127 schedmgr-client.py:836
 msgid "Another strategy operation is in progress — wait for it to finish and try again."
 msgstr "该域已有策略操作正在进行——请等它完成后再试。"
 
@@ -193,9 +193,25 @@ msgstr "快到期"
 msgid "Failed to apply policy “%s”: %s"
 msgstr "策略 “%s” 应用失败：%s"
 
-#: schedmgr-client.py:231
+#: schedmgr-client.py:280
+msgid "Failed to connect to the %s bus: %s"
+msgstr "连接 %s 总线失败：%s"
+
+#: schedmgr-client.py:372
 msgid "Failed to create proxy for %s (%s): %s"
 msgstr "为 %s (%s) 创建代理失败：%s"
+
+#: schedmgr-client.py:414
+msgid "Failed to list the scheduler domains: %s"
+msgstr "无法列出调度域：%s"
+
+#: schedmgr-client.py:599
+msgid "Failed to list the strategies of %s: %s"
+msgstr "无法列出 %s 的策略：%s"
+
+#: schedmgr-client.py:521
+msgid "Failed to read the block device list: %s"
+msgstr "无法读取块设备列表：%s"
 
 #: pages.py:656 window.py:74
 msgid "Global IO Policy"
@@ -489,7 +505,7 @@ msgstr "每次只运行一小会儿的任务先运行"
 msgid "Tasks that yield early go first"
 msgstr "提前让出 CPU 的任务先运行"
 
-#: schedmgr-client.py:430
+#: schedmgr-client.py:844
 msgid "That device is no longer present."
 msgstr "该设备已不存在。"
 
@@ -517,7 +533,19 @@ msgstr "操作超时——守护进程可能仍在后台完成该操作。"
 msgid "The policy manager daemon reported a failure."
 msgstr "策略管理守护进程报告了失败。"
 
-#: schedmgr-client.py:432
+#: schedmgr-client.py:530
+msgid "The policy manager returned an invalid device list."
+msgstr "策略管理服务返回了无效的设备列表。"
+
+#: schedmgr-client.py:439
+msgid "The policy manager returned an invalid domain list."
+msgstr "策略管理服务返回了无效的域列表。"
+
+#: schedmgr-client.py:627
+msgid "The policy manager returned an invalid strategy list."
+msgstr "策略管理服务返回了无效的策略列表。"
+
+#: schedmgr-client.py:324 schedmgr-client.py:846
 msgid "The policy manager service is not connected."
 msgstr "策略管理服务未连接。"
 

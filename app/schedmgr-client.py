@@ -9,18 +9,24 @@
     加载缓存属性，并自动订阅 org.freedesktop.DBus.Properties.PropertiesChanged；
   * 通过 g-signal 订阅 StrategyChanged / StrategyFailed / DevicesChanged；
   * **禁止轮询**：所有 UI 刷新均由 GObject 信号驱动（本文件对外发信号，
-    窗口层订阅后按需读取缓存属性）；
+    界面层订阅后读取不可变状态对象）；
   * 方法调用全部异步（proxy.call），错误经 friendly_dbus_error 转成
-    人读文案后以 "action-error" 信号抛给 UI（未授权 / 操作在途 / 超时
+    人读文案后以 "action-error" 信号抛给界面（未授权 / 操作在途 / 超时
     有专门文案）。状态变更类调用的超时是 330 s：daemon 在应答前可能
     等待 polkit 授权最长 300 s，客户端超时必须晚于它，否则会在授权
     对话框还没关闭时误报失败。
 
-总线选择：默认 system；`--session` / KLEINIA_SCHEDMGR_BUS=session 时用会话总线。
+翻译：daemon 返回的所有人类可读字符串都是英文 msgid，归属
+kleinia-schedmgrd gettext 域，本文件用 i18n.daemon_() 翻译后才能装进
+DomainState / DeviceState / Strategy；客户端自身的错误文案走应用域 _()。
+
+总线选择：默认 system；`--session` / KLEINIA_SCHEDMGR_BUS=session 时用会话
+总线；KLEINIA_SCHEDMGR_ADDRESS 直连测试用的私有总线地址。
 """
 
 import os
 import sys
+from typing import NamedTuple
 
 import gi
 
@@ -32,7 +38,7 @@ from gi.repository import Gio, GLib, GObject  # noqa: E402
 _HERE = os.path.dirname(os.path.abspath(__file__))
 if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
-from i18n import _  # noqa: E402
+from i18n import _, daemon_  # noqa: E402
 
 # ---------------------------------------------------------------------------
 # 常量（DBus 命名与接口）
@@ -42,31 +48,25 @@ ROOT_PATH = "/io/kleinia/SchedMgr"
 IFACE_POLICY = "io.kleinia.Sched1"
 IFACE_MANAGER = "io.kleinia.Manager1"
 IFACE_IO = "io.kleinia.Io1"
+IFACE_BLOCK = "io.kleinia.BlockDevice1"
 
 CPU_PATH = ROOT_PATH + "/Cpu"
 CACHE_PATH = ROOT_PATH + "/Cache"
 IO_PATH = ROOT_PATH + "/Io"
 
-# 域键 -> 对象路径（Io 为全局对象；设备对象 /Io/<dev> 动态发现）
-DOMAIN_PATHS = {
-    "cpu": CPU_PATH,
-    "cache": CACHE_PATH,
-    "io": IO_PATH,
-}
+CONNECTION_CONNECTING = "connecting"
+CONNECTION_CONNECTED = "connected"
+CONNECTION_RECONNECTING = "reconnecting"
+CONNECTION_DISCONNECTED = "disconnected"
 
-# 连接成功后必须就位的代理（根 + 三域 + Io 设备列表）
-_EXPECTED_PROXIES = [
-    (ROOT_PATH, IFACE_MANAGER),
-    (CPU_PATH, IFACE_POLICY),
-    (CACHE_PATH, IFACE_POLICY),
-    (IO_PATH, IFACE_POLICY),
-    (IO_PATH, IFACE_IO),
-]
+# 总线名消失后等待它回来的宽限期；超时转 disconnected，但数据保留
+RECONNECT_GRACE_MS = 8000
 
 # 状态变更类方法（ApplyStrategy / ApplyStrategyWithParams / StopStrategy /
 # RestartStrategy / RestoreDefault）的超时。daemon 应答前可能等待 polkit
 # 授权最长 300 s，客户端超时必须晚于它（330 s），否则授权对话框还没关闭
-# 就会误报超时失败。读取类（ListStrategies、属性）保持 GDBus 默认超时。
+# 就会误报超时失败。读取类（ListStrategies、ListDomains、属性）保持
+# GDBus 默认超时。
 TIMEOUT_MUTATING_MS = 330000
 _MUTATING_METHODS = ("ApplyStrategy", "ApplyStrategyWithParams",
                      "StopStrategy", "RestartStrategy", "RestoreDefault")
@@ -136,50 +136,129 @@ def friendly_dbus_error(err):
     return detail or msg
 
 
+def _daemon_text(value):
+    """翻译 daemon 给出的 msgid；空串保持空串。
+
+    gettext("") 会返回目录头而不是空串，因此空串必须先挡掉（daemon 用
+    空串表示“没有提供”）。
+    """
+    return daemon_(value) if value else ""
+
+
+class Strategy(NamedTuple):
+    """ListStrategies 的一行；后四个字段为空串表示目录里没有该策略。"""
+
+    id: str
+    name: str
+    description: str
+    suited_for: str
+    group: str
+
+
+class DomainState(NamedTuple):
+    path: str
+    kind: str
+    title: str
+    current: str
+    params: tuple
+    default: str
+    description: str
+    available: bool
+    status_message: str
+    previous: str
+    last_changed_at: int
+    strategies: tuple
+    loading: bool
+
+
+class DeviceState(NamedTuple):
+    path: str
+    name: str
+    model: str
+    size_bytes: int
+    current: str
+    params: tuple
+    default: str
+    description: str
+    available: bool
+    status_message: str
+    previous: str
+    last_changed_at: int
+    strategies: tuple
+    loading: bool
+
+
 class SchedMgrClient(GObject.Object):
     """策略管理器 DBus 客户端（缓存属性 + 信号驱动，无轮询）。
 
     对外信号：
-      ready()                       总线名出现，全部代理与策略表就绪
-      vanished()                    总线名消失（daemon 掉线）
-      manager-changed()             Manager1 属性变化（Backend/Version/...）
-      domain-changed(str domain)    cpu|cache|io 域状态变化（含 StrategyChanged）
-      device-changed(str path)      某设备对象状态/策略表就绪或变化
-      devices-changed()             设备列表增删（UI 应重建设备组）
-      strategy-failed(str domain_or_path, str strategy, str reason)
-      action-error(str context, str message)   方法调用失败（未授权 / 操作在途
-                                                / 超时等已映射为人读文案）
+      ready()                        Manager 代理、ListDomains、每个域与设备
+                                     的 ListStrategies 全部到位（每代一次）
+      vanished()                     总线名消失（daemon 掉线）
+      connection-changed(str)        connecting/connected/reconnecting/
+                                     disconnected 状态变化
+      domains-changed()              域清单变化（新增/移除域，或整体重建）
+      domain-changed(str path)       某域属性或策略表变化
+      device-changed(str path)       某设备属性或策略表变化
+      devices-changed()              设备清单增删
+      strategy-failed(str path, str strategy, str reason)
+                                     Sched1.StrategyFailed 透传（reason 已翻译）
+      action-error(str context, str message)   方法调用失败（message 可直显）
       action-done(str context)                 方法调用成功
-                                                （UI 据此弹成功 Toast 并解除 busy）
+
+    状态对象（DomainState / DeviceState / Strategy）不可变；每次属性变化
+    重建并发出对应信号。reconnecting / disconnected 期间保留最后一次
+    快照（界面灰显），只有 reconnect() 清空重建。
     """
 
     __gsignals__ = {
         "ready": (GObject.SignalFlags.RUN_FIRST, None, ()),
         "vanished": (GObject.SignalFlags.RUN_FIRST, None, ()),
-        "manager-changed": (GObject.SignalFlags.RUN_FIRST, None, ()),
+        "connection-changed": (GObject.SignalFlags.RUN_FIRST, None, (str,)),
+        "domains-changed": (GObject.SignalFlags.RUN_FIRST, None, ()),
         "domain-changed": (GObject.SignalFlags.RUN_FIRST, None, (str,)),
         "device-changed": (GObject.SignalFlags.RUN_FIRST, None, (str,)),
         "devices-changed": (GObject.SignalFlags.RUN_FIRST, None, ()),
-        "strategy-failed": (GObject.SignalFlags.RUN_FIRST, None, (str, str, str)),
+        "strategy-failed": (GObject.SignalFlags.RUN_FIRST, None,
+                            (str, str, str)),
         "action-error": (GObject.SignalFlags.RUN_FIRST, None, (str, str)),
         "action-done": (GObject.SignalFlags.RUN_FIRST, None, (str,)),
     }
+
+    connection = GObject.Property(type=str, default=CONNECTION_CONNECTING)
+    ever_connected = GObject.Property(type=bool, default=False)
 
     def __init__(self, bus_type=Gio.BusType.SYSTEM):
         GObject.Object.__init__(self)
         self._bus_type = bus_type
         self._conn = None
-        self._proxies = {}        # (path, iface) -> Gio.DBusProxy
-        self._strategies = {}     # path -> [(name, description), ...]
-        self._device_paths = []   # [object_path, ...]
+        self._watch_id = 0
+        self._proxies = {}          # (path, iface) -> Gio.DBusProxy
+
+        self._domain_order = []     # ListDomains 顺序中的对象路径
+        self._domain_meta = {}      # path -> (kind, title_msgid)
+        self._domain_state = {}     # path -> DomainState
+        self._strategies = {}       # path -> tuple[Strategy, ...]
+        self._loading = set()       # 策略表在途的对象路径
+
+        self._devices_by_io = {}     # io 域路径 -> [device path, ...]
+        self._device_order = []      # 全部设备，按域顺序再按设备名
+        self._device_state = {}      # path -> DeviceState
+
+        self._pending = {}           # path -> 在途操作的目标策略 id/动作
+        self._pending_context = {}   # path -> action-done/error 的 context
+
         self._ready = False
-        # 代理创建 / ListStrategies / 设备查询都是异步的：每次名称出现或
-        # 消失都递增代数，回调携带发起时的代数，旧代回调一律丢弃——否则
-        # daemon 在启动中途消失时，迟到的旧代回调会重新填满代理缓存并误
-        # 发 ready，界面停在假“在线”
+        self._domains_listed = False
+        self._io_ready = set()       # 已读到 Devices 的 io 域路径
         self._generation = 0
-        # 测试钩子：KLEINIA_SCHEDMGR_ADDRESS=<dbus address> 直连指定地址的总线
-        # （用于在私有测试总线上联调而不干扰 GTK 的 portal/会话总线）
+        self._started_generation = -1
+        self._reconnect_timer = 0
+        self._pending_reconnect = False
+        self._seen_name = False
+
+        # 测试钩子：KLEINIA_SCHEDMGR_ADDRESS=<dbus address> 直连指定地址的
+        # 总线（用于在私有测试总线上联调而不干扰 GTK 的 portal/会话总线）
         address = os.environ.get("KLEINIA_SCHEDMGR_ADDRESS", "").strip()
         if address:
             self._conn = Gio.DBusConnection.new_for_address_sync(
@@ -187,32 +266,95 @@ class SchedMgrClient(GObject.Object):
                 Gio.DBusConnectionFlags.AUTHENTICATION_CLIENT
                 | Gio.DBusConnectionFlags.MESSAGE_BUS_CONNECTION,
                 None, None)
-            self._watch_id = Gio.bus_watch_name_on_connection(
-                self._conn, BUS_NAME, Gio.BusNameWatcherFlags.NONE,
-                self._on_name_appeared, self._on_name_vanished)
+            self._watch_on_connection()
         else:
-            self._watch_id = Gio.bus_watch_name(
-                bus_type, BUS_NAME, Gio.BusNameWatcherFlags.NONE,
-                self._on_name_appeared, self._on_name_vanished)
+            Gio.bus_get(bus_type, None, self._bus_ready)
 
     # ------------------------------------------------------------------
     # 名称监听与代理生命周期
     # ------------------------------------------------------------------
+    def _bus_ready(self, source, result, user_data=None):
+        try:
+            conn = Gio.bus_get_finish(result)
+        except GLib.Error as err:
+            message = _("Failed to connect to the %s bus: %s") \
+                % ("session" if self._bus_type == Gio.BusType.SESSION
+                   else "system", err.message)
+            self._warn(message)
+            self.emit("action-error", "connect", message)
+            return
+        self._conn = conn
+        self._watch_on_connection()
+        if self._pending_reconnect:
+            self._pending_reconnect = False
+            self._begin()
+
+    def _watch_on_connection(self):
+        if self._watch_id:
+            Gio.bus_unwatch_name(self._watch_id)
+            self._watch_id = 0
+        self._watch_id = Gio.bus_watch_name_on_connection(
+            self._conn, BUS_NAME, Gio.BusNameWatcherFlags.NONE,
+            self._on_name_appeared, self._on_name_vanished)
+
+    @staticmethod
+    def _warn(message):
+        GLib.warning("schedmgr-client: %s", message)
+
     def _on_name_appeared(self, conn, name, owner):
         self._conn = conn
-        self._generation += 1
-        self._ready = False
-        for path, iface in _EXPECTED_PROXIES:
-            self._new_proxy(path, iface)
+        self._seen_name = True
+        self._cancel_reconnect_timer()
+        if self._started_generation == self._generation:
+            return
+        self._begin()
 
     def _on_name_vanished(self, conn, name):
+        if not self._seen_name:
+            # 名称从未出现过：保持 connecting，等它在启动服务后出现
+            return
         self._generation += 1
+        self._started_generation = -1
         self._ready = False
+        self._domains_listed = False
+        self._io_ready.clear()
         self._proxies.clear()
-        self._strategies.clear()
-        self._device_paths = []
-        # 无论之前是否就绪都通知 UI 进入离线态（连接对象保留备用）
+        self._loading.clear()
+        # 旧快照保留：界面据此灰显，而不是突然变成空列表
+        self._abort_pending(_("The policy manager service is not connected."))
         self.emit("vanished")
+        if not self.ever_connected:
+            self._set_connection(CONNECTION_DISCONNECTED)
+            return
+        self._set_connection(CONNECTION_RECONNECTING)
+        self._reconnect_timer = GLib.timeout_add(
+            RECONNECT_GRACE_MS, self._reconnect_timed_out)
+
+    def _reconnect_timed_out(self):
+        self._reconnect_timer = 0
+        if not self._ready and self.connection == CONNECTION_RECONNECTING:
+            self._set_connection(CONNECTION_DISCONNECTED)
+        return GLib.SOURCE_REMOVE
+
+    def _cancel_reconnect_timer(self):
+        if self._reconnect_timer:
+            GLib.source_remove(self._reconnect_timer)
+            self._reconnect_timer = 0
+
+    def _begin(self):
+        """建立新一代代理（名称出现或 reconnect() 主动触发）。
+
+        名称出现时保留旧快照，直到新的 ListDomains 返回；reconnect()
+        会先清空快照再调用本函数。
+        """
+        self._generation += 1
+        self._started_generation = self._generation
+        self._ready = False
+        self._domains_listed = False
+        self._io_ready.clear()
+        self._proxies.clear()
+        self._loading.clear()
+        self._new_proxy(ROOT_PATH, IFACE_MANAGER)
 
     def _new_proxy(self, path, iface):
         Gio.DBusProxy.new(
@@ -227,112 +369,222 @@ class SchedMgrClient(GObject.Object):
         try:
             proxy = Gio.DBusProxy.new_finish(result)
         except GLib.Error as err:
-            self.emit("action-error", "connect",
-                      _("Failed to create proxy for %s (%s): %s")
-                      % (path, iface, err.message))
+            message = _("Failed to create proxy for %s (%s): %s") \
+                % (path, iface, err.message)
+            self._warn(message)
+            self.emit("action-error", "connect", message)
             return
-        proxy.connect("g-properties-changed", self._on_props_changed, path, iface)
+        proxy.connect("g-properties-changed", self._on_props_changed,
+                      path, iface)
         proxy.connect("g-signal", self._on_g_signal, path, iface)
         self._proxies[(path, iface)] = proxy
-        if iface == IFACE_POLICY:
-            # 策略表不是属性，只能在对象就绪时一次性调用 ListStrategies（非轮询）
-            self._fetch_strategies(path, proxy)
-        if (path, iface) == (IO_PATH, IFACE_IO):
-            self._sync_devices_from_proxy(proxy)
-        self._check_ready()
-
-    def _check_ready(self):
-        if self._ready:
-            return
-        if all(key in self._proxies for key in _EXPECTED_PROXIES):
-            self._ready = True
-            self.emit("ready")
-
-    # ------------------------------------------------------------------
-    # 信号 / 属性回调
-    # ------------------------------------------------------------------
-    def _on_props_changed(self, proxy, changed, invalidated, path, iface):
-        keys = list(changed.unpack().keys()) if changed is not None else []
         if iface == IFACE_MANAGER:
-            self.emit("manager-changed")
-        elif iface == IFACE_IO:
-            if "Devices" in keys:
-                self._sync_devices_from_proxy(proxy)
+            self._list_domains(proxy)
         elif iface == IFACE_POLICY:
-            domain = self._domain_of(path)
-            if domain is not None:
-                self.emit("domain-changed", domain)
+            # 策略表不是属性，只能在对象就绪时一次性调用 ListStrategies；
+            # 先置 loading，让界面在应答前显示“加载中”而不是空清单
+            self._loading.add(path)
+            if path in self._domain_meta:
+                self._rebuild_domain(path)
+                self.emit("domain-changed", path)
             else:
+                self._rebuild_device(path)
                 self.emit("device-changed", path)
-
-    def _on_g_signal(self, proxy, sender, signal, params, path, iface):
-        if iface == IFACE_POLICY:
-            if signal == "StrategyChanged":
-                # 属性缓存已由随后的 PropertiesChanged/前序更新同步；这里只通知 UI
-                domain = self._domain_of(path)
-                if domain is not None:
-                    self.emit("domain-changed", domain)
-                else:
-                    self.emit("device-changed", path)
-            elif signal == "StrategyFailed":
-                strategy, reason = params.unpack()
-                target = self._domain_of(path) or path
-                self.emit("strategy-failed", target, strategy, reason)
-        elif iface == IFACE_IO and signal == "DevicesChanged":
-            # 保险起见重读一次设备列表（信号驱动的一次性查询，不是轮询）
-            self._sync_devices_from_proxy(proxy)
-
-    @staticmethod
-    def _domain_of(path):
-        for domain, p in DOMAIN_PATHS.items():
-            if p == path:
-                return domain
-        return None
+            self._fetch_strategies(path)
+        elif iface == IFACE_BLOCK:
+            self._rebuild_device(path)
+            self.emit("device-changed", path)
+        elif iface == IFACE_IO:
+            self._sync_devices_from_proxy(proxy, path)
+        self._maybe_ready()
 
     # ------------------------------------------------------------------
-    # 设备发现
+    # Manager1：域清单
     # ------------------------------------------------------------------
-    def _sync_devices_from_proxy(self, proxy):
-        cached = proxy.get_cached_property("Devices")
-        if cached is not None:
-            self._sync_devices(cached.unpack())
-        else:
-            proxy.call(
-                "org.freedesktop.DBus.Properties.Get",
-                GLib.Variant("(ss)", (IFACE_IO, "Devices")),
-                Gio.DBusCallFlags.NONE, -1, None,
-                self._get_devices_done, self._generation)
+    def _list_domains(self, proxy):
+        proxy.call("ListDomains", None, Gio.DBusCallFlags.NONE, -1, None,
+                   self._list_domains_done, self._generation)
 
-    def _get_devices_done(self, source, result, generation):
+    def _list_domains_done(self, source, result, generation):
         if generation != self._generation:
             return
         try:
             value = source.call_finish(result)
-        except GLib.Error:
+        except GLib.Error as err:
+            message = _("Failed to list the scheduler domains: %s") \
+                % friendly_dbus_error(err)
+            self._warn(message)
+            self.emit("action-error", "list-domains", message)
+            return
+        rows = value.unpack()
+        if len(rows) != 1 or not isinstance(rows[0], (list, tuple)):
+            self._invalid_domains()
+            return
+        order = []
+        meta = {}
+        for row in rows[0]:
+            if not isinstance(row, (list, tuple)) or len(row) != 3 \
+                    or not all(isinstance(field, str) for field in row):
+                self._invalid_domains()
+                return
+            path, kind, title = (str(field) for field in row)
+            if path in meta:
+                self._invalid_domains()
+                return
+            order.append(path)
+            meta[path] = (kind, title)
+        self._apply_domains(order, meta)
+
+    def _invalid_domains(self):
+        message = _("The policy manager returned an invalid domain list.")
+        self._warn(message)
+        self.emit("action-error", "list-domains", message)
+
+    def _apply_domains(self, order, meta):
+        old_paths = set(self._domain_order)
+        new_paths = set(order)
+        for gone in old_paths - new_paths:
+            self._drop_domain(gone)
+        self._domain_order = order
+        self._domain_meta = meta
+        self._refresh_device_order()
+        self._prune_devices()
+        for path in order:
+            kind, _title = meta[path]
+            if (path, IFACE_POLICY) not in self._proxies:
+                self._new_proxy(path, IFACE_POLICY)
+            if kind == "io" and (path, IFACE_IO) not in self._proxies:
+                self._new_proxy(path, IFACE_IO)
+            self._rebuild_domain(path)
+        self._domains_listed = True
+        self.emit("domains-changed")
+        self._maybe_ready()
+
+    def _drop_domain(self, path):
+        self._proxies.pop((path, IFACE_POLICY), None)
+        self._proxies.pop((path, IFACE_IO), None)
+        self._domain_state.pop(path, None)
+        self._domain_meta.pop(path, None)
+        self._strategies.pop(path, None)
+        self._loading.discard(path)
+        self._io_ready.discard(path)
+        for device in self._devices_by_io.pop(path, []):
+            self._drop_device(device)
+
+    def _maybe_ready(self):
+        if self._ready or not self._domains_listed:
+            return
+        for path in self._domain_order:
+            if (path, IFACE_POLICY) not in self._proxies:
+                return
+            if path in self._loading:
+                return
+            kind = self._domain_meta.get(path, ("", ""))[0]
+            if kind == "io":
+                if (path, IFACE_IO) not in self._proxies:
+                    return
+                if path not in self._io_ready:
+                    return
+        for path in self._device_order:
+            if (path, IFACE_POLICY) not in self._proxies:
+                return
+            if (path, IFACE_BLOCK) not in self._proxies:
+                return
+            if path in self._loading:
+                return
+        self._ready = True
+        self.ever_connected = True
+        self._set_connection(CONNECTION_CONNECTED)
+        self.emit("ready")
+
+    # ------------------------------------------------------------------
+    # 设备发现
+    # ------------------------------------------------------------------
+    def _sync_devices_from_proxy(self, proxy, io_path):
+        cached = proxy.get_cached_property("Devices")
+        if cached is not None:
+            self._sync_devices(io_path, cached.unpack())
+            return
+        proxy.call(
+            "org.freedesktop.DBus.Properties.Get",
+            GLib.Variant("(ss)", (IFACE_IO, "Devices")),
+            Gio.DBusCallFlags.NONE, -1, None,
+            self._get_devices_done, (io_path, self._generation))
+
+    def _get_devices_done(self, source, result, user_data):
+        io_path, generation = user_data
+        if generation != self._generation:
+            return
+        try:
+            value = source.call_finish(result)
+        except GLib.Error as err:
+            message = _("Failed to read the block device list: %s") \
+                % friendly_dbus_error(err)
+            self._warn(message)
+            self.emit("action-error", "list-devices", message)
             return
         # Properties.Get 的应答是 (v)：unpack 会透明拆包内层 Variant，取首
-        # 元素即得到设备对象路径的 Python 列表，与属性缓存路径
-        # get_cached_property("Devices").unpack() 产出的列表同型
-        self._sync_devices(value.unpack()[0])
+        # 元素即得到设备对象路径的 Python 列表，与属性缓存路径产出的列表同型
+        unpacked = value.unpack()
+        if len(unpacked) != 1 or not isinstance(unpacked[0], (list, tuple)):
+            message = _("The policy manager returned an invalid device list.")
+            self._warn(message)
+            self.emit("action-error", "list-devices", message)
+            return
+        self._sync_devices(io_path, unpacked[0])
 
-    def _sync_devices(self, paths):
-        new_paths = [str(p) for p in paths]
-        old = set(self._device_paths)
-        cur = set(new_paths)
-        # 先移除消失的设备
-        for gone in old - cur:
-            self._proxies.pop((gone, IFACE_POLICY), None)
-            self._strategies.pop(gone, None)
-        self._device_paths = new_paths
-        # 为新设备创建代理（代理就绪后会 fetch 策略表并 emit device-changed）
-        for added in cur - old:
-            self._new_proxy(added, IFACE_POLICY)
+    def _sync_devices(self, io_path, paths):
+        new_paths = [str(path) for path in paths]
+        old_paths = self._devices_by_io.get(io_path, [])
+        old_set = set(old_paths)
+        new_set = set(new_paths)
+        self._devices_by_io[io_path] = new_paths
+        for gone in old_set - new_set:
+            self._drop_device(gone)
+        # 按新清单补齐代理：重连后快照里的设备集合可能没变，但代理已被
+        # _begin() 清空，不能只处理新增的设备
+        for device in new_paths:
+            if (device, IFACE_POLICY) not in self._proxies:
+                self._new_proxy(device, IFACE_POLICY)
+            if (device, IFACE_BLOCK) not in self._proxies:
+                self._new_proxy(device, IFACE_BLOCK)
+        self._refresh_device_order()
+        self._io_ready.add(io_path)
         self.emit("devices-changed")
+        self._maybe_ready()
+
+    def _refresh_device_order(self):
+        order = []
+        seen = set()
+        for path in self._domain_order:
+            if self._domain_meta.get(path, ("", ""))[0] != "io":
+                continue
+            for device in self._devices_by_io.get(path, []):
+                if device not in seen:
+                    seen.add(device)
+                    order.append(device)
+        self._device_order = order
+
+    def _prune_devices(self):
+        keep = set(self._device_order)
+        for path in set(self._device_state) - keep:
+            self._drop_device(path)
+
+    def _drop_device(self, path):
+        self._proxies.pop((path, IFACE_POLICY), None)
+        self._proxies.pop((path, IFACE_BLOCK), None)
+        self._device_state.pop(path, None)
+        self._strategies.pop(path, None)
+        self._loading.discard(path)
 
     # ------------------------------------------------------------------
-    # 策略表
+    # 策略表与状态快照
     # ------------------------------------------------------------------
-    def _fetch_strategies(self, path, proxy):
+    def _fetch_strategies(self, path):
+        proxy = self._proxies.get((path, IFACE_POLICY))
+        if proxy is None:
+            return
+        self._loading.add(path)
         proxy.call("ListStrategies", None, Gio.DBusCallFlags.NONE, -1, None,
                    self._strategies_done, (path, self._generation))
 
@@ -340,21 +592,53 @@ class SchedMgrClient(GObject.Object):
         path, generation = user_data
         if generation != self._generation:
             return
+        self._loading.discard(path)
         try:
             value = source.call_finish(result)
         except GLib.Error as err:
-            self.emit("action-error", "list-strategies", friendly_dbus_error(err))
+            message = _("Failed to list the strategies of %s: %s") \
+                % (path, friendly_dbus_error(err))
+            self._warn(message)
+            self.emit("action-error", "list-strategies", message)
+            self._notify_state_changed(path)
+            self._maybe_ready()
             return
-        self._strategies[path] = [(str(n), str(d)) for (n, d) in value.unpack()[0]]
-        domain = self._domain_of(path)
-        if domain is not None:
-            self.emit("domain-changed", domain)
+        rows = value.unpack()
+        if len(rows) != 1 or not isinstance(rows[0], (list, tuple)):
+            self._invalid_strategies(path)
+            return
+        entries = []
+        for row in rows[0]:
+            if not isinstance(row, (list, tuple)) or len(row) != 5 \
+                    or not all(isinstance(field, str) for field in row):
+                self._invalid_strategies(path)
+                return
+            ident, name, description, suited_for, group = \
+                (str(field) for field in row)
+            entries.append(Strategy(ident, _daemon_text(name),
+                                    _daemon_text(description),
+                                    _daemon_text(suited_for),
+                                    _daemon_text(group)))
+        self._strategies[path] = tuple(entries)
+        self._notify_state_changed(path)
+        self._maybe_ready()
+
+    def _invalid_strategies(self, path):
+        message = _("The policy manager returned an invalid strategy list.")
+        self._warn(message)
+        self.emit("action-error", "list-strategies", message)
+        self._strategies[path] = ()
+        self._notify_state_changed(path)
+        self._maybe_ready()
+
+    def _notify_state_changed(self, path):
+        if path in self._domain_meta:
+            self._rebuild_domain(path)
+            self.emit("domain-changed", path)
         else:
+            self._rebuild_device(path)
             self.emit("device-changed", path)
 
-    # ------------------------------------------------------------------
-    # 只读取数（全部来自代理缓存属性）
-    # ------------------------------------------------------------------
     def _prop(self, path, iface, name, default):
         proxy = self._proxies.get((path, iface))
         if proxy is None:
@@ -362,67 +646,197 @@ class SchedMgrClient(GObject.Object):
         value = proxy.get_cached_property(name)
         return value.unpack() if value is not None else default
 
-    def manager_props(self):
-        """返回 {backend, kernel_release, version}；未连接返回 None。"""
-        if (ROOT_PATH, IFACE_MANAGER) not in self._proxies:
-            return None
+    def _policy_props(self, path):
         return {
-            "backend": self._prop(ROOT_PATH, IFACE_MANAGER, "Backend", "system"),
-            "kernel_release": self._prop(ROOT_PATH, IFACE_MANAGER, "KernelRelease", "?"),
-            "version": self._prop(ROOT_PATH, IFACE_MANAGER, "Version", 0),
+            "current": str(self._prop(path, IFACE_POLICY,
+                                      "CurrentStrategy", "")),
+            "params": tuple(str(item) for item in self._prop(
+                path, IFACE_POLICY, "CurrentParams", [])),
+            "default": str(self._prop(path, IFACE_POLICY,
+                                      "DefaultStrategy", "")),
+            "description": _daemon_text(str(self._prop(
+                path, IFACE_POLICY, "Description", ""))),
+            "available": bool(self._prop(path, IFACE_POLICY,
+                                         "Available", True)),
+            "status_message": _daemon_text(str(self._prop(
+                path, IFACE_POLICY, "StatusMessage", ""))),
+            "previous": str(self._prop(path, IFACE_POLICY,
+                                       "PreviousStrategy", "")),
+            "last_changed_at": int(self._prop(path, IFACE_POLICY,
+                                              "LastChangedAt", 0)),
+            "loading": path in self._loading,
         }
 
-    def domain_props(self, domain):
-        """返回某域的属性字典；未连接返回 None。"""
-        path = DOMAIN_PATHS.get(domain)
-        if path is None or (path, IFACE_POLICY) not in self._proxies:
+    def _rebuild_domain(self, path):
+        meta = self._domain_meta.get(path)
+        if meta is None or (path, IFACE_POLICY) not in self._proxies:
             return None
-        return {
-            "strategy": self._prop(path, IFACE_POLICY, "CurrentStrategy", ""),
-            "params": list(self._prop(path, IFACE_POLICY, "CurrentParams", [])),
-            "default": self._prop(path, IFACE_POLICY, "DefaultStrategy", ""),
-            "description": self._prop(path, IFACE_POLICY, "Description", ""),
-            "available": self._prop(path, IFACE_POLICY, "Available", True),
-            "status_message": self._prop(path, IFACE_POLICY, "StatusMessage", ""),
-        }
+        props = self._policy_props(path)
+        state = DomainState(
+            path=path,
+            kind=meta[0],
+            title=_daemon_text(meta[1]),
+            current=props["current"],
+            params=props["params"],
+            default=props["default"],
+            description=props["description"],
+            available=props["available"],
+            status_message=props["status_message"],
+            previous=props["previous"],
+            last_changed_at=props["last_changed_at"],
+            strategies=self._strategies.get(path, ()),
+            loading=props["loading"],
+        )
+        self._domain_state[path] = state
+        return state
 
-    def device_props(self, path):
-        """返回设备对象属性字典；代理未就绪返回 None。"""
+    def _rebuild_device(self, path):
         if (path, IFACE_POLICY) not in self._proxies:
             return None
-        return {
-            "strategy": self._prop(path, IFACE_POLICY, "CurrentStrategy", ""),
-            "params": list(self._prop(path, IFACE_POLICY, "CurrentParams", [])),
-            "default": self._prop(path, IFACE_POLICY, "DefaultStrategy", ""),
-            "description": self._prop(path, IFACE_POLICY, "Description", ""),
-            "available": self._prop(path, IFACE_POLICY, "Available", True),
-            "status_message": self._prop(path, IFACE_POLICY, "StatusMessage", ""),
-        }
-
-    def strategies(self, target):
-        """target 为域键（cpu/cache/io）或对象路径；返回 [(name, desc)]。"""
-        path = DOMAIN_PATHS.get(target, target)
-        return list(self._strategies.get(path, []))
-
-    def device_paths(self):
-        return list(self._device_paths)
-
-    @property
-    def is_ready(self):
-        return self._ready
-
-    @property
-    def bus_label(self):
-        return "session" if self._bus_type == Gio.BusType.SESSION else "system"
+        props = self._policy_props(path)
+        state = DeviceState(
+            path=path,
+            name=str(self._prop(path, IFACE_BLOCK, "Name",
+                                path.rsplit("/", 1)[-1])),
+            model=str(self._prop(path, IFACE_BLOCK, "Model", "")),
+            size_bytes=int(self._prop(path, IFACE_BLOCK, "SizeBytes", 0)),
+            current=props["current"],
+            params=props["params"],
+            default=props["default"],
+            description=props["description"],
+            available=props["available"],
+            status_message=props["status_message"],
+            previous=props["previous"],
+            last_changed_at=props["last_changed_at"],
+            strategies=self._strategies.get(path, ()),
+            loading=props["loading"],
+        )
+        self._device_state[path] = state
+        return state
 
     # ------------------------------------------------------------------
-    # 改状态方法（异步；错误走 action-error 信号）
+    # 信号 / 属性回调
     # ------------------------------------------------------------------
-    @staticmethod
-    def _path_of(target):
-        return DOMAIN_PATHS.get(target, target)
+    def _on_props_changed(self, proxy, changed, invalidated, path, iface):
+        keys = set()
+        if changed is not None:
+            try:
+                keys = set(changed.unpack().keys())
+            except (TypeError, ValueError):
+                keys = set()
+        invalidated = list(invalidated or [])
+        if iface == IFACE_MANAGER:
+            return
+        if iface == IFACE_IO:
+            if "Devices" in keys or "Devices" in invalidated:
+                self._sync_devices_from_proxy(proxy, path)
+            return
+        if iface == IFACE_POLICY:
+            if path in self._domain_meta:
+                self._rebuild_domain(path)
+                self.emit("domain-changed", path)
+            else:
+                self._rebuild_device(path)
+                self.emit("device-changed", path)
+        elif iface == IFACE_BLOCK:
+            self._rebuild_device(path)
+            self.emit("device-changed", path)
 
-    def _policy_call(self, path, method, params_v, context):
+    def _on_g_signal(self, proxy, sender, signal, params, path, iface):
+        if iface == IFACE_POLICY:
+            if signal == "StrategyChanged":
+                # 属性缓存已由随后的 PropertiesChanged 同步；这里也重建一次，
+                # 覆盖 daemon 先改缓存再发信号的顺序
+                if path in self._domain_meta:
+                    self._rebuild_domain(path)
+                    self.emit("domain-changed", path)
+                else:
+                    self._rebuild_device(path)
+                    self.emit("device-changed", path)
+            elif signal == "StrategyFailed":
+                strategy, reason = params.unpack()
+                self.emit("strategy-failed", path, str(strategy),
+                          _daemon_text(str(reason)))
+        elif iface == IFACE_IO and signal == "DevicesChanged":
+            self._sync_devices_from_proxy(proxy, path)
+
+    # ------------------------------------------------------------------
+    # 只读状态
+    # ------------------------------------------------------------------
+    @property
+    def domains(self):
+        return [self._domain_state[path] for path in self._domain_order
+                if path in self._domain_state]
+
+    @property
+    def devices(self):
+        return [self._device_state[path] for path in self._device_order
+                if path in self._device_state]
+
+    @property
+    def pending(self):
+        return dict(self._pending)
+
+    def domain(self, path):
+        return self._domain_state.get(path)
+
+    def device(self, path):
+        return self._device_state.get(path)
+
+    # ------------------------------------------------------------------
+    # 连接状态
+    # ------------------------------------------------------------------
+    def _set_connection(self, state):
+        if self.connection != state:
+            self.connection = state
+            self.emit("connection-changed", state)
+
+    def reconnect(self):
+        """丢弃全部代理与快照并重新建立（“启动服务”按钮）。
+
+        主动创建 Manager1 代理会让消息总线激活服务；名称监听也重新挂上，
+        以覆盖“从未连上 → 用户启动服务”的路径。
+        """
+        self._cancel_reconnect_timer()
+        self._generation += 1
+        self._started_generation = -1
+        self._ready = False
+        self._domains_listed = False
+        self._io_ready.clear()
+        self._proxies.clear()
+        self._loading.clear()
+        self._domain_order = []
+        self._domain_meta = {}
+        self._domain_state = {}
+        self._strategies.clear()
+        self._devices_by_io.clear()
+        self._device_order = []
+        self._device_state.clear()
+        self._pending.clear()
+        self._pending_context.clear()
+        self._set_connection(CONNECTION_CONNECTING)
+        if self._conn is None:
+            self._pending_reconnect = True
+            Gio.bus_get(self._bus_type, None, self._bus_ready)
+            return
+        self._watch_on_connection()
+        self._begin()
+
+    # ------------------------------------------------------------------
+    # 改状态方法（异步；结果走 action-done / action-error 信号）
+    # ------------------------------------------------------------------
+    def _abort_pending(self, message):
+        for path, context in list(self._pending_context.items()):
+            self.emit("action-error", context, message)
+        self._pending.clear()
+        self._pending_context.clear()
+
+    def _begin_mutation(self, path, method, params_v, context, target):
+        if path in self._pending:
+            self.emit("action-error", context, _(
+                "Another strategy operation is in progress — wait for it "
+                "to finish and try again."))
+            return
         proxy = self._proxies.get((path, IFACE_POLICY))
         if proxy is None:
             # 已就绪时指向不存在对象 = 设备刚被移除；未就绪才是整体未连接
@@ -430,13 +844,21 @@ class SchedMgrClient(GObject.Object):
                 message = _("That device is no longer present.")
             else:
                 message = _("The policy manager service is not connected.")
-            self.emit("action-error", context or method, message)
+            self.emit("action-error", context, message)
             return
         timeout_ms = TIMEOUT_MUTATING_MS if method in _MUTATING_METHODS else -1
+        self._pending[path] = target
+        self._pending_context[path] = context
         proxy.call(method, params_v, Gio.DBusCallFlags.NONE, timeout_ms, None,
-                   self._call_done, context or method)
+                   self._call_done, (path, target, context, self._generation))
 
-    def _call_done(self, source, result, context):
+    def _call_done(self, source, result, user_data):
+        path, target, context, generation = user_data
+        if generation != self._generation:
+            return
+        if self._pending.get(path) == target:
+            self._pending.pop(path, None)
+            self._pending_context.pop(path, None)
         try:
             source.call_finish(result)
         except GLib.Error as err:
@@ -444,25 +866,35 @@ class SchedMgrClient(GObject.Object):
         else:
             self.emit("action-done", context)
 
-    def apply(self, target, strategy, params=None, context=None):
-        """应用策略。仅 CPU 域支持 params（ApplyStrategyWithParams）。"""
-        path = self._path_of(target)
-        ctx = context or ("apply %s" % strategy)
-        if params and path == CPU_PATH:
-            self._policy_call(path, "ApplyStrategyWithParams",
-                              GLib.Variant("(sas)", (strategy, list(params))), ctx)
+    def apply(self, path, strategy_id, params=None):
+        """应用策略；params 非 None 且域为 CPU 时用 ApplyStrategyWithParams。"""
+        kind = self._domain_meta.get(path, ("", ""))[0]
+        context = "apply:%s:%s" % (path, strategy_id)
+        if params is not None and kind == "cpu":
+            self._begin_mutation(
+                path, "ApplyStrategyWithParams",
+                GLib.Variant("(sas)", (strategy_id,
+                                       [str(item) for item in params])),
+                context, strategy_id)
         else:
-            self._policy_call(path, "ApplyStrategy",
-                              GLib.Variant("(s)", (strategy,)), ctx)
+            self._begin_mutation(path, "ApplyStrategy",
+                                 GLib.Variant("(s)", (strategy_id,)),
+                                 context, strategy_id)
+        return context
 
-    def stop(self, target, context=None):
-        self._policy_call(self._path_of(target), "StopStrategy",
-                          None, context or "stop strategy")
+    def stop(self, path):
+        context = "stop:%s" % path
+        self._begin_mutation(path, "StopStrategy", None, context, "stop")
+        return context
 
-    def restart(self, target, context=None):
-        self._policy_call(self._path_of(target), "RestartStrategy",
-                          None, context or "restart strategy")
+    def restart(self, path):
+        context = "restart:%s" % path
+        self._begin_mutation(path, "RestartStrategy", None, context,
+                             "restart")
+        return context
 
-    def restore_default(self, target, context=None):
-        self._policy_call(self._path_of(target), "RestoreDefault",
-                          None, context or "restore default")
+    def restore_default(self, path):
+        context = "restore:%s" % path
+        self._begin_mutation(path, "RestoreDefault", None, context,
+                             "restore")
+        return context
