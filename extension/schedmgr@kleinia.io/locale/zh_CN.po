@@ -13,30 +13,9 @@ msgstr ""
 "Plural-Forms: nplurals=1; plural=0;\n"
 "X-Generator: locale/gen-translations.py\n"
 
-#: extension.js:924
-msgid "%d device"
-msgid_plural "%d devices"
-msgstr[0] "%d 个设备"
-
-#: extension.js:1087 extension.js:1090
-msgid "%s — %s"
-msgstr "%s — %s"
-
-#: extension.js:959
-msgid "%s — not available"
-msgstr "%s — 不可用"
-
-#: extension.js:977 extension.js:1072
-msgid "%s: %s"
-msgstr "%s: %s"
-
 #: prefs.js:53
 msgid "About"
 msgstr "关于"
-
-#: extension.js:1140
-msgid "CPU Sched"
-msgstr "CPU 调度"
 
 #: prefs.js:29
 msgid "Connection"
@@ -54,37 +33,25 @@ msgstr "DBus 接口"
 msgid "Daemon"
 msgstr "守护进程"
 
-#: extension.js:1142
-msgid "Disk I/O"
-msgstr "磁盘 I/O"
-
-#: extension.js:1145
-msgid "EEVDF · kernel default"
-msgstr "EEVDF · 内核默认"
-
 #: prefs.js:55
 msgid "Extension"
 msgstr "扩展"
 
-#: extension.js:913
-msgid "Global IO: %s"
-msgstr "全局 IO：%s"
+#: extension.js:785 extension.js:824
+msgid "Not available"
+msgstr "不可用"
 
-#: extension.js:917
-msgid "Global IO: none"
-msgstr "全局 IO：none"
+#: extension.js:669
+msgid "Sched Manager settings…"
+msgstr "调度管理器设置…"
 
-#: extension.js:911
-msgid "IO policy not available"
-msgstr "IO 策略不可用"
+#: extension.js:778
+msgid "Service offline"
+msgstr "服务离线"
 
-#: extension.js:545 extension.js:789
-msgid "Open SchedMgr"
-msgstr "打开 SchedMgr"
-
-#: extension.js:1141
-msgid "Page Cache"
-msgstr "页缓存"
+#: extension.js:113
+msgid "System default"
+msgstr "系统默认"
 
 #: prefs.js:36
 msgid "Use the session bus to develop against mock-schedmgrd; changes apply immediately"
@@ -94,11 +61,11 @@ msgstr "开发时配合 mock-schedmgrd 使用会话总线；更改立即生效"
 msgid "Where to reach the schedmgr daemon (io.kleinia.SchedMgr)"
 msgstr "schedmgr 守护进程（io.kleinia.SchedMgr）的连接位置"
 
-#: extension.js:106
+#: extension.js:185
 msgid "another strategy operation is in progress; wait for it to finish, then try again"
 msgstr "已有策略操作正在进行；请等它完成后再试"
 
-#: extension.js:104
+#: extension.js:183
 msgid "authorization denied: %s"
 msgstr "授权被拒绝：%s"
 
@@ -106,18 +73,10 @@ msgstr "授权被拒绝：%s"
 msgid "io.kleinia.SchedMgr on the selected bus"
 msgstr "所选总线上的 io.kleinia.SchedMgr"
 
-#: extension.js:710 extension.js:1014 extension.js:1088
-msgid "not available"
-msgstr "不可用"
-
 #: prefs.js:56
 msgid "schedmgr@kleinia.io — Kleinia policy manager"
 msgstr "schedmgr@kleinia.io — Kleinia 策略管理器"
 
-#: extension.js:542 extension.js:609 extension.js:611 extension.js:780 extension.js:785 extension.js:791 extension.js:861 extension.js:862
-msgid "service offline"
-msgstr "服务离线"
-
-#: extension.js:569 extension.js:645 extension.js:816 extension.js:882 extension.js:978
+#: extension.js:804
 msgid "strategy failed"
 msgstr "策略失败"

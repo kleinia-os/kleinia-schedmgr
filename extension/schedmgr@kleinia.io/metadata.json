@@ -1,7 +1,7 @@
 {
   "uuid": "schedmgr@kleinia.io",
   "name": "SchedMgr",
-  "description": "Quick Settings controls for Kleinia kernel policies: CPU scheduler (sched_ext), page cache and per-device disk I/O.",
+  "description": "Quick Settings controls for Kleinia kernel policies: CPU scheduler, page cache and disk I/O, one menu per resource type.",
   "url": "https://kleinia.io",
   "version": 1,
   "session-modes": ["user"],

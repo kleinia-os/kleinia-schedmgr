@@ -19,5 +19,14 @@
         runtime.
       </description>
     </key>
+    <key name="hidden-resources" type="as">
+      <default>[]</default>
+      <summary>Resource kinds hidden from Quick Settings</summary>
+      <description>
+        Resource kinds (as reported by Manager1.ListDomains) whose Quick
+        Settings toggle is hidden. The desktop app writes this key when the
+        user turns off "Show in Quick Settings" for a resource.
+      </description>
+    </key>
   </schema>
 </schemalist>

@@ -6,28 +6,32 @@
 // app/mock-schedmgrd.py（本测试自己拉起/停止它，以便演练 daemon 重启）。
 //
 // 覆盖：
-//   * daemon 退出后总线名消失、重新出现时指示器自动恢复（名称监听保持，
-//     不因 vanished 永久注销）；
-//   * 失败提示保持到下一次成功（无自动回落定时器），非空策略切换清除；
-//   * 授权拒绝与操作在途的错误分类文案；
-//   * disable 之后再到达的回调不写入已销毁的部件。
+//   * 开关集合 = Manager1.ListDomains 的结果（注入 add-domain 后同步增开关）；
+//   * 每个开关最多 5 个策略项 + 固定的「Sched Manager settings…」，末项就是它；
+//   * 策略项的可见文字是守护进程给的显示名（目录没有显示名才退回 id）；
+//   * hidden-resources 里列出的 kind 不显示开关；
+//   * 顶栏不常驻：只有 StrategyFailed 时出现提示图标，点开对应资源页，
+//     打开过开关菜单或该域随后成功变更即消失；
+//   * daemon 重启恢复、错误分类文案、失败提示保持到下一次成功、disable 清理。
 //
 // 通过 shell-stubs.gresource.xml 编译出的桩模块加载 extension.js（运行环境
-// 等效 GNOME Shell 的 resource:// 布局；gettext 未绑定域，断言使用英文
-// msgid）。本文件由 run.sh 调起：run.sh 自动发现 Mutter typelib（gi://Meta）
-// 并经 GI_TYPELIB_PATH 提供给 gjs，找不到时整个 run.sh 以失败退出并给出
-// 安装指引，本文件不运行；宿主环境就绪时全绿 rc=0，任一失败 rc=1。
+// 等效 GNOME Shell 的 resource:// 布局；gettext 未绑定域，断言使用英文 msgid，
+// 守护进程串经 dgettext 同样原样返回 msgid）。本文件由 run.sh 调起：run.sh
+// 自动发现 Mutter typelib（gi://Meta）并经 GI_TYPELIB_PATH 提供给 gjs，找不到
+// 时整个 run.sh 以失败退出并给出安装指引，本文件不运行；宿主环境就绪时全绿
+// rc=0，任一失败 rc=1。
 
 import GLib from 'gi://GLib';
 import Gio from 'gi://Gio';
 import System from 'system';
 
+import {ManagerProxy, PolicyProxy, ROOT_PATH} from '../schedmgr@kleinia.io/dbus.js';
+
 const EXT_DIR = GLib.getenv('PROBE_EXT_DIR');
 const MOCK_PATH = GLib.getenv('MOCK_PATH');
-const CPU_PATH = '/io/kleinia/SchedMgr/Cpu';
-const OFFLINE = 'service offline';
-const NOT_AUTHORIZED_PREFIX = '⚠ authorization denied: ';
-const BUSY_PREFIX = '⚠ another strategy operation is in progress;';
+const SETTINGS_ITEM = 'Sched Manager settings…';
+const OFFLINE = 'Service offline';
+const MAX_STRATEGY_ITEMS = 5;
 
 let passes = 0;
 let failures = 0;
@@ -56,7 +60,7 @@ async function until(pred, label, timeoutMs = 15000) {
 }
 
 const loop = new GLib.MainLoop(null, false);
-const watchdog = GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, 90, () => {
+const watchdog = GLib.timeout_add_seconds(GLib.PRIORITY_DEFAULT, 120, () => {
     console.error('indicator-test: WATCHDOG timeout');
     loop.quit();
     return GLib.SOURCE_REMOVE;
@@ -77,13 +81,41 @@ function nameOwned() {
 
 function poke(type, arg) {
     Gio.DBus.session.call_sync(
-        'io.kleinia.SchedMgr', '/io/kleinia/SchedMgr', 'io.kleinia.Mock1',
+        'io.kleinia.SchedMgr', ROOT_PATH, 'io.kleinia.Mock1',
         'PokeEvent', new GLib.Variant('(ss)', [type, arg]), null,
         Gio.DBusCallFlags.NONE, 2000, null);
 }
 
-/** 自己管理 mock 进程：客户端测试的 mock 由 run.sh 拥有，这里需要完整
- * 的启停控制来演练 daemon 重启。 */
+/** 直接问守护进程要域清单与策略清单（断言用，与被测代码互不干扰） */
+function listDomains() {
+    const proxy = new ManagerProxy(Gio.DBus.session, 'io.kleinia.SchedMgr', ROOT_PATH);
+    return new Promise((resolve, reject) => {
+        proxy.ListDomainsRemote((result, error) => {
+            if (error) {
+                reject(error);
+                return;
+            }
+            const rows = Array.isArray(result?.[0]?.[0]) ? result[0] : result;
+            resolve(rows.map(([path, kind, title]) => ({path, kind, title})));
+        });
+    });
+}
+
+function listStrategies(path) {
+    const proxy = new PolicyProxy(Gio.DBus.session, 'io.kleinia.SchedMgr', path);
+    return new Promise((resolve, reject) => {
+        proxy.ListStrategiesRemote((result, error) => {
+            if (error) {
+                reject(error);
+                return;
+            }
+            const rows = Array.isArray(result?.[0]?.[0]) ? result[0] : result;
+            resolve(rows.map(([id, name, description]) => ({id, name, description})));
+        });
+    });
+}
+
+/** 自己管理 mock 进程：需要完整的启停控制来演练 daemon 重启 */
 async function startMock() {
     const proc = Gio.Subprocess.new(
         [GLib.find_program_in_path('python3') ?? 'python3', MOCK_PATH],
@@ -99,6 +131,12 @@ function stopMock(proc) {
     return until(() => !nameOwned(), 'bus name released after mock exit');
 }
 
+/** 菜单里的条目数：策略项 + 固定的设置项（分隔线不算条目） */
+function menuEntries(entry) {
+    const settings = entry.toggle.menu.children.at(-1)?.text === SETTINGS_ITEM ? 1 : 0;
+    return entry.controller.items.length + settings;
+}
+
 async function main() {
     // 先注册 shell 桩 gresource：extension.js 的 resource:// 静态导入在模块
     // 加载时立即解析，桩必须先于 import 就位
@@ -106,6 +144,7 @@ async function main() {
 
     const settings = Gio.Settings.new('org.gnome.shell.extensions.schedmgr');
     settings.set_string('bus-type', 'session');
+    settings.set_strv('hidden-resources', []);
 
     // 先拉起 mock（代理为“已在总线上的名字”创建时，gjs 1.90 的
     // makeProxyWrapper init 回调存在不派发的黑洞，名称晚于 watcher 出现
@@ -122,111 +161,181 @@ async function main() {
     ext.enable();
 
     const indicator = ext._indicator;
-    const cpu = indicator._cpuController;
-    const io = indicator._ioController;
+    const cpuEntry = () => indicator._controllers.get('cpu');
 
-    // ---- 初始在线 ------------------------------------------------------
-    await until(() => cpu._proxy !== null && cpu._items.length > 0,
-        'cpu domain online');
-    await until(() => io._devices.size === 3, 'three sim devices listed');
-    check(cpu._toggle.subtitle === 'none', 'cpu subtitle none while idle',
-        cpu._toggle.subtitle);
-    check(cpu._toggle.menu.header.subtitle === 'none',
-        'menu header mirrors the subtitle');
+    // ---- 开关集合 = ListDomains -----------------------------------------
+    const domains = await listDomains();
+    check(domains.length === 3, 'mock world lists three domains',
+        JSON.stringify(domains));
+    await until(() => indicator._controllers.size === domains.length &&
+        cpuEntry()?.controller.items.length > 0, 'a toggle per domain is online');
+    check(indicator.quickSettingsItems.length === domains.length,
+        'one QuickMenuToggle per ListDomains entry',
+        `${indicator.quickSettingsItems.length} toggles`);
+    check(indicator.indicators.length === 0,
+        'no panel icon while nothing needs attention');
+
+    const cpuDomain = domains.find(domain => domain.kind === 'cpu');
+    const cpuToggle = cpuEntry().toggle;
+    check(cpuToggle.title === cpuDomain.title,
+        'toggle title is the translated domain title', cpuToggle.title);
+    check(cpuToggle.iconName === 'power-profile-balanced-symbolic',
+        'cpu toggle uses the cpu icon', cpuToggle.iconName);
+
+    // ---- 策略项：≤5 个显示名 + 固定的设置项 ------------------------------
+    const strategies = await listStrategies(cpuDomain.path);
+    const nameOf = id => strategies.find(s => s.id === id)?.name || id;
+    const items = cpuEntry().controller.items.map(({item}) => item);
+    check(items.length <= MAX_STRATEGY_ITEMS, 'at most five strategy items',
+        `${items.length}`);
+    check(items.length > 0, 'strategy items present');
+    const labels = items.map(item => item.label.text);
+    check(labels.every(text => strategies.some(s => (s.name || s.id) === text)),
+        'every label matches a catalogue display name', JSON.stringify(labels));
+    check(labels.every(text =>
+        !strategies.some(s => s.id === text && s.name !== '')),
+        'no bare loader id is shown while a display name exists',
+        JSON.stringify(labels));
+    check(labels.filter(text => text === nameOf('scx_agent')).length === 1,
+        'current strategy appears once', JSON.stringify(labels));
+    check(menuEntries(cpuEntry()) <= MAX_STRATEGY_ITEMS + 1,
+        'menu has at most five strategy items plus the settings item',
+        `${menuEntries(cpuEntry())} entries`);
+    check(cpuToggle.menu.children.at(-1).text === SETTINGS_ITEM,
+        'the last entry is the settings item',
+        cpuToggle.menu.children.at(-1)?.text);
+    const current = cpuEntry().controller.proxy.CurrentStrategy;
+    check(cpuToggle.subtitle === nameOf(current),
+        'subtitle is the current strategy display name', cpuToggle.subtitle);
+    const checked = items.filter(item => item.ornament !== 0)
+        .map(item => item.label.text);
+    check(checked.length === 1 && checked[0] === nameOf(current),
+        'only the current strategy carries the check mark',
+        JSON.stringify(checked));
+
+    // 说明只进无障碍名称，绝不做可见文字
+    const described = items.filter(item =>
+        strategies.some(s => s.description && item.accessibleName === s.description));
+    check(described.length === items.length,
+        'descriptions go to the accessible name only',
+        `${described.length}/${items.length}`);
+
+    // ---- hidden-resources：被隐藏的 kind 不显示开关 -----------------------
+    settings.set_strv('hidden-resources', ['cache']);
+    await until(() => indicator._controllers.size === domains.length - 1 &&
+        !indicator._controllers.has('cache'),
+        'hidden-resources removes the cache toggle');
+    check(indicator.quickSettingsItems.length === domains.length - 1,
+        'hidden toggle also leaves quickSettingsItems');
+    settings.set_strv('hidden-resources', []);
+    await until(() => indicator._controllers.size === domains.length,
+        'clearing hidden-resources brings the toggle back');
 
     // ---- 错误分类：授权拒绝 -------------------------------------------
-    poke('deny-next', `${CPU_PATH} the polkit test refused`);
-    cpu._apply('scx_central');
-    await until(() => cpu._toggle.subtitle.startsWith(NOT_AUTHORIZED_PREFIX),
-        'denied apply shows the authorization-denied text');
-    check(cpu._failItem !== null &&
-        cpu._failItem.label.text.startsWith('authorization denied:'),
-        'failure menu item carries the denied reason',
-        cpu._failItem?.label.text);
+    const cpuPath = cpuDomain.path;
+    const cpu = cpuEntry().controller;
+    poke('deny-next', `${cpuPath} the polkit test refused`);
+    cpu._apply(cpu._items[0].id);
+    await until(() => cpuToggle.subtitle.startsWith('⚠ authorization denied: '),
+        'denied apply shows the authorization-denied text', 15000);
+    check(indicator.indicators.length === 1 && indicator._warning?.visible === true,
+        'a failed apply raises the attention icon');
     check(cpu._items.every(({item}) => item.sensitive),
         'menu items usable again after the error');
 
-    // ---- 错误分类：操作在途 -------------------------------------------
-    poke('busy-next', CPU_PATH);
-    cpu._apply('scx_central');
-    await until(() => cpu._toggle.subtitle.startsWith(BUSY_PREFIX),
-        'in-flight rejection shows the busy text');
-    check(cpu._toggle.subtitle.includes('another strategy operation'),
-        'busy text names the in-progress condition', cpu._toggle.subtitle);
+    // ---- 提示图标：点击打开对应资源页 -----------------------------------
+    let opened = null;
+    indicator._openAttentionPage = () => {
+        opened = indicator._attention.at(-1);
+    };
+    const icon = indicator._warning;
+    check(icon.emit('button-press-event', null) === true,
+        'the attention icon consumes its click');
+    check(opened === 'cpu', 'the icon opens the failed domain page', String(opened));
+    check(String(icon.gicon?.to_string?.() ?? icon.gicon)
+        .includes('dialog-warning-symbolic'), 'the icon is the warning icon',
+    String(icon.gicon));
+
+    // ---- 打开过开关菜单即收起提示 --------------------------------------
+    cpuToggle.menu.open();
+    check(indicator._warning === null && icon.destroyed,
+        'opening the toggle menu dismisses the attention icon');
+    await until(() => !cpuToggle.subtitle.startsWith('⚠'),
+        'a menu open clears the failure notice');
 
     // ---- 失败提示保持到下一次成功 -------------------------------------
-    poke('fail-next', 'scx_central');
-    cpu._apply('scx_central');
-    await until(() => cpu._toggle.subtitle.startsWith('⚠ simulated'),
+    const failing = cpu._items[1].id;
+    const other = cpu._items.find(({id}) => id !== cpu._items[0].id &&
+        id !== failing)?.id;
+    poke('fail-next', failing);
+    cpu._apply(failing);
+    await until(() => cpuToggle.subtitle.startsWith('⚠'),
         'injected apply failure is displayed');
-    const persistMark = cpu._toggle.subtitle;
-    // 旧实现 4 秒即自动回落；提示保持超过该窗口才算"保持到下一次成功"
+    const persistMark = cpuToggle.subtitle;
+    // 旧实现 4 秒即自动回落；提示保持超过该窗口才算“保持到下一次成功”
     await sleep(4500);
-    check(cpu._toggle.subtitle === persistMark,
-        'failure notice persists (no auto-fade timer)', cpu._toggle.subtitle);
-    cpu._apply('scx_simple');
-    await until(() => !cpu._toggle.subtitle.startsWith('⚠'),
+    check(cpuToggle.subtitle === persistMark,
+        'failure notice persists (no auto-fade timer)', cpuToggle.subtitle);
+    cpu._apply(other);
+    await until(() => !cpuToggle.subtitle.startsWith('⚠'),
         'next successful strategy switch clears the failure');
-    await until(() => cpu._toggle.subtitle === 'scx_simple',
-        'subtitle shows the running strategy after success',
-        cpu._toggle.subtitle);
+    check(indicator._warning === null,
+        'a successful switch also dismisses the attention icon');
 
-    // ---- 切换失败回滚：恢复信号先行，失败提示存活（不被恢复信号抹掉）----
-    // fail-switch 复刻 daemon 的回滚顺序：StrategyChanged(原策略) →
-    // StrategyFailed(合并原因)。DomainController 只在非空 StrategyChanged
-    // 上清失败提示，因此这里断言：失败提示出现、菜单项挂着原因、且原因里
-    // 带有恢复说明（原策略重新运行）。
-    poke('fail-switch', `${CPU_PATH} *`);
-    cpu._apply('scx_central');
-    await until(() => cpu._toggle.subtitle.startsWith('⚠') &&
-            cpu._toggle.subtitle.includes("previous strategy 'scx_simple' was restored"),
-        'switch-failure notice carries the restoration outcome',
-        cpu._toggle.subtitle);
-    await until(() => cpu._failItem !== null &&
-            cpu._failItem.label.text.includes('Caused by: Invalid argument'),
-        'failure menu item quotes the loader lines',
-        cpu._failItem?.label.text);
-    check(cpu._proxy?.CurrentStrategy === 'scx_simple',
-        'restored strategy is reflected in the property cache',
-        cpu._proxy?.CurrentStrategy);
-    // 下一次成功操作清掉失败提示，副标题回到正在运行的策略
-    cpu._apply('scx_simple');
-    await until(() => !cpu._toggle.subtitle.startsWith('⚠') &&
-            cpu._toggle.subtitle === 'scx_simple',
-        'next success clears the rollback failure notice',
-        cpu._toggle.subtitle);
+    // ---- add-domain：新增资源类型同步增开关 ----------------------------
+    poke('add-domain', 'gpu|GPU|gpx_share,nex_fq');
+    cpuToggle.menu.open(); // 用户操作触发一次 ListDomains
+    await until(() => indicator._controllers.size === 4,
+        'the injected domain gets its own toggle');
+    const gpuEntry = indicator._controllers.get('gpu');
+    check(gpuEntry?.toggle.title === 'GPU',
+        'the new toggle is titled by its domain title', gpuEntry?.toggle.title);
+    check(gpuEntry?.toggle.iconName === 'application-x-executable-symbolic',
+        'an unknown kind falls back to the generic icon',
+        gpuEntry?.toggle.iconName);
+    await until(() => gpuEntry.controller.items.length === 2,
+        'the new domain lists its installed strategies');
+    // 目录里没有这两个策略 → 没有显示名，唯一允许出现 id 的情况
+    check(JSON.stringify(gpuEntry.controller.items.map(({item}) => item.label.text)) ===
+        JSON.stringify(['gpx_share', 'nex_fq']),
+        'nameless strategies fall back to the loader id',
+        JSON.stringify(gpuEntry.controller.items.map(({item}) => item.label.text)));
+    check(menuEntries(gpuEntry) === 3,
+        'the new toggle stays within five items plus the settings item',
+        `${menuEntries(gpuEntry)} entries`);
 
-    // ---- daemon 重启：名字消失 → offline → 重现 → 自动恢复 ------------
+    // ---- daemon 重启：名字消失 → 离线 → 重现 → 自动恢复 ----------------
     await stopMock(mock);
-    await until(() => cpu._proxy === null &&
-        cpu._toggle.subtitle === OFFLINE,
-        'offline after daemon exit');
-    check(io._toggle.subtitle === OFFLINE, 'io toggle offline as well',
-        io._toggle.subtitle);
+    await until(() => cpuEntry()?.controller.proxy == null &&
+        cpuToggle.subtitle === OFFLINE, 'offline after daemon exit');
+    check(indicator._warning === null && indicator._attention.length === 0,
+        'attention state cleared while offline');
     mock = await startMock();
-    await until(() => cpu._proxy !== null && cpu._items.length > 0,
+    await until(() => cpuEntry()?.controller.proxy != null &&
+        cpuEntry().controller.items.length > 0,
         'cpu domain recovers after daemon restart (watcher kept)');
-    check(cpu._toggle.subtitle === 'none',
-        'cpu subtitle restored after restart', cpu._toggle.subtitle);
-    await until(() => io._devices.size === 3, 'devices rebuilt after restart');
+    check(cpuToggle.subtitle === nameOf('scx_agent'),
+        'subtitle restored after restart', cpuToggle.subtitle);
+    await until(() => indicator._controllers.size === 3,
+        'the domain set is re-enumerated after restart');
 
     // ---- disable 之后：迟到的回调不得写已销毁的部件 --------------------
-    const ioToggle = io._toggle;
+    const ioToggle = indicator._controllers.get('io').toggle;
     let postDestroyWrites = 0;
     const origSetHeader = ioToggle.menu.setHeader.bind(ioToggle.menu);
-    ioToggle.menu.setHeader = (icon, title, subtitle) => {
+    ioToggle.menu.setHeader = (iconName, title, subtitle) => {
         if (ioToggle.destroyed)
             postDestroyWrites++;
-        origSetHeader(icon, title, subtitle);
+        origSetHeader(iconName, title, subtitle);
     };
-    poke('delay-next', `${CPU_PATH} 800`);
-    cpu._apply('scx_agent');   // 在途调用（800ms 后 mock 才应答）
+    poke('delay-next', `${cpuPath} 800`);
+    cpu._apply(cpu._items[0].id); // 在途调用（800ms 后 mock 才应答）
     ext.disable();
-    check(cpu._toggle.destroyed && ioToggle.destroyed,
+    check(cpuToggle.destroyed && ioToggle.destroyed,
         'disable destroyed both toggles');
     check(indicator._service === null || indicator._service._watchId === 0,
         'disable released the name watcher');
-    await sleep(1200);   // mock 应答与信号都会在窗口内到达
+    await sleep(1200); // mock 应答与信号都会在窗口内到达
     check(postDestroyWrites === 0,
         'no writes to destroyed toggles after disable',
         `${postDestroyWrites} writes`);

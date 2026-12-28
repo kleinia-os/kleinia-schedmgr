@@ -11,15 +11,13 @@ import Gio from 'gi://Gio';
 export const BUS_NAME = 'io.kleinia.SchedMgr';
 export const ROOT_PATH = '/io/kleinia/SchedMgr';
 
-export const cpuPath = () => `${ROOT_PATH}/Cpu`;
-export const cachePath = () => `${ROOT_PATH}/Cache`;
-export const ioPath = () => `${ROOT_PATH}/Io`;
-export const ioDevicePath = dev => `${ROOT_PATH}/Io/${dev}`;
-
-/** 根对象 — io.kleinia.Manager1 */
+/** 根对象 — io.kleinia.Manager1（域清单由 ListDomains 给出） */
 export const MANAGER_XML = `
 <node>
   <interface name="io.kleinia.Manager1">
+    <method name="ListDomains">
+      <arg type="a(sss)" direction="out"/>
+    </method>
     <property name="Version" type="u" access="read"/>
     <property name="Backend" type="s" access="read"/>
     <property name="KernelRelease" type="s" access="read"/>
@@ -31,7 +29,7 @@ export const POLICY_XML = `
 <node>
   <interface name="io.kleinia.Sched1">
     <method name="ListStrategies">
-      <arg type="a(ss)" direction="out"/>
+      <arg type="a(sssss)" direction="out"/>
     </method>
     <method name="ApplyStrategy">
       <arg type="s" direction="in" name="strategy"/>
@@ -49,6 +47,8 @@ export const POLICY_XML = `
     <property name="Description" type="s" access="read"/>
     <property name="Available" type="b" access="read"/>
     <property name="StatusMessage" type="s" access="read"/>
+    <property name="PreviousStrategy" type="s" access="read"/>
+    <property name="LastChangedAt" type="x" access="read"/>
     <signal name="StrategyChanged">
       <arg type="s" name="strategy"/>
       <arg type="as" name="params"/>
@@ -60,16 +60,6 @@ export const POLICY_XML = `
   </interface>
 </node>`;
 
-/** IO 设备发现 — io.kleinia.Io1（挂在 /io/kleinia/SchedMgr/Io 上） */
-export const IO_XML = `
-<node>
-  <interface name="io.kleinia.Io1">
-    <property name="Devices" type="ao" access="read"/>
-    <signal name="DevicesChanged"/>
-  </interface>
-</node>`;
-
 // makeProxyWrapper 返回的是构造函数，必须 new（GNOME 51 起不再允许当函数调用）。
 export const ManagerProxy = Gio.DBusProxy.makeProxyWrapper(MANAGER_XML);
 export const PolicyProxy = Gio.DBusProxy.makeProxyWrapper(POLICY_XML);
-export const IoListProxy = Gio.DBusProxy.makeProxyWrapper(IO_XML);

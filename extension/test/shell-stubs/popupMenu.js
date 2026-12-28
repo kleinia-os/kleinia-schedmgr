@@ -46,7 +46,8 @@ export class PopupMenuItem extends Base {
     constructor(text, params = {}) {
         super();
         this.text = text;
-        this.label = {text};
+        this.accessibleName = null;
+        this.label = {text, get_accessible: () => this};
         this.reactive = params.reactive !== false;
         this.sensitive = this.reactive;
         this.ornament = Ornament.NONE;
@@ -56,6 +57,9 @@ export class PopupMenuItem extends Base {
     }
     setOrnament(o) {
         this.ornament = o;
+    }
+    set_name(name) {
+        this.accessibleName = name;
     }
 }
 
