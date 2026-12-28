@@ -33,6 +33,11 @@ if [ "${SKIP_DAEMON:-0}" != "1" ]; then
     fi
     install -m 0755 "$ROOT/daemon/schedmgrd"    "$(dst "$PREFIX/bin")/schedmgrd"
     install -m 0755 "$ROOT/daemon/schedmgr" "$(dst "$PREFIX/bin")/schedmgr"
+    # the daemon refuses to start without its strategy catalog
+    [ -f "$ROOT/daemon/strategies.ini" ] \
+        || die "daemon/strategies.ini missing — schedmgrd cannot start without its strategy catalog"
+    install -m 0644 "$ROOT/daemon/strategies.ini" \
+            "$(dst "$PREFIX/share/kleinia/schedmgr")/strategies.ini"
 else
     note "SKIP_DAEMON=1 — skipping daemon"
 fi
