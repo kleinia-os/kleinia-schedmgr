@@ -62,7 +62,7 @@ class Palette(NamedTuple):
     line          普通连线：前景色 10% 不透明
     dim           dim 色（描边核心、普通文字、移出虚线）：前景色 55% 不透明
     cut           合并切线：背景色 50% 不透明
-    on_accent_fg  蓝块上的数字：窗口背景色
+    on_accent_fg  蓝块上的数字：主题的 accent_fg_color
     fg            数字块在灰块上的数字：普通前景色
     """
 
@@ -116,7 +116,7 @@ def palette_from_widget(widget):
         line=_rgba(fg, 0.10),
         dim=_rgba(fg, 0.55),
         cut=_rgba(bg, 0.5),
-        on_accent_fg=_rgba(bg, 1.0),
+        on_accent_fg=_lookup(widget, ("accent_fg_color", "theme_selected_fg_color")),
         fg=_rgba(fg, 1.0),
     )
 
