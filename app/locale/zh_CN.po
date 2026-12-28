@@ -73,7 +73,7 @@ msgstr "应用 C"
 msgid "Apply"
 msgstr "应用"
 
-#: window.py:678 pages.py:795
+#: pages.py:795 window.py:678
 msgid "Apply one operation to all block devices"
 msgstr "对全部块设备应用同一操作"
 
@@ -105,7 +105,7 @@ msgstr "蓝色是系统智能体，分到的时间更多"
 msgid "Bulk scan"
 msgstr "批量扫描"
 
-#: window.py:72 pages.py:755
+#: pages.py:755 window.py:72
 msgid "CPU Scheduler"
 msgstr "CPU 调度器"
 
@@ -197,7 +197,7 @@ msgstr "策略 “%s” 应用失败：%s"
 msgid "Failed to create proxy for %s (%s): %s"
 msgstr "为 %s (%s) 创建代理失败：%s"
 
-#: window.py:74 pages.py:656
+#: pages.py:656 window.py:74
 msgid "Global IO Policy"
 msgstr "全局 IO 策略"
 
@@ -377,11 +377,11 @@ msgstr "重启"
 msgid "Restarted the current policy"
 msgstr "已重启当前策略"
 
-#: window.py:445 pages.py:801
+#: pages.py:801 window.py:445
 msgid "Restore All Defaults"
 msgstr "全部恢复默认"
 
-#: window.py:448 pages.py:436
+#: pages.py:436 window.py:448
 msgid "Restore Defaults"
 msgstr "恢复默认"
 
@@ -441,7 +441,7 @@ msgstr "空格分隔的命令行参数，如 -v -b 10"
 msgid "Status"
 msgstr "状态"
 
-#: window.py:355 window.py:402 window.py:335 window.py:388 pages.py:432 pages.py:671
+#: pages.py:432 pages.py:671 window.py:355 window.py:402 window.py:335 window.py:388
 msgid "Stop"
 msgstr "停止"
 
@@ -449,7 +449,7 @@ msgstr "停止"
 msgid "Stop Policy"
 msgstr "停止策略"
 
-#: window.py:490 pages.py:386
+#: pages.py:386 window.py:490
 msgid "Stopped"
 msgstr "已停止"
 
@@ -457,7 +457,7 @@ msgstr "已停止"
 msgid "Switch All"
 msgstr "全部切换"
 
-#: window.py:420 pages.py:797
+#: pages.py:797 window.py:420
 msgid "Switch All to scx_io"
 msgstr "全部切换到 scx_io"
 

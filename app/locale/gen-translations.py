@@ -8,7 +8,9 @@
 三件事（行为对齐 gettext 工具链）：
 
   1. **抽取**：按域从源码抽取翻译调用（等价 xgettext --keyword=_）：
-       * io.kleinia.SchedMgr    —— app/ 的 Python 源码，``_("...")``，ast 解析；
+       * io.kleinia.SchedMgr    —— app/ 目录下全部 ``*.py``（递归，含子包；开发
+         工具 mock-schedmgrd.py / uitest.py / uisnap.py、本脚本自身与测试文件
+         除外），``_("...")``、复数 ``_n("...", "...", n)``，ast 解析；
        * kleinia-schedmgrd      —— daemon/ 的 C 源码，``_("...")``，先剥注释
          再正则匹配（glib/gi18n.h 的 gettext 包装宏）；外加策略目录
          daemon/strategies.ini 的元数据键（这些键的值本身就是 msgid）；
@@ -33,6 +35,7 @@
 """
 
 import ast
+import fnmatch
 import os
 import re
 import struct
@@ -52,7 +55,10 @@ DOMAINS = [
         "domain": DOM_APP,
         "kind": "python",
         "root": APP_DIR,
-        "sources": ["main.py", "window.py", "pages.py", "schedmgr-client.py"],
+        # 界面模块会拆到 app/pages/、app/widgets/、app/kleinia_ui/ 等子包，
+        # 漏掉任何一个都会让它的条目从 .pot 里消失、在 --check 里变成
+        # obsolete，所以 app 域按目录自动发现
+        "discover": "python",
         "locale_dir": HERE,
     },
     {
@@ -91,6 +97,40 @@ PO_HEADER = (
 )
 
 
+# app 域自动发现时排除的文件：开发工具、本脚本自身
+APP_EXCLUDED = {
+    "mock-schedmgrd.py",
+    "uitest.py",
+    "uisnap.py",
+    "locale/gen-translations.py",
+}
+# 以及测试文件（相对路径的 basename 匹配）
+APP_EXCLUDED_PATTERNS = ("*-test.py", "test_*.py")
+
+
+def discover_python_sources(src_root):
+    """递归列出 app 目录下全部 ``*.py``（相对路径、排序），排除开发工具、
+    本脚本自身与测试文件；一个都没发现时显式报错。"""
+    found = []
+    for dirpath, dirnames, filenames in os.walk(src_root):
+        dirnames.sort()
+        for name in sorted(filenames):
+            if not name.endswith(".py"):
+                continue
+            rel = os.path.relpath(os.path.join(dirpath, name),
+                                  src_root).replace(os.sep, "/")
+            if rel in APP_EXCLUDED:
+                continue
+            if any(fnmatch.fnmatch(name, pat)
+                   for pat in APP_EXCLUDED_PATTERNS):
+                continue
+            found.append(rel)
+    if not found:
+        raise SystemExit("gen-translations: 在 %s 下没有发现任何 Python 源文件"
+                         "（自动发现失败）" % src_root)
+    return found
+
+
 # ---------------------------------------------------------------------------
 # 1. 抽取
 # ---------------------------------------------------------------------------
@@ -123,7 +163,12 @@ def extract_python(src_root, sources):
         if not os.path.isfile(path):
             raise SystemExit("gen-translations: missing source file: %s"
                              % path)
-        tree = ast.parse(open(path, encoding="utf-8").read(), filename=src)
+        try:
+            tree = ast.parse(open(path, encoding="utf-8").read(),
+                             filename=src)
+        except SyntaxError as err:
+            raise SystemExit("gen-translations: %s:%d — 无法解析：%s"
+                             % (src, err.lineno or 0, err.msg))
         for node in ast.walk(tree):
             if not isinstance(node, ast.Call):
                 continue
@@ -283,7 +328,10 @@ EXTRACTORS = {"python": extract_python, "c": extract_c, "js": extract_js}
 
 
 def extract(spec):
-    entries, plurals = EXTRACTORS[spec["kind"]](spec["root"], spec["sources"])
+    sources = spec.get("sources", [])
+    if spec.get("discover") == "python":
+        sources = discover_python_sources(spec["root"])
+    entries, plurals = EXTRACTORS[spec["kind"]](spec["root"], sources)
     if spec.get("gkey_files"):
         for msgid, places in extract_gkey(spec["root"],
                                           spec["gkey_files"]).items():

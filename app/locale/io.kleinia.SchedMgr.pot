@@ -73,7 +73,7 @@ msgstr ""
 msgid "Apply"
 msgstr ""
 
-#: window.py:678 pages.py:795
+#: pages.py:795 window.py:678
 msgid "Apply one operation to all block devices"
 msgstr ""
 
@@ -105,7 +105,7 @@ msgstr ""
 msgid "Bulk scan"
 msgstr ""
 
-#: window.py:72 pages.py:755
+#: pages.py:755 window.py:72
 msgid "CPU Scheduler"
 msgstr ""
 
@@ -197,7 +197,7 @@ msgstr ""
 msgid "Failed to create proxy for %s (%s): %s"
 msgstr ""
 
-#: window.py:74 pages.py:656
+#: pages.py:656 window.py:74
 msgid "Global IO Policy"
 msgstr ""
 
@@ -377,11 +377,11 @@ msgstr ""
 msgid "Restarted the current policy"
 msgstr ""
 
-#: window.py:445 pages.py:801
+#: pages.py:801 window.py:445
 msgid "Restore All Defaults"
 msgstr ""
 
-#: window.py:448 pages.py:436
+#: pages.py:436 window.py:448
 msgid "Restore Defaults"
 msgstr ""
 
@@ -441,7 +441,7 @@ msgstr ""
 msgid "Status"
 msgstr ""
 
-#: window.py:355 window.py:402 window.py:335 window.py:388 pages.py:432 pages.py:671
+#: pages.py:432 pages.py:671 window.py:355 window.py:402 window.py:335 window.py:388
 msgid "Stop"
 msgstr ""
 
@@ -449,7 +449,7 @@ msgstr ""
 msgid "Stop Policy"
 msgstr ""
 
-#: window.py:490 pages.py:386
+#: pages.py:386 window.py:490
 msgid "Stopped"
 msgstr ""
 
@@ -457,7 +457,7 @@ msgstr ""
 msgid "Switch All"
 msgstr ""
 
-#: window.py:420 pages.py:797
+#: pages.py:797 window.py:420
 msgid "Switch All to scx_io"
 msgstr ""
 
