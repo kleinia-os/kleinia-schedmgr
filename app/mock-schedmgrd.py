@@ -24,6 +24,10 @@
                                      目录里没有的策略后四字段为空串。已登记的
                                      按策略目录文件书写顺序，未登记的按扫描顺序
                                      排在后面
+      ListStrategyGroups() -> a(ss) 每项 (group, group_description)，按首次
+                                     出现顺序；两项都是英文 msgid，目录没有
+                                     说明的分组第二项为空串（未登记策略的
+                                     空分组也一样）
       ApplyStrategy(s) / ApplyStrategyWithParams(s, as) / StopStrategy() /
       RestartStrategy() / RestoreDefault()
       属性（只读）：CurrentStrategy(s)、CurrentParams(as)、DefaultStrategy(s)、
@@ -261,6 +265,9 @@ POLICY_XML = """
     <method name="ListStrategies">
       <arg type="a(sssss)" name="strategies" direction="out"/>
     </method>
+    <method name="ListStrategyGroups">
+      <arg type="a(ss)" name="groups" direction="out"/>
+    </method>
     <method name="ApplyStrategy">
       <arg type="s" name="strategy" direction="in"/>
     </method>
@@ -305,6 +312,9 @@ DEVICE_XML = """
   <interface name="io.kleinia.Sched1">
     <method name="ListStrategies">
       <arg type="a(sssss)" name="strategies" direction="out"/>
+    </method>
+    <method name="ListStrategyGroups">
+      <arg type="a(ss)" name="groups" direction="out"/>
     </method>
     <method name="ApplyStrategy">
       <arg type="s" name="strategy" direction="in"/>
@@ -371,15 +381,16 @@ class CatalogueError(Exception):
 class Catalogue(object):
     """daemon/strategies.ini 的内存视图。
 
-    只保留 mock 需要的东西：每个 Section 的条目 id 顺序与四个元数据键。
-    组名必须是 [<Section>.<id>]，Section ∈ Cpu|Cache|Io|Device；其余组名、
-    重复条目与读取失败都显式报错。
+    只保留 mock 需要的东西：每个 Section 的条目 id 顺序与四个元数据键，
+    以及按分组名索引的 GroupDescription。组名必须是 [<Section>.<id>]，
+    Section ∈ Cpu|Cache|Io|Device；其余组名、重复条目与读取失败都显式报错。
     """
 
     def __init__(self, path):
         self.path = path
         self.ids = {section: [] for section in CATALOGUE_SECTIONS}
         self.meta = {}                     # (section, id) -> {key: value}
+        self.group_desc = {}               # Group msgid -> GroupDescription
         keyfile = GLib.KeyFile()
         try:
             keyfile.load_from_file(path, GLib.KeyFileFlags.NONE)
@@ -403,6 +414,25 @@ class Catalogue(object):
                     entry[attr] = ""
             self.meta[(section, ident)] = entry
             self.ids[section].append(ident)
+            try:
+                gdesc = keyfile.get_string(group, "GroupDescription")
+            except GLib.Error:
+                gdesc = ""
+            if gdesc:
+                if not entry["group"]:
+                    raise CatalogueError(
+                        "%s: group [%s] has a GroupDescription but no Group"
+                        % (path, group))
+                known = self.group_desc.get(entry["group"])
+                if known is not None and known != gdesc:
+                    raise CatalogueError(
+                        "%s: two different GroupDescription values for "
+                        "group '%s'" % (path, entry["group"]))
+                self.group_desc.setdefault(entry["group"], gdesc)
+
+    def group_description(self, group):
+        """分组的说明 msgid；目录没登记时为空串。"""
+        return self.group_desc.get(group, "")
 
     def section_ids(self, section):
         return list(self.ids[section])
@@ -472,6 +502,19 @@ class SimDomain(object):
         registered = [i for i in ids if self.registered(i)]
         unknown = [i for i in ids if not self.registered(i)]
         return [(i,) + self.fields(i) for i in registered + unknown]
+
+    def strategy_groups(self):
+        """ListStrategyGroups 的行：每个分组 (group, description)，按首次出现顺序。
+
+        group 是英文 msgid（未登记策略为空串，客户端显示为“其他策略”），
+        description 是目录登记的 GroupDescription，没有时为空串。
+        """
+        groups = []
+        for row in self.strategy_rows():
+            group = row[4]
+            if group not in groups:
+                groups.append(group)
+        return [(g, self.app.catalogue.group_description(g)) for g in groups]
 
     @property
     def names(self):
@@ -800,6 +843,9 @@ class MockDaemon(object):
             if method == "ListStrategies":
                 invocation.return_value(
                     GLib.Variant("(a(sssss))", (domain.strategy_rows(),)))
+            elif method == "ListStrategyGroups":
+                invocation.return_value(
+                    GLib.Variant("(a(ss))", (domain.strategy_groups(),)))
             elif method == "ApplyStrategy":
                 (strategy,) = params.unpack()
                 self._apply(domain, strategy, [])
