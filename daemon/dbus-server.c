@@ -33,7 +33,7 @@
 #define XML_POLICY \
 "<interface name='" PM_IFACE_POLICY "'>\n" \
 "    <method name='ListStrategies'>\n" \
-"      <arg name='strategies' type='a(ss)' direction='out'/>\n" \
+"      <arg name='strategies' type='a(sssss)' direction='out'/>\n" \
 "    </method>\n" \
 "    <method name='ApplyStrategy'>\n" \
 "      <arg name='strategy' type='s' direction='in'/>\n" \
@@ -48,6 +48,8 @@
 "    <property name='CurrentStrategy' type='s' access='read'/>\n" \
 "    <property name='CurrentParams' type='as' access='read'/>\n" \
 "    <property name='DefaultStrategy' type='s' access='read'/>\n" \
+"    <property name='PreviousStrategy' type='s' access='read'/>\n" \
+"    <property name='LastChangedAt' type='x' access='read'/>\n" \
 "    <property name='Description' type='s' access='read'/>\n" \
 "    <property name='Available' type='b' access='read'/>\n" \
 "    <property name='StatusMessage' type='s' access='read'/>\n" \
@@ -63,6 +65,9 @@
 
 #define XML_MANAGER \
 "<interface name='" PM_IFACE_MANAGER "'>\n" \
+"    <method name='ListDomains'>\n" \
+"      <arg name='domains' type='a(sss)' direction='out'/>\n" \
+"    </method>\n" \
 "    <property name='Version' type='u' access='read'/>\n" \
 "    <property name='Backend' type='s' access='read'/>\n" \
 "    <property name='KernelRelease' type='s' access='read'/>\n" \
@@ -72,6 +77,13 @@
 "<interface name='" PM_IFACE_IO "'>\n" \
 "    <property name='Devices' type='ao' access='read'/>\n" \
 "    <signal name='DevicesChanged'/>\n" \
+"  </interface>"
+
+#define XML_BLOCK_DEVICE \
+"<interface name='" PM_IFACE_BLOCK_DEVICE "'>\n" \
+"    <property name='Name' type='s' access='read'/>\n" \
+"    <property name='Model' type='s' access='read'/>\n" \
+"    <property name='SizeBytes' type='t' access='read'/>\n" \
 "  </interface>"
 
 #define XML_SIM \
@@ -124,8 +136,9 @@
 "    </method>\n" \
 "  </interface>"
 
-static GDBusInterfaceInfo *info_policy, *info_manager, *info_io, *info_sim,
-                          *info_props, *info_introspect, *info_peer;
+static GDBusInterfaceInfo *info_policy, *info_manager, *info_io,
+                          *info_block_device, *info_sim, *info_props,
+                          *info_introspect, *info_peer;
 
 static void ensure_infos(void)
 {
@@ -133,6 +146,7 @@ static void ensure_infos(void)
         { XML_POLICY,     PM_IFACE_POLICY,    &info_policy },
         { XML_MANAGER,    PM_IFACE_MANAGER,   &info_manager },
         { XML_IO,         PM_IFACE_IO,        &info_io },
+        { XML_BLOCK_DEVICE, PM_IFACE_BLOCK_DEVICE, &info_block_device },
         { XML_SIM,        PM_IFACE_SIM,       &info_sim },
         { XML_PROPS,      PM_IFACE_PROPS,     &info_props },
         { XML_INTROSPECT, PM_IFACE_INTROSPECT,&info_introspect },
@@ -322,7 +336,7 @@ void pm_obj_report_failure(PmObj *o, const gchar *strategy, const gchar *reason)
               strategy ? strategy : "?", o->name, reason ? reason : "");
     if (o->kind == PM_KIND_CPU || o->kind == PM_KIND_CACHE ||
         o->kind == PM_KIND_IO)
-        pm_obj_set_status_message(o, _("Strategy '%s' failed: %s"),
+        pm_obj_set_status_message(o, N_("Strategy '%s' failed: %s"),
                                   strategy ? strategy : "?",
                                   reason ? reason : "");
     pm_obj_set_current(o, "", NULL);
@@ -402,7 +416,9 @@ void pm_obj_free(PmObj *o)
     g_free(o->last_ok);
     g_strfreev(o->last_ok_params);
     g_free(o->default_strategy);
+    g_free(o->previous);
     g_free(o->raw);
+    g_free(o->model);
     g_free(o);
 }
 
@@ -421,23 +437,23 @@ PmObj *pm_obj_new(PmApp *app, PmObjKind kind, const gchar *name)
     switch (kind) {
     case PM_KIND_ROOT:
         o->path = g_strdup(PM_ROOT_PATH);
-        o->description = g_strdup(_("schedmgr policy manager"));
+        o->description = g_strdup(N_("schedmgr policy manager"));
         break;
     case PM_KIND_CPU:
         o->path = g_strdup(PM_ROOT_PATH "/Cpu");
-        o->description = g_strdup(_("CPU scheduler"));
+        o->description = g_strdup(N_("CPU scheduler"));
         g_free(o->default_strategy);
         o->default_strategy = g_strdup(app->cfg.cpu_default);
         break;
     case PM_KIND_CACHE:
         o->path = g_strdup(PM_ROOT_PATH "/Cache");
-        o->description = g_strdup(_("Page cache policy"));
+        o->description = g_strdup(N_("Page cache policy"));
         g_free(o->default_strategy);
         o->default_strategy = g_strdup(app->cfg.cache_default);
         break;
     case PM_KIND_IO:
         o->path = g_strdup(PM_ROOT_PATH "/Io");
-        o->description = g_strdup(_("IO policy"));
+        o->description = g_strdup(N_("IO policy"));
         /* [Io] DefaultStrategy is a per-device *elevator* default; the
          * global iox policy domain has no configured default, so
          * RestoreDefault here reports NoDefault */
@@ -555,8 +571,18 @@ static void pm_apply_done(PmApp *app, PmObj *o, const gchar *confirmed,
             g_strfreev(o->last_ok_params);
             o->last_ok_params = g_strdupv(params);
         }
+        /* a confirmed change moves PreviousStrategy/LastChangedAt before
+         * the strategy itself changes, and announces both afterwards */
+        pm_obj_note_change(o, TRUE, g_get_real_time() / G_USEC_PER_SEC);
         /* the single place where state + signals move forward */
         pm_obj_set_current(o, confirmed, params);
+        emit_property_changed(app, o->path, PM_IFACE_POLICY,
+                              "PreviousStrategy",
+                              g_variant_new_string(o->previous ?
+                                                   o->previous : ""));
+        emit_property_changed(app, o->path, PM_IFACE_POLICY,
+                              "LastChangedAt",
+                              g_variant_new_int64(o->last_changed));
         if (o->kind == PM_KIND_DEVICE) {
             /* a device that just switched its raw elevator must
              * recompute the effective name / no-loader status now, not
@@ -1035,15 +1061,21 @@ static void policy_method_call(PmObj *o, const gchar *method, GVariant *params,
         guint i;
 
         o->app->backend->list_strategies(o->app, o, l);
-        g_variant_builder_init(&b, G_VARIANT_TYPE("a(ss)"));
+        g_variant_builder_init(&b, G_VARIANT_TYPE("a(sssss)"));
         for (i = 0; i < l->len; i++) {
             PmStrategy *s = g_ptr_array_index(l, i);
-            g_variant_builder_add(&b, "(ss)", s->name,
-                                  s->description ? s->description : "");
+
+            /* every field but the id may be "" for a strategy the
+             * catalog does not register; clients fall back to the id */
+            g_variant_builder_add(&b, "(sssss)", s->name,
+                                  s->display_name ? s->display_name : "",
+                                  s->description ? s->description : "",
+                                  s->suited_for ? s->suited_for : "",
+                                  s->group ? s->group : "");
         }
         g_ptr_array_free(l, TRUE);
         g_dbus_method_invocation_return_value(inv,
-                                              g_variant_new("(a(ss))", &b));
+                                              g_variant_new("(a(sssss))", &b));
     } else if (g_strcmp0(method, "ApplyStrategy") == 0) {
         const gchar *s;
         g_variant_get(params, "(&s)", &s);
@@ -1082,6 +1114,10 @@ static GVariant *obj_prop_value(PmObj *o, const gchar *iface,
         if (g_strcmp0(name, "DefaultStrategy") == 0)
             return g_variant_new_string(o->default_strategy ?
                                         o->default_strategy : "");
+        if (g_strcmp0(name, "PreviousStrategy") == 0)
+            return g_variant_new_string(o->previous ? o->previous : "");
+        if (g_strcmp0(name, "LastChangedAt") == 0)
+            return g_variant_new_int64(o->last_changed);
         if (g_strcmp0(name, "Description") == 0)
             return g_variant_new_string(o->description ? o->description : "");
         if (g_strcmp0(name, "Available") == 0)
@@ -1089,6 +1125,14 @@ static GVariant *obj_prop_value(PmObj *o, const gchar *iface,
         if (g_strcmp0(name, "StatusMessage") == 0)
             return g_variant_new_string(o->status_message ?
                                         o->status_message : "");
+    } else if (g_strcmp0(iface, PM_IFACE_BLOCK_DEVICE) == 0 &&
+               o->kind == PM_KIND_DEVICE) {
+        if (g_strcmp0(name, "Name") == 0)
+            return g_variant_new_string(o->name ? o->name : "");
+        if (g_strcmp0(name, "Model") == 0)
+            return g_variant_new_string(o->model ? o->model : "");
+        if (g_strcmp0(name, "SizeBytes") == 0)
+            return g_variant_new_uint64(o->size_bytes);
     } else if (g_strcmp0(iface, PM_IFACE_IO) == 0 &&
                o->kind == PM_KIND_IO) {
         if (g_strcmp0(name, "Devices") == 0)
@@ -1113,8 +1157,12 @@ static const gchar *const *iface_prop_names(const gchar *iface)
     static const gchar *const manager[] = { "Version", "Backend",
                                             "KernelRelease", NULL };
     static const gchar *const policy[] = { "CurrentStrategy", "CurrentParams",
-                                           "DefaultStrategy", "Description",
-                                           "Available", "StatusMessage", NULL };
+                                           "DefaultStrategy",
+                                           "PreviousStrategy", "LastChangedAt",
+                                           "Description", "Available",
+                                           "StatusMessage", NULL };
+    static const gchar *const block_device[] = { "Name", "Model", "SizeBytes",
+                                                 NULL };
     static const gchar *const io[] = { "Devices", NULL };
 
     if (g_strcmp0(iface, PM_IFACE_MANAGER) == 0)
@@ -1123,6 +1171,8 @@ static const gchar *const *iface_prop_names(const gchar *iface)
         return policy;
     if (g_strcmp0(iface, PM_IFACE_IO) == 0)
         return io;
+    if (g_strcmp0(iface, PM_IFACE_BLOCK_DEVICE) == 0)
+        return block_device;
     return NULL;
 }
 
@@ -1249,6 +1299,11 @@ static gchar *build_introspection(PmObj *o)
             }
         }
         break;
+    case PM_KIND_DEVICE:
+        g_string_append_printf(s, "  %s\n  %s\n  %s\n  %s\n  %s\n",
+                               XML_POLICY, XML_BLOCK_DEVICE, XML_PROPS,
+                               XML_INTROSPECT, XML_PEER);
+        break;
     default:
         g_string_append_printf(s, "  %s\n  %s\n  %s\n  %s\n",
                                XML_POLICY, XML_PROPS, XML_INTROSPECT,
@@ -1333,10 +1388,29 @@ static void root_method_call(GDBusConnection *conn, const gchar *sender,
     (void)sender;
     (void)path;
 
-    if (g_strcmp0(iface, PM_IFACE_MANAGER) == 0) {
+    if (g_strcmp0(iface, PM_IFACE_MANAGER) == 0 &&
+        g_strcmp0(method, "ListDomains") == 0) {
+        /* display order and titles come from the same table the rest of
+         * the object tree is built from */
+        const PmDomainInfo *domains;
+        GVariantBuilder b;
+        gsize i, n;
+
+        domains = pm_domains(&n);
+
+        g_variant_builder_init(&b, G_VARIANT_TYPE("a(sss)"));
+        for (i = 0; i < n; i++)
+            g_variant_builder_add(&b, "(sss)", domains[i].path,
+                                  domains[i].kind, domains[i].title);
+        g_dbus_method_invocation_return_value(
+            inv, g_variant_new("(a(sss))", &b));
+    } else if (g_strcmp0(iface, PM_IFACE_MANAGER) == 0) {
+        gchar *m = g_strdup_printf("Unknown method %s on " PM_IFACE_MANAGER,
+                                   method);
+
         g_dbus_method_invocation_return_dbus_error(
-            inv, "org.freedesktop.DBus.Error.UnknownMethod",
-            PM_IFACE_MANAGER " has no methods");
+            inv, "org.freedesktop.DBus.Error.UnknownMethod", m);
+        g_free(m);
     } else if (g_strcmp0(iface, PM_IFACE_SIM) == 0 &&
                g_strcmp0(method, "Hotplug") == 0) {
         const gchar *action, *dev;
@@ -1377,7 +1451,7 @@ static void root_method_call(GDBusConnection *conn, const gchar *sender,
             return;
         }
         pm_obj_set_available(t, avail,
-                             avail ? "" : _("simulated unavailability"));
+                             avail ? "" : N_("simulated unavailability"));
         g_dbus_method_invocation_return_value(inv, NULL);
     } else if (g_strcmp0(iface, PM_IFACE_PROPS) == 0) {
         props_method_call(o, method, params, inv);
@@ -1447,6 +1521,13 @@ static void register_obj_ifaces(PmApp *app, GDBusConnection *conn, PmObj *o)
         register_iface(o, conn, info_introspect, &obj_vtable);
         register_iface(o, conn, info_peer, &obj_vtable);
         break;
+    case PM_KIND_DEVICE:
+        register_iface(o, conn, info_policy, &obj_vtable);
+        register_iface(o, conn, info_block_device, &obj_vtable);
+        register_iface(o, conn, info_props, &obj_vtable);
+        register_iface(o, conn, info_introspect, &obj_vtable);
+        register_iface(o, conn, info_peer, &obj_vtable);
+        break;
     default:
         register_iface(o, conn, info_policy, &obj_vtable);
         register_iface(o, conn, info_props, &obj_vtable);
@@ -1492,7 +1573,8 @@ PmObj *pm_app_find_device(PmApp *app, const gchar *dev)
 
 PmObj *pm_app_add_device(PmApp *app, const gchar *dev, const gchar *description,
                          gboolean available, const gchar *status,
-                         const gchar *current, const gchar *raw_elevator)
+                         const gchar *current, const gchar *raw_elevator,
+                         const gchar *model, guint64 size_bytes)
 {
     PmObj *o = pm_obj_new(app, PM_KIND_DEVICE, dev);
 
@@ -1505,6 +1587,9 @@ PmObj *pm_app_add_device(PmApp *app, const gchar *dev, const gchar *description,
     o->current = g_strdup(current ? current : "");
     g_free(o->raw);
     o->raw = g_strdup(raw_elevator ? raw_elevator : "");
+    g_free(o->model);
+    o->model = g_strdup(model ? model : "");
+    o->size_bytes = size_bytes;
     g_ptr_array_add(app->devices, o);
     pm_obj_register(o);
     g_debug("schedmgrd: device added: %s", dev);

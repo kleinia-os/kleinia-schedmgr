@@ -10,8 +10,7 @@
  * with --backend=sim for an in-memory simulation.
  */
 #define _GNU_SOURCE
-#include <glib/gi18n.h>
-#include <locale.h>
+#include <glib.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -42,6 +41,7 @@ static void usage(FILE *out)
 "                         instead of taking a bus name (testing)\n"
 "  --config=PATH          config file (default: /etc/kleinia/schedmgr.conf)\n"
 "  --state-dir=PATH       state directory (default: /var/lib/kleinia/schedmgr)\n"
+"  --strategies=PATH      strategy catalog (default: " PM_STRATEGIES_PATH ")\n"
 "  --version              print version and exit\n"
 "  -h, --help             show this help\n");
 }
@@ -62,6 +62,7 @@ int main(int argc, char **argv)
 {
     PmApp app;
     const gchar *config = NULL, *state_dir = NULL, *backend = "system";
+    const gchar *strategies = PM_STRATEGIES_PATH;
     const gchar *bus_address = NULL;
     gboolean session = FALSE;
     int i;
@@ -79,6 +80,15 @@ int main(int argc, char **argv)
             config = argv[i] + 9;
         } else if (strncmp(argv[i], "--state-dir=", 12) == 0) {
             state_dir = argv[i] + 12;
+        } else if (strncmp(argv[i], "--strategies=", 13) == 0) {
+            strategies = argv[i] + 13;
+            if (!*strategies) {
+                fprintf(stderr,
+                        "schedmgrd: --strategies requires a path to a "
+                        "strategy catalog (e.g. " PM_STRATEGIES_PATH ")\n\n");
+                usage(stderr);
+                return 2;
+            }
         } else if (strncmp(argv[i], "--bus-address=", 14) == 0) {
             bus_address = argv[i] + 14;
             if (!*bus_address) {
@@ -105,15 +115,6 @@ int main(int argc, char **argv)
         return 2;
     }
 
-    /* honor the ambient locale and bind the daemon's translation domain:
-     * the user-visible data strings (object descriptions, status messages,
-     * strategy descriptions) go through gettext, while DBus error
-     * messages, log lines and CLI output stay untranslated because
-     * clients classify them by the message body */
-    setlocale(LC_ALL, "");
-    bindtextdomain(PM_GETTEXT_DOMAIN, PM_LOCALE_DIR);
-    textdomain(PM_GETTEXT_DOMAIN);
-
     memset(&app, 0, sizeof(app));
     app.loop = g_main_loop_new(NULL, FALSE);
     app.session_bus = session;
@@ -127,6 +128,22 @@ int main(int argc, char **argv)
      * /etc/kleinia/schedmgr.conf (explicitly, because a NULL path
      * would keep only the compiled-in values) */
     pm_config_load(&app.cfg, config ? config : "/etc/kleinia/schedmgr.conf");
+    /* the catalog is a hard startup input: a missing or broken file would
+     * silently degrade every client's strategy list, so it aborts instead */
+    {
+        GError *e = NULL;
+
+        app.catalog = pm_catalog_load(strategies, &e);
+        if (!app.catalog) {
+            fprintf(stderr, "schedmgrd: %s\n",
+                    e ? e->message : "cannot load the strategy catalog");
+            g_clear_error(&e);
+            pm_config_free(&app.cfg);
+            g_free(app.kernel_release);
+            g_main_loop_unref(app.loop);
+            return 1;
+        }
+    }
     if (state_dir && *state_dir) {
         g_free(app.cfg.state_dir);
         app.cfg.state_dir = g_strdup(state_dir);
@@ -168,6 +185,7 @@ int main(int argc, char **argv)
     g_ptr_array_free(app.graveyard, TRUE);
     g_ptr_array_free(app.conns, TRUE);
     pm_config_free(&app.cfg);
+    pm_catalog_free(app.catalog);
     g_free(app.kernel_release);
     g_free(app.bus_address);
     g_free(app.state_cache);

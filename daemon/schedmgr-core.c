@@ -553,149 +553,287 @@ gchar *pm_read_sched_ext_state(const gchar *sys_root)
     return s;
 }
 
+void pm_device_identity(const gchar *sys_root, const gchar *dev,
+                        gchar **model_out, guint64 *size_out)
+{
+    gchar *model, *size_str, *p;
+
+    p = pm_path_model(sys_root, dev);
+    model = read_trimmed(p);
+    g_free(p);
+    p = pm_path_size(sys_root, dev);
+    size_str = read_trimmed(p);
+    g_free(p);
+
+    if (model_out)
+        *model_out = model ? model : g_strdup("");
+    else
+        g_free(model);
+    if (size_out) {
+        /* sysfs size counts 512-byte sectors */
+        *size_out = size_str ? g_ascii_strtoull(size_str, NULL, 10) * 512 : 0;
+    }
+    g_free(size_str);
+}
+
 gchar *pm_device_description(const gchar *sys_root, const gchar *dev)
 {
-    gchar *mpath, *spath, *model = NULL, *desc;
-    gchar *size_str;
-    unsigned long long sectors = 0;
+    gchar *model, *desc;
+    guint64 bytes = 0;
+    gdouble gib;
 
-    mpath = pm_path_model(sys_root, dev);
-    model = read_trimmed(mpath);
-    g_free(mpath);
+    pm_device_identity(sys_root, dev, &model, &bytes);
+    gib = (gdouble)bytes / (1024.0 * 1024.0 * 1024.0);
 
-    spath = pm_path_size(sys_root, dev);
-    size_str = read_trimmed(spath);
-    g_free(spath);
-    if (size_str) {
-        sectors = g_ascii_strtoull(size_str, NULL, 10);
-        g_free(size_str);
-    }
-
-    if (model && sectors)
-        desc = g_strdup_printf("%s (%.1f GiB)", model, sectors * 512.0 / (1024.0 * 1024.0 * 1024.0));
-    else if (model)
+    if (*model && bytes)
+        desc = g_strdup_printf("%s (%.1f GiB)", model, gib);
+    else if (*model)
         desc = g_strdup(model);
-    else if (sectors)
-        desc = g_strdup_printf("%s (%.1f GiB)", dev, sectors * 512.0 / (1024.0 * 1024.0 * 1024.0));
+    else if (bytes)
+        desc = g_strdup_printf("%s (%.1f GiB)", dev, gib);
     else
         desc = g_strdup(dev);
     g_free(model);
     return desc;
 }
 
-/* ---------------- strategy description table ---------------- */
+/* ---------------- strategy catalog ---------------- */
 
-static const struct { const gchar *name, *desc; } cpu_descs[] = {
-    { "none",        N_("EEVDF (kernel default scheduling class)") },
-    { "scx_agent",     N_("agent-aware sched_ext scheduler (acb)") },
-    { "scx_acb",     N_("agent-aware sched_ext scheduler (acb build)") },
-    { "scx_bpfland", N_("interactive-first vtime scheduler (balanced desktop default)") },
-    { "scx_lavd",    N_("latency-criticality aware virtual deadline scheduler") },
-    { "scx_cosmos",  N_("adaptive general-purpose scheduler (locality to deadline under load)") },
-    { "scx_eevdf",   N_("user-space port of the kernel EEVDF fair scheduler") },
-    { "scx_flash",   N_("earliest-deadline-first scheduler (multimedia / realtime audio)") },
-    { "scx_cake",    N_("gaming-responsiveness-first scheduler (CAKE queueing)") },
-    { "scx_p2dq",    N_("pick-two dumb-queue load balancer (throughput / big.LITTLE)") },
-    { "scx_rusty",   N_("BPF-threaded multi-domain scheduler (rusty)") },
-    { "scx_beerland", N_("per-CPU deadline queues for cache-heavy many-core systems") },
-    { "scx_pandemonium", N_("self-tuning scheduler with zero tuning knobs") },
-    { "scx_mlfq",    N_("multi-level feedback queues with burst prediction (experimental)") },
-    { "scx_flow",    N_("deadline scheduling with RED admission control (experimental)") },
-    { "scx_simple",  N_("simple sched_ext demo scheduler") },
-    { "scx_central", N_("central-pool sched_ext scheduler") },
-    { "scx_flatcg",  N_("flat-cgroup hierarchical scheduler") },
-    { "scx_pair",    N_("paired-core / CCX scheduler") },
-    { "scx_qmap",    N_("queue-map demo scheduler") },
-    { "scx_cpu0",    N_("single-CPU demo scheduler") },
-    { "scx_userland", N_("user-space-driven scheduler") },
-    { "scx_rusty",   N_("BPF-threaded multi-domain scheduler (rusty)") },
-    { "scx_layered", N_("layered user-defined scheduling policy") },
-    { "scx_nest",    N_("hot-core (big-core) scheduler") },
-    { "scx_tiny",    N_("minimal sched_ext scheduler") },
-    { NULL, NULL }
-};
+static const gchar *const section_names[] = { "Cpu", "Cache", "Io", "Device" };
 
-const gchar *pm_cpu_strategy_description(const gchar *name)
+static void strategy_info_free(gpointer p)
 {
-    gint i;
-    if (!name)
-        return NULL;
-    for (i = 0; cpu_descs[i].name; i++)
-        if (g_strcmp0(cpu_descs[i].name, name) == 0)
-            return _(cpu_descs[i].desc);
+    PmStrategyInfo *i = p;
+
+    if (!i)
+        return;
+    g_free(i->id);
+    g_free(i->name);
+    g_free(i->description);
+    g_free(i->suited_for);
+    g_free(i->group);
+    g_free(i);
+}
+
+/* "<Section>." prefix of a catalog group name, NULL when the prefix names
+ * no known section */
+static const gchar *section_prefix(const gchar *group, PmSection *out)
+{
+    gsize i;
+
+    for (i = 0; i < G_N_ELEMENTS(section_names); i++) {
+        gsize n = strlen(section_names[i]);
+
+        if (g_str_has_prefix(group, section_names[i]) && group[n] == '.') {
+            *out = (PmSection)i;
+            return group + n + 1;
+        }
+    }
     return NULL;
 }
 
-static const struct { const gchar *name, *desc; } io_descs[] = {
-    { "none",        N_("no scheduler") },
-    { "mq-deadline", N_("multiqueue deadline scheduler") },
-    { "kyber",       N_("Kyber I/O scheduler") },
-    { "bfq",         N_("Budget Fair Queueing scheduler") },
-    { "scx_io",      N_("sched_ext IO scheduler") },
-    { NULL, NULL }
-};
+static gboolean catalog_fail(GKeyFile *kf, GError **error,
+                             const gchar *format, ...) G_GNUC_PRINTF(3, 4);
 
-const gchar *pm_io_strategy_description(const gchar *name)
+static gboolean catalog_fail(GKeyFile *kf, GError **error,
+                             const gchar *format, ...)
 {
-    gint i;
-    if (!name)
+    va_list ap;
+    gchar *m;
+
+    va_start(ap, format);
+    m = g_strdup_vprintf(format, ap);
+    va_end(ap);
+    g_set_error(error, PM_ERROR, PM_ERR_FAILED, "%s", m);
+    g_free(m);
+    g_key_file_free(kf);
+    return FALSE;
+}
+
+/* one catalog key as an owned string; a missing key is "" */
+static gchar *catalog_key(GKeyFile *kf, const gchar *group, const gchar *key)
+{
+    gchar *v = g_key_file_get_value(kf, group, key, NULL);
+
+    return v ? v : g_strdup("");
+}
+
+PmCatalog *pm_catalog_load(const gchar *path, GError **error)
+{
+    GKeyFile *kf = g_key_file_new();
+    PmCatalog *c;
+    gchar **groups = NULL;
+    gsize n_groups = 0, gi;
+    GError *e = NULL;
+
+    if (!path || !*path) {
+        catalog_fail(kf, error, "no strategy catalog path given");
         return NULL;
-    for (i = 0; io_descs[i].name; i++)
-        if (g_strcmp0(io_descs[i].name, name) == 0)
-            return _(io_descs[i].desc);
+    }
+    if (!g_key_file_load_from_file(kf, path, G_KEY_FILE_NONE, &e)) {
+        gchar *why = g_strdup(e->message);
+
+        g_clear_error(&e);
+        catalog_fail(kf, error, "cannot read strategy catalog %s: %s",
+                     path, why);
+        g_free(why);
+        return NULL;
+    }
+    c = g_new0(PmCatalog, 1);
+    for (gi = 0; gi < G_N_ELEMENTS(c->sections); gi++)
+        c->sections[gi] = g_ptr_array_new_with_free_func(strategy_info_free);
+    c->group_desc = g_hash_table_new_full(g_str_hash, g_str_equal,
+                                          g_free, g_free);
+
+    groups = g_key_file_get_groups(kf, &n_groups);
+    for (gi = 0; gi < n_groups; gi++) {
+        const gchar *group = groups[gi];
+        const gchar *id;
+        PmSection sec = PM_SECTION_CPU;
+        PmStrategyInfo *info;
+        gchar *gdesc;
+        const gchar *known;
+
+        id = section_prefix(group, &sec);
+        if (!id) {
+            catalog_fail(kf, error, "strategy catalog %s: group [%s] is not "
+                         "<Cpu|Cache|Io|Device>.<strategy id>", path, group);
+            goto fail;
+        }
+        if (!*id) {
+            catalog_fail(kf, error, "strategy catalog %s: group [%s] names "
+                         "no strategy", path, group);
+            goto fail;
+        }
+        info = g_new0(PmStrategyInfo, 1);
+        info->id = g_strdup(id);
+        info->name = catalog_key(kf, group, "Name");
+        info->description = catalog_key(kf, group, "Description");
+        info->suited_for = catalog_key(kf, group, "SuitedFor");
+        info->group = catalog_key(kf, group, "Group");
+        g_ptr_array_add(c->sections[sec], info);
+
+        gdesc = catalog_key(kf, group, "GroupDescription");
+        if (*gdesc) {
+            if (!*info->group) {
+                g_free(gdesc);
+                catalog_fail(kf, error, "strategy catalog %s: group [%s] has "
+                             "a GroupDescription but no Group", path, group);
+                goto fail;
+            }
+            known = g_hash_table_lookup(c->group_desc, info->group);
+            if (known && g_strcmp0(known, gdesc) != 0) {
+                g_free(gdesc);
+                catalog_fail(kf, error, "strategy catalog %s: two different "
+                             "GroupDescription values for group '%s'", path,
+                             info->group);
+                goto fail;
+            }
+            if (!known)
+                g_hash_table_insert(c->group_desc, g_strdup(info->group),
+                                    gdesc);
+            else
+                g_free(gdesc);
+        } else {
+            g_free(gdesc);
+        }
+    }
+    g_strfreev(groups);
+    g_key_file_free(kf);
+    return c;
+
+fail:
+    g_strfreev(groups);
+    pm_catalog_free(c);
     return NULL;
 }
 
-/* iox_* global IO policy loaders; keyed by the
- * suffix after "iox_" */
-static const struct { const gchar *name, *desc; } iox_descs[] = {
-    { "none",        N_("no global IO policy (kernel elevators only)") },
-    { "fifo",        N_("first-in-first-out iosched_ext policy") },
-    { "prio",        N_("priority-ordered iosched_ext policy") },
-    { "mq_deadline", N_("multi-queue deadline iosched_ext policy") },
-    { "kyber",       N_("Kyber-style iosched_ext policy") },
-    { "bfq",         N_("budget-fair-queueing iosched_ext policy") },
-    { "wedf",        N_("weighted-EDF iosched_ext policy") },
-    { "sp_edf",      N_("sporadic-EDF iosched_ext policy") },
-    { "merge",       N_("request-merging iosched_ext policy") },
-    { NULL, NULL }
-};
-
-const gchar *pm_iox_strategy_description(const gchar *name)
+void pm_catalog_free(PmCatalog *c)
 {
-    gint i;
-    const gchar *suffix;
+    guint i;
 
-    if (!name)
+    if (!c)
+        return;
+    for (i = 0; i < G_N_ELEMENTS(c->sections); i++)
+        g_ptr_array_free(c->sections[i], TRUE);
+    g_hash_table_destroy(c->group_desc);
+    g_free(c);
+}
+
+const PmStrategyInfo *pm_catalog_find(const PmCatalog *c, PmSection s,
+                                      const gchar *id)
+{
+    guint i;
+
+    if (!c || !id || s > PM_SECTION_DEVICE)
         return NULL;
-    suffix = g_str_has_prefix(name, "iox_") ? name + strlen("iox_") : name;
-    for (i = 0; iox_descs[i].name; i++)
-        if (g_strcmp0(iox_descs[i].name, suffix) == 0)
-            return _(iox_descs[i].desc);
+    for (i = 0; i < c->sections[s]->len; i++) {
+        const PmStrategyInfo *info = g_ptr_array_index(c->sections[s], i);
+
+        if (g_strcmp0(info->id, id) == 0)
+            return info;
+    }
     return NULL;
 }
 
-/* cax_* cache policy loaders */
-static const struct { const gchar *name, *desc; } cax_descs[] = {
-    { "cax_fifo",     N_("first-in-first-out page-eviction policy") },
-    { "cax_mru",      N_("most-recently-used page-eviction policy") },
-    { "cax_mglru",    N_("multi-gen LRU page-eviction policy") },
-    { "cax_lhd",      N_("LRU-heap-diff page-eviction policy") },
-    { "cax_sampling", N_("sampling-based page-eviction policy") },
-    { "cax_get_scan", N_("get_scan-rate page-eviction policy") },
-    { "cax_s3fifo",   N_("S3-FIFO page-eviction policy") },
-    { NULL, NULL }
-};
-
-const gchar *pm_cax_strategy_description(const gchar *name)
+const gchar *pm_catalog_group_description(const PmCatalog *c,
+                                          const gchar *group)
 {
-    gint i;
-    if (!name)
+    if (!c || !group || !*group)
         return NULL;
-    for (i = 0; cax_descs[i].name; i++)
-        if (g_strcmp0(cax_descs[i].name, name) == 0)
-            return _(cax_descs[i].desc);
-    return NULL;
+    return g_hash_table_lookup(c->group_desc, group);
+}
+
+static PmStrategy *strategy_from_info(const PmStrategyInfo *info)
+{
+    PmStrategy *s = g_new0(PmStrategy, 1);
+
+    s->name = g_strdup(info->id);
+    s->display_name = g_strdup(info->name);
+    s->description = g_strdup(info->description);
+    s->suited_for = g_strdup(info->suited_for);
+    s->group = g_strdup(info->group);
+    return s;
+}
+
+GPtrArray *pm_catalog_strategies(const PmCatalog *c, PmSection s,
+                                 const gchar *const *ids)
+{
+    GPtrArray *out = g_ptr_array_new_with_free_func(pm_strategy_free);
+    GHashTable *wanted;
+    guint i;
+
+    wanted = g_hash_table_new(g_str_hash, g_str_equal);
+    for (i = 0; ids && ids[i]; i++)
+        g_hash_table_add(wanted, (gpointer)ids[i]);
+
+    if (c) {
+        const GPtrArray *sec = c->sections[s];
+
+        for (i = 0; i < sec->len; i++) {
+            const PmStrategyInfo *info = g_ptr_array_index(sec, i);
+
+            if (g_hash_table_contains(wanted, info->id))
+                g_ptr_array_add(out, strategy_from_info(info));
+        }
+    }
+    /* strategies the catalog does not register keep their scan order and
+     * carry empty metadata so clients can fall back */
+    for (i = 0; ids && ids[i]; i++) {
+        PmStrategy *st;
+
+        if (pm_catalog_find(c, s, ids[i]))
+            continue;
+        st = g_new0(PmStrategy, 1);
+        st->name = g_strdup(ids[i]);
+        st->display_name = g_strdup("");
+        st->description = g_strdup("");
+        st->suited_for = g_strdup("");
+        st->group = g_strdup("");
+        g_ptr_array_add(out, st);
+    }
+    g_hash_table_destroy(wanted);
+    return out;
 }
 
 void pm_strategy_free(gpointer p)
@@ -924,6 +1062,29 @@ gchar *pm_loader_failure_summary(const gchar *tail)
 
 /* ---------------- domain helpers ---------------- */
 
+const PmDomainInfo *pm_domains(gsize *n_out)
+{
+    static const PmDomainInfo domains[] = {
+        { PM_ROOT_PATH "/Cpu",   "cpu",   "CPU" },
+        { PM_ROOT_PATH "/Cache", "cache", "Page Cache" },
+        { PM_ROOT_PATH "/Io",    "io",    "Disk" },
+    };
+
+    if (n_out)
+        *n_out = G_N_ELEMENTS(domains);
+    return domains;
+}
+
+gboolean pm_obj_note_change(PmObj *o, gboolean succeeded, gint64 now_sec)
+{
+    if (!o || !succeeded)
+        return FALSE;
+    g_free(o->previous);
+    o->previous = g_strdup(o->current ? o->current : "");
+    o->last_changed = now_sec;
+    return TRUE;
+}
+
 gboolean pm_apply_none_is_accepted(PmObjKind kind)
 {
     return kind == PM_KIND_CPU || kind == PM_KIND_CACHE ||
@@ -937,7 +1098,7 @@ gboolean pm_unload_rejected_unknown(PmObjKind kind, const gchar *current)
 
 const gchar *pm_iox_no_loader_message(void)
 {
-    return _("scx_io scheduler selected but no iox policy is running");
+    return N_("scx_io scheduler selected but no iox policy is running");
 }
 
 GPtrArray *pm_scan_prefix_exes(const gchar *dirs_csv, const gchar *prefix)

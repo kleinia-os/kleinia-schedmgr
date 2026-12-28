@@ -8,6 +8,8 @@
  * against a daemon started with schedmgrd --session / --backend=sim.
  */
 #define _GNU_SOURCE
+#include <glib/gi18n.h>
+#include <locale.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -158,6 +160,91 @@ static gchar **get_prop_as(const gchar *path, const gchar *iface,
     return s;
 }
 
+/* ---------------- translation of daemon-provided msgids ---------------- */
+
+/* The daemon returns every user-visible string as an untranslated English
+ * msgid of the "kleinia-schedmgrd" gettext domain; this client translates
+ * them in its own locale.  KLEINIA_SCHEDMGRD_LOCALEDIR overrides the
+ * compiled-in locale directory, which development trees and tests use to
+ * reach the catalog compiled into daemon/locale. */
+static const gchar *t(const gchar *msgid)
+{
+    if (!msgid || !*msgid)
+        return "";
+    return dgettext(PM_GETTEXT_DOMAIN, msgid);
+}
+
+/* ---------------- strategy metadata ---------------- */
+
+typedef struct {
+    gchar *id;
+    gchar *display_name;   /* "" when the catalog does not name it */
+    gchar *description;
+    gchar *suited_for;
+    gchar *group;
+} StratEntry;
+
+static void strat_entry_free(gpointer p)
+{
+    StratEntry *e = p;
+
+    if (!e)
+        return;
+    g_free(e->id);
+    g_free(e->display_name);
+    g_free(e->description);
+    g_free(e->suited_for);
+    g_free(e->group);
+    g_free(e);
+}
+
+static GPtrArray *list_strategies(const gchar *path)
+{
+    GVariant *r = dbus_call(path, PM_IFACE_POLICY, "ListStrategies", NULL,
+                            G_VARIANT_TYPE("(a(sssss))"), TIMEOUT_READ_MS);
+    GVariant *arr = g_variant_get_child_value(r, 0);
+    GPtrArray *out = g_ptr_array_new_with_free_func(strat_entry_free);
+    gsize n = g_variant_n_children(arr), i;
+
+    for (i = 0; i < n; i++) {
+        StratEntry *e = g_new0(StratEntry, 1);
+
+        g_variant_get_child(arr, i, "(sssss)", &e->id, &e->display_name,
+                            &e->description, &e->suited_for, &e->group);
+        g_ptr_array_add(out, e);
+    }
+    g_variant_unref(arr);
+    g_variant_unref(r);
+    return out;
+}
+
+static const StratEntry *find_strategy(const GPtrArray *l, const gchar *id)
+{
+    guint i;
+
+    if (!l || !id)
+        return NULL;
+    for (i = 0; i < l->len; i++) {
+        const StratEntry *e = g_ptr_array_index(l, i);
+
+        if (g_strcmp0(e->id, id) == 0)
+            return e;
+    }
+    return NULL;
+}
+
+/* display name of @id followed by the id when the two differ, so the
+ * value can still be pasted into "apply" */
+static gchar *strategy_label(const GPtrArray *l, const gchar *id)
+{
+    const StratEntry *e = find_strategy(l, id);
+
+    if (e && e->display_name && *e->display_name &&
+        g_strcmp0(e->display_name, id) != 0)
+        return g_strdup_printf("%s (%s)", t(e->display_name), id);
+    return g_strdup(id);
+}
+
 /* ---------------- domain helpers ---------------- */
 
 static const struct {
@@ -207,22 +294,54 @@ static void cmd_status(void)
         gboolean avail = get_prop_b(path, PM_IFACE_POLICY, "Available");
         gchar *status = get_prop_s(path, PM_IFACE_POLICY, "StatusMessage");
 
+        GPtrArray *strat = list_strategies(path);
+        gchar *previous = get_prop_s(path, PM_IFACE_POLICY, "PreviousStrategy");
+        gint64 changed = 0;
+
         printf("\nDomain: %s (%s)\n", domains[i].display, path);
-        printf("  Description:   %s\n", desc);
+        printf("  Description:   %s\n", t(desc));
         if (cur && *cur) {
+            gchar *label = strategy_label(strat, cur);
+
             if (params && params[0]) {
                 gchar *j = g_strjoinv(" ", params);
-                printf("  Current:       %s (params: %s)\n", cur, j);
+
+                printf("  Current:       %s (params: %s)\n", label, j);
                 g_free(j);
             } else {
-                printf("  Current:       %s\n", cur);
+                printf("  Current:       %s\n", label);
             }
+            g_free(label);
         } else {
             printf("  Current:       (none)\n");
         }
+        if (previous && *previous) {
+            gchar *label = strategy_label(strat, previous);
+
+            printf("  Previous:      %s\n", label);
+            g_free(label);
+        }
+        {
+            GVariant *v = get_prop_v(path, PM_IFACE_POLICY, "LastChangedAt");
+
+            changed = g_variant_get_int64(v);
+            g_variant_unref(v);
+        }
+        if (changed > 0) {
+            GDateTime *dt = g_date_time_new_from_unix_utc(changed);
+            gchar *stamp = dt ? g_date_time_format(dt, "%Y-%m-%d %H:%M:%S")
+                              : g_strdup("?");
+
+            printf("  Last changed:  %s UTC\n", stamp);
+            g_free(stamp);
+            if (dt)
+                g_date_time_unref(dt);
+        }
         printf("  Default:       %s\n", (def && *def) ? def : "(none)");
         printf("  Available:     %s\n", avail ? "yes" : "no");
-        printf("  Status:        %s\n", (status && *status) ? status : "(ok)");
+        printf("  Status:        %s\n", (status && *status) ? t(status) : "(ok)");
+        g_ptr_array_free(strat, TRUE);
+        g_free(previous);
         g_free(path);
         g_free(desc);
         g_free(cur);
@@ -248,7 +367,7 @@ static void cmd_status(void)
             name = strrchr(opath, '/');
             name = name ? name + 1 : opath;
             printf("  %-14s %-11s %s\n", name, (cur && *cur) ? cur : "(none)",
-                   desc ? desc : "");
+                   t(desc));
             g_free(cur);
             g_free(desc);
         }
@@ -260,22 +379,30 @@ static void cmd_status(void)
 
 static void cmd_list_path(const gchar *path, const gchar *label)
 {
-    GVariant *r = dbus_call(path, PM_IFACE_POLICY, "ListStrategies", NULL,
-                            G_VARIANT_TYPE("(a(ss))"), TIMEOUT_READ_MS);
-    GVariant *arr = g_variant_get_child_value(r, 0);
-    gsize n = g_variant_n_children(arr), i;
+    GPtrArray *l = list_strategies(path);
+    guint i;
 
-    printf("%s strategies (%lu):\n", label, (unsigned long)n);
-    for (i = 0; i < n; i++) {
-        const gchar *name, *desc;
+    printf("%s strategies (%lu):\n", label, (unsigned long)l->len);
+    for (i = 0; i < l->len; i++) {
+        const StratEntry *e = g_ptr_array_index(l, i);
+        gchar *meta;
 
-        g_variant_get_child(arr, i, "(&s&s)", &name, &desc);
-        printf("  %-16s %s\n", name, desc);
+        if (*e->group && *e->suited_for)
+            meta = g_strdup_printf("%s \xc2\xb7 %s", t(e->group),
+                                   t(e->suited_for));
+        else if (*e->group)
+            meta = g_strdup(t(e->group));
+        else if (*e->suited_for)
+            meta = g_strdup(t(e->suited_for));
+        else
+            meta = g_strdup("");
+        printf("  %-18s %-32s %s\n", e->id,
+               *e->display_name ? t(e->display_name) : "", meta);
+        g_free(meta);
     }
-    if (n == 0)
+    if (l->len == 0)
         printf("  (none)\n");
-    g_variant_unref(arr);
-    g_variant_unref(r);
+    g_ptr_array_free(l, TRUE);
 }
 
 static void cmd_list(const gchar *dom)
@@ -387,7 +514,7 @@ static void cmd_io_devices(void)
         name = strrchr(opath, '/');
         name = name ? name + 1 : opath;
         printf("  %-14s %-11s %s\n", name, (cur && *cur) ? cur : "(none)",
-               desc ? desc : "");
+               t(desc));
         g_free(cur);
         g_free(desc);
     }
@@ -590,6 +717,15 @@ int main(int argc, char **argv)
 {
     gint first = 1;
     GError *e = NULL;
+
+    /* translate the daemon's msgids in this process's locale */
+    setlocale(LC_ALL, "");
+    {
+        const gchar *dir = g_getenv("KLEINIA_SCHEDMGRD_LOCALEDIR");
+
+        bindtextdomain(PM_GETTEXT_DOMAIN,
+                       (dir && *dir) ? dir : PM_LOCALE_DIR);
+    }
 
     while (first < argc && argv[first][0] == '-') {
         if (strcmp(argv[first], "--session") == 0) {

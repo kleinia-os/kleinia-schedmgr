@@ -1237,41 +1237,39 @@ static gboolean sys_cache_ensure_cgroup(PmApp *app, GError **error)
 
 /* ---------------- strategy discovery ---------------- */
 
-static void fill_spawn_strategies(GPtrArray *out, const gchar *dirs,
-                                  const gchar *prefix,
-                                  const gchar *(*desc_fn)(const gchar *),
-                                  const gchar *none_desc,
-                                  const gchar *fallback_fmt)
+/* The backend contributes the strategy ids it can actually run (scan
+ * order, plus "none" where the domain has a no-policy entry); the catalog
+ * decides their order and metadata. */
+static void fill_catalog_strategies(PmApp *app, GPtrArray *out, PmSection sec,
+                                    const gchar *dirs, const gchar *prefix,
+                                    gboolean with_none)
 {
     GPtrArray *names = pm_scan_prefix_exes(dirs, prefix);
+    GPtrArray *ids = g_ptr_array_new();
+    GPtrArray *l;
     guint i;
 
-    if (none_desc) {
-        PmStrategy *s = g_new0(PmStrategy, 1);
+    if (with_none)
+        g_ptr_array_add(ids, (gpointer)"none");
+    for (i = 0; i < names->len; i++)
+        g_ptr_array_add(ids, g_ptr_array_index(names, i));
+    g_ptr_array_add(ids, NULL);
 
-        s->name = g_strdup("none");
-        s->description = g_strdup(none_desc);
-        g_ptr_array_add(out, s);
-    }
-    for (i = 0; i < names->len; i++) {
-        const gchar *n = g_ptr_array_index(names, i);
-        PmStrategy *s = g_new0(PmStrategy, 1);
-        const gchar *d = desc_fn(n);
+    l = pm_catalog_strategies(app->catalog, sec,
+                              (const gchar *const *)ids->pdata);
+    for (i = 0; i < l->len; i++)
+        g_ptr_array_add(out, g_ptr_array_index(l, i));
+    g_ptr_array_set_free_func(l, NULL);   /* entries moved into @out */
+    g_ptr_array_free(l, TRUE);
 
-        s->name = g_strdup(n);
-        s->description = d ? g_strdup(d)
-                           : g_strdup_printf(fallback_fmt, n);
-        g_ptr_array_add(out, s);
-    }
+    g_ptr_array_free(ids, TRUE);
     g_ptr_array_free(names, TRUE);
 }
 
 static void cpu_fill_strategies(PmApp *app, GPtrArray *out)
 {
-    fill_spawn_strategies(out, app->cfg.sched_dirs, "scx_",
-                          pm_cpu_strategy_description,
-                          pm_cpu_strategy_description("none"),
-                          _("sched_ext scheduler (%s)"));
+    fill_catalog_strategies(app, out, PM_SECTION_CPU, app->cfg.sched_dirs,
+                            "scx_", TRUE);
 }
 
 /* ---------------- device apply (iox_*) with two-phase rollback ------- */
@@ -1622,30 +1620,24 @@ static void sys_list(PmApp *app, PmObj *o, GPtrArray *out)
         cpu_fill_strategies(app, out);
         break;
     case PM_KIND_IO:
-        fill_spawn_strategies(out, app->cfg.iox_dirs, "iox_",
-                              pm_iox_strategy_description,
-                              pm_iox_strategy_description("none"),
-                              _("iosched_ext policy (%s)"));
+        fill_catalog_strategies(app, out, PM_SECTION_IO, app->cfg.iox_dirs,
+                                "iox_", TRUE);
         break;
     case PM_KIND_CACHE:
-        fill_spawn_strategies(out, app->cfg.cax_dirs, "cax_",
-                              pm_cax_strategy_description, NULL,
-                              _("cache_ext policy (%s)"));
+        fill_catalog_strategies(app, out, PM_SECTION_CACHE, app->cfg.cax_dirs,
+                                "cax_", FALSE);
         break;
     case PM_KIND_DEVICE: {
         gchar *path = pm_path_sched(PM_SYSFS_ROOT, o->name);
         gchar **names = NULL;
         gchar *cur = NULL;
+        GPtrArray *ids = g_ptr_array_new();
+        GPtrArray *l;
+        guint i;
 
         if (pm_read_scheduler_file(path, &names, &cur, NULL)) {
-            gint i;
-            for (i = 0; names && names[i]; i++) {
-                PmStrategy *s = g_new0(PmStrategy, 1);
-
-                s->name = g_strdup(names[i]);
-                s->description = g_strdup(pm_io_strategy_description(names[i]));
-                g_ptr_array_add(out, s);
-            }
+            for (i = 0; names && names[i]; i++)
+                g_ptr_array_add(ids, names[i]);
         }
         g_strfreev(names);
         g_free(cur);
@@ -1654,20 +1646,20 @@ static void sys_list(PmApp *app, PmObj *o, GPtrArray *out)
          * the combined native+iox choice front ends show */
         {
             GPtrArray *iox = pm_scan_prefix_exes(app->cfg.iox_dirs, "iox_");
-            guint i;
 
-            for (i = 0; i < iox->len; i++) {
-                const gchar *n = g_ptr_array_index(iox, i);
-                PmStrategy *s = g_new0(PmStrategy, 1);
-                const gchar *d = pm_iox_strategy_description(n);
-
-                s->name = g_strdup(n);
-                s->description = g_strdup_printf(_("%s (global eBPF policy)"),
-                                                 d ? d : n);
-                g_ptr_array_add(out, s);
-            }
+            for (i = 0; i < iox->len; i++)
+                g_ptr_array_add(ids, g_ptr_array_index(iox, i));
             g_ptr_array_free(iox, TRUE);
         }
+        g_ptr_array_add(ids, NULL);
+
+        l = pm_catalog_strategies(app->catalog, PM_SECTION_DEVICE,
+                                  (const gchar *const *)ids->pdata);
+        for (i = 0; i < l->len; i++)
+            g_ptr_array_add(out, g_ptr_array_index(l, i));
+        g_ptr_array_set_free_func(l, NULL);   /* entries moved into @out */
+        g_ptr_array_free(l, TRUE);
+        g_ptr_array_free(ids, TRUE);
         break;
     }
     default:
@@ -1702,6 +1694,8 @@ static PmObj *sys_make_device_obj(PmApp *app, const gchar *dev)
 {
     gchar *path = pm_path_sched(PM_SYSFS_ROOT, dev);
     gchar *desc = pm_device_description(PM_SYSFS_ROOT, dev);
+    gchar *model = NULL;
+    guint64 size_bytes = 0;
     gchar **names = NULL, *cur = NULL, *status = NULL, *eff = NULL;
     GError *e = NULL;
     gboolean ok;
@@ -1712,7 +1706,7 @@ static PmObj *sys_make_device_obj(PmApp *app, const gchar *dev)
         /* StatusMessage carries the raw read error verbatim: it names the
          * sysfs path and the errno reason, which is exactly what the user
          * needs to see here */
-        status = g_strdup(e ? e->message : _("cannot read scheduler file"));
+        status = g_strdup(e ? e->message : N_("cannot read scheduler file"));
         g_clear_error(&e);
     } else {
         gboolean no_loader = FALSE;
@@ -1726,8 +1720,10 @@ static PmObj *sys_make_device_obj(PmApp *app, const gchar *dev)
     }
     g_strfreev(names);
     g_free(path);
+    pm_device_identity(PM_SYSFS_ROOT, dev, &model, &size_bytes);
     o = pm_app_add_device(app, dev, desc, ok, status ? status : "",
-                          eff ? eff : "", cur ? cur : "");
+                          eff ? eff : "", cur ? cur : "", model, size_bytes);
+    g_free(model);
     g_free(desc);
     g_free(status);
     g_free(eff);

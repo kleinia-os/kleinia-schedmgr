@@ -20,6 +20,7 @@
 #define PM_IFACE_POLICY      "io.kleinia.Sched1"
 #define PM_IFACE_MANAGER     "io.kleinia.Manager1"
 #define PM_IFACE_IO          "io.kleinia.Io1"
+#define PM_IFACE_BLOCK_DEVICE "io.kleinia.BlockDevice1"
 #define PM_IFACE_SIM         "io.kleinia.Sim1"
 #define PM_IFACE_PROPS       "org.freedesktop.DBus.Properties"
 #define PM_IFACE_INTROSPECT  "org.freedesktop.DBus.Introspectable"
@@ -47,12 +48,22 @@
 #define PM_LOCALE_DIR        "/usr/share/locale"
 #endif
 
+/* PM_STRATEGIES_PATH is the compile-time default of the strategy catalog
+ * the daemon reads at startup; schedmgrd --strategies=PATH overrides it.
+ * A missing or unparsable catalog aborts the daemon startup. */
+#ifndef PM_STRATEGIES_PATH
+#define PM_STRATEGIES_PATH   "/usr/share/kleinia/schedmgr/strategies.ini"
+#endif
+
 /* gettext domain of the daemon's user-visible data strings (object
- * descriptions, status messages, strategy descriptions); the template and
- * translations live in daemon/locale/.  DBus error messages, log output
- * and CLI output stay untranslated: clients classify failures by the
- * error message body (for example "another strategy operation is in
- * progress"), so those strings must never change. */
+ * descriptions, status messages, strategy metadata); the template and
+ * translations live in daemon/locale/.  The daemon returns those strings
+ * untranslated — it runs as a root system service whose locale is not the
+ * user's — and every client translates them with dgettext() in its own
+ * locale.  DBus error messages, log output and CLI output stay
+ * untranslated: clients classify failures by the error message body (for
+ * example "another strategy operation is in progress"), so those strings
+ * must never change. */
 #define PM_GETTEXT_DOMAIN    "kleinia-schedmgrd"
 
 /* ---- error domain ---- */
@@ -138,6 +149,12 @@ gchar *pm_path_sched(const gchar *sys_root, const gchar *dev);
 gchar *pm_path_model(const gchar *sys_root, const gchar *dev);
 gchar *pm_path_size(const gchar *sys_root, const gchar *dev);
 gchar *pm_device_description(const gchar *sys_root, const gchar *dev);
+/* BlockDevice1 metadata of one block device: Model is the trimmed
+ * device/model string and SizeBytes the capacity in bytes taken from
+ * sysfs/block/<dev>/size (512-byte sectors); both are "" / 0 when the
+ * file is absent or empty.  *model_out is always newly allocated. */
+void pm_device_identity(const gchar *sys_root, const gchar *dev,
+                        gchar **model_out, guint64 *size_out);
 gchar *pm_read_sched_ext_state(const gchar *sys_root);  /* NULL if absent */
 
 /* ---- loader output tail distillation ---- */
@@ -190,25 +207,81 @@ gboolean pm_cache_cgroup_valid(const gchar *cgroup);
  * lists the scx_io elevator */
 gboolean pm_kernel_has_scx_io(const gchar *sys_root);
 
-/* ---- built-in strategy descriptions ---- */
-const gchar *pm_cpu_strategy_description(const gchar *name); /* NULL if unknown */
-const gchar *pm_io_strategy_description(const gchar *name);  /* NULL if unknown */
-const gchar *pm_iox_strategy_description(const gchar *name); /* iox_* or NULL */
-const gchar *pm_cax_strategy_description(const gchar *name); /* cax_* or NULL */
+/* ---- strategy catalog (strategies.ini) ---- */
+/* The catalog is the single source of the strategy display metadata the
+ * daemon hands out: one entry per [<Section>.<id>] group, in file order.
+ * Values are English msgids of the PM_GETTEXT_DOMAIN domain and are
+ * returned to clients untranslated; "" means the catalog has no value
+ * for that field and clients fall back to the strategy id. */
+typedef enum {
+    PM_SECTION_CPU,
+    PM_SECTION_CACHE,
+    PM_SECTION_IO,
+    PM_SECTION_DEVICE,
+} PmSection;
+
+typedef struct {
+    gchar *id;            /* strategy id, the part after "<Section>." */
+    gchar *name;          /* Name, "" when absent */
+    gchar *description;   /* Description, "" when absent */
+    gchar *suited_for;    /* SuitedFor, "" when absent */
+    gchar *group;         /* Group, "" when absent */
+} PmStrategyInfo;
+
+typedef struct {
+    GPtrArray *sections[4];   /* PmStrategyInfo*, file order per PmSection */
+    GHashTable *group_desc;   /* Group msgid -> GroupDescription msgid */
+} PmCatalog;
+
+/* Load and validate the catalog; @error names the file and the reason
+ * when it cannot be read, parsed, or when a group name is not
+ * "<Section>.<id>" with a known Section.  Never returns NULL without
+ * setting @error. */
+PmCatalog *pm_catalog_load(const gchar *path, GError **error);
+void pm_catalog_free(PmCatalog *c);
+const PmStrategyInfo *pm_catalog_find(const PmCatalog *c, PmSection s,
+                                      const gchar *id);
+/* Description of the group @group, or NULL when the catalog has none. */
+const gchar *pm_catalog_group_description(const PmCatalog *c,
+                                          const gchar *group);
+/* Build the ListStrategies() payload of one object from the strategy ids
+ * the backend found (@ids is scan order, NULL-terminated).  Registered
+ * ids come first in catalog order and carry the catalog metadata; the
+ * unregistered ones follow in scan order with empty metadata.  The
+ * returned array owns its PmStrategy entries (pm_strategy_free). */
+GPtrArray *pm_catalog_strategies(const PmCatalog *c, PmSection s,
+                                 const gchar *const *ids);
+
 guint64 pm_proc_starttime(pid_t pid);   /* 0 on failure (for polkit) */
 
 /* ---- misc ---- */
 gchar *pm_kernel_release(void);
 gboolean pm_dev_name_valid(const gchar *dev);
 
+/* ---- domain display metadata ---- */
+typedef struct {
+    const gchar *path;    /* object path of the domain object */
+    const gchar *kind;    /* "cpu" | "cache" | "io" */
+    const gchar *title;   /* English title msgid */
+} PmDomainInfo;
+
+/* The policy domains in the order clients show them (Cpu, Cache, Io);
+ * Manager1.ListDomains() reports exactly this list. */
+const PmDomainInfo *pm_domains(gsize *n_out);
+
 /* ---- objects and app (filled in by dbus-server.c / backends) ---- */
 typedef struct _PmApp PmApp;
 typedef struct _PmObj PmObj;
 
-/* one entry of ListStrategies() output */
+/* one entry of ListStrategies() output; every field except name is the
+ * catalog metadata of the strategy and stays "" for strategies the
+ * catalog does not know */
 typedef struct {
     gchar *name;
+    gchar *display_name;
     gchar *description;
+    gchar *suited_for;
+    gchar *group;
 } PmStrategy;
 void pm_strategy_free(gpointer s);  /* GDestroyNotify compatible */
 
@@ -295,7 +368,13 @@ struct _PmObj {
     gchar      *last_ok;         /* last confirmed non-empty strategy */
     gchar     **last_ok_params;
     gchar      *default_strategy;
+    gchar      *previous;        /* strategy in effect before the last
+                                  * successful change; "" = none */
+    gint64      last_changed;    /* Unix UTC seconds of that change,
+                                  * 0 = unknown */
     gchar      *raw;             /* devices: raw sysfs elevator (backend use) */
+    gchar      *model;           /* devices: BlockDevice1.Model, "" unknown */
+    guint64     size_bytes;      /* devices: BlockDevice1.SizeBytes, 0 unknown */
     GPtrArray  *regs;            /* PmReg */
     gboolean    op_busy;         /* an authorization or strategy operation
                                   * is in flight on this object; further
@@ -308,6 +387,7 @@ struct _PmObj {
 struct _PmApp {
     GMainLoop   *loop;
     PmConfig     cfg;
+    PmCatalog   *catalog;        /* strategies.ini, loaded before startup */
     const PmBackend *backend;
     gboolean     backend_is_sim;
 
@@ -345,6 +425,13 @@ void pm_dbus_teardown(PmApp *app);
 PmObj *pm_obj_new(PmApp *app, PmObjKind kind, const gchar *name);
 void pm_obj_register(PmObj *o);
 void pm_obj_set_current(PmObj *o, const gchar *strategy, gchar **params /*owned*/);
+/* Note the outcome of a strategy operation on the object's change
+ * history.  Only a confirmed success moves it: PreviousStrategy becomes
+ * the strategy that was in effect before the change and LastChangedAt is
+ * stamped with @now_sec.  A failure — including a failed switch that was
+ * rolled back to the previous strategy — leaves both untouched.  Returns
+ * TRUE when the history moved; the caller announces the two properties. */
+gboolean pm_obj_note_change(PmObj *o, gboolean succeeded, gint64 now_sec);
 void pm_obj_report_failure(PmObj *o, const gchar *strategy, const gchar *reason);
 /* replace StatusMessage (printf-style, skipped when the rendered text is
  * unchanged) and announce it with PropertiesChanged; used for failure
@@ -361,7 +448,8 @@ void pm_backend_apply_async_notify(PmObj *o, const gchar *strategy,
 void pm_backend_stop_async(PmObj *o, gpointer inv /* NULL for internal */);
 PmObj *pm_app_add_device(PmApp *app, const gchar *dev, const gchar *description,
                          gboolean available, const gchar *status,
-                         const gchar *current, const gchar *raw_elevator);
+                         const gchar *current, const gchar *raw_elevator,
+                         const gchar *model, guint64 size_bytes);
 void pm_app_remove_device(PmApp *app, const gchar *dev);
 void pm_app_devices_changed(PmApp *app);
 PmObj *pm_app_find_device(PmApp *app, const gchar *dev);

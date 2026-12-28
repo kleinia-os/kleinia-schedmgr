@@ -16,24 +16,19 @@
 
 #include "schedmgr-core.h"
 
-/* descriptions are gettext no-op marked (N_): this table only feeds
- * pm_cpu_strategy_description() for translation, and its entries double
- * as fallbacks when a name ever leaves the core table */
-static const struct { const gchar *name, *desc; } sim_cpu[] = {
-    { "none",       N_("EEVDF (kernel default scheduling class)") },
-    { "scx_agent",  N_("agent-aware sched_ext scheduler (acb)") },
-    { "scx_simple", N_("simple sched_ext demo scheduler") },
-    { "scx_central", N_("central-pool sched_ext scheduler") },
-    { NULL, NULL }
+/* the fixed strategy ids of every simulated domain; display metadata
+ * comes from the catalog like in the system backend */
+static const gchar *const sim_cpu_ids[] = {
+    "none", "scx_agent", "scx_simple", "scx_central", NULL
 };
 
 /* fake cax_* policies */
-static const gchar *const sim_cax[] = {
+static const gchar *const sim_cax_ids[] = {
     "cax_mru", "cax_lhd", "cax_s3fifo", NULL
 };
 
 /* fake global iox_* policies; "none" = stop */
-static const gchar *const sim_iox[] = {
+static const gchar *const sim_iox_ids[] = {
     "none", "iox_fifo", "iox_wedf", "iox_merge", NULL
 };
 
@@ -41,18 +36,24 @@ static const gchar *const sim_io_scheds[] = {
     "none", "mq-deadline", "kyber", "bfq", "scx_io", NULL
 };
 
-static const struct { const gchar *dev, *desc, *current; } sim_devices[] = {
-    { "sda",     "SATA SSD 512G", "kyber" },
-    { "nvme0n1", "NVMe SSD 1T",   "kyber" },
-    { "nvme1n1", "NVMe SSD 2T",   "kyber" },
-    { NULL, NULL, NULL }
+static const struct {
+    const gchar *dev, *desc, *current, *model;
+    guint64 size_bytes;
+} sim_devices[] = {
+    { "sda",     "SATA SSD 512G", "kyber", "SATA SSD 512G",
+      512ULL * 1000 * 1000 * 1000 },
+    { "nvme0n1", "NVMe SSD 1T",   "kyber", "NVMe SSD 1T",
+      1000ULL * 1000 * 1000 * 1000 },
+    { "nvme1n1", "NVMe SSD 2T",   "kyber", "NVMe SSD 2T",
+      2000ULL * 1000 * 1000 * 1000 },
+    { NULL, NULL, NULL, NULL, 0 }
 };
 
 static gboolean sim_iox_known(const gchar *name)
 {
     gint i;
-    for (i = 0; sim_iox[i]; i++)
-        if (g_strcmp0(sim_iox[i], name) == 0)
+    for (i = 0; sim_iox_ids[i]; i++)
+        if (g_strcmp0(sim_iox_ids[i], name) == 0)
             return TRUE;
     return FALSE;
 }
@@ -60,8 +61,8 @@ static gboolean sim_iox_known(const gchar *name)
 static gboolean sim_cax_known(const gchar *name)
 {
     gint i;
-    for (i = 0; sim_cax[i]; i++)
-        if (g_strcmp0(sim_cax[i], name) == 0)
+    for (i = 0; sim_cax_ids[i]; i++)
+        if (g_strcmp0(sim_cax_ids[i], name) == 0)
             return TRUE;
     return FALSE;
 }
@@ -77,62 +78,53 @@ static gboolean sim_device_strategy_known(const gchar *name)
     return g_str_has_prefix(name, "iox_") && sim_iox_known(name);
 }
 
+/* move the catalog-ordered entries of @l into @out (both own their
+ * PmStrategy entries) */
+static void sim_list_add(PmApp *app, PmObj *o, GPtrArray *out, PmSection sec,
+                         const gchar *const *ids)
+{
+    GPtrArray *l = pm_catalog_strategies(app->catalog, sec, ids);
+    guint i;
+
+    for (i = 0; i < l->len; i++)
+        g_ptr_array_add(out, g_ptr_array_index(l, i));
+    g_ptr_array_set_free_func(l, NULL);
+    g_ptr_array_free(l, TRUE);
+    (void)o;
+}
+
 static void sim_list(PmApp *app, PmObj *o, GPtrArray *out)
 {
-    gint i;
-
     switch (o->kind) {
     case PM_KIND_CPU:
-        for (i = 0; sim_cpu[i].name; i++) {
-            PmStrategy *s = g_new0(PmStrategy, 1);
-            const gchar *d = pm_cpu_strategy_description(sim_cpu[i].name);
-
-            s->name = g_strdup(sim_cpu[i].name);
-            s->description = g_strdup(d ? d : sim_cpu[i].desc);
-            g_ptr_array_add(out, s);
-        }
+        sim_list_add(app, o, out, PM_SECTION_CPU, sim_cpu_ids);
         break;
     case PM_KIND_CACHE:
-        for (i = 0; sim_cax[i]; i++) {
-            PmStrategy *s = g_new0(PmStrategy, 1);
-            s->name = g_strdup(sim_cax[i]);
-            s->description = g_strdup(pm_cax_strategy_description(sim_cax[i]));
-            g_ptr_array_add(out, s);
-        }
+        sim_list_add(app, o, out, PM_SECTION_CACHE, sim_cax_ids);
         break;
     case PM_KIND_IO:
-        for (i = 0; sim_iox[i]; i++) {
-            PmStrategy *s = g_new0(PmStrategy, 1);
-            s->name = g_strdup(sim_iox[i]);
-            s->description = g_strdup(pm_iox_strategy_description(sim_iox[i]));
-            g_ptr_array_add(out, s);
-        }
+        sim_list_add(app, o, out, PM_SECTION_IO, sim_iox_ids);
         break;
-    case PM_KIND_DEVICE:
-        for (i = 0; sim_io_scheds[i]; i++) {
-            PmStrategy *s = g_new0(PmStrategy, 1);
-            s->name = g_strdup(sim_io_scheds[i]);
-            s->description = g_strdup(pm_io_strategy_description(sim_io_scheds[i]));
-            g_ptr_array_add(out, s);
-        }
-        for (i = 0; sim_iox[i]; i++) {
-            PmStrategy *s;
-            const gchar *d;
+    case PM_KIND_DEVICE: {
+        /* native elevators plus the global iox policies (the native
+         * "none" already covers the stop entry) */
+        GPtrArray *ids = g_ptr_array_new();
+        gint i;
 
-            if (g_strcmp0(sim_iox[i], "none") == 0)
-                continue;       /* native "none" already listed */
-            s = g_new0(PmStrategy, 1);
-            s->name = g_strdup(sim_iox[i]);
-            d = pm_iox_strategy_description(sim_iox[i]);
-            s->description = g_strdup_printf(_("%s (global eBPF policy)"),
-                                             d ? d : sim_iox[i]);
-            g_ptr_array_add(out, s);
-        }
+        for (i = 0; sim_io_scheds[i]; i++)
+            g_ptr_array_add(ids, (gpointer)sim_io_scheds[i]);
+        for (i = 0; sim_iox_ids[i]; i++)
+            if (g_strcmp0(sim_iox_ids[i], "none") != 0)
+                g_ptr_array_add(ids, (gpointer)sim_iox_ids[i]);
+        g_ptr_array_add(ids, NULL);
+        sim_list_add(app, o, out, PM_SECTION_DEVICE,
+                     (const gchar *const *)ids->pdata);
+        g_ptr_array_free(ids, TRUE);
         break;
+    }
     default:
         break;
     }
-    (void)app;
 }
 
 static void sim_apply(PmApp *app, PmObj *o, gchar *strategy,
@@ -153,8 +145,8 @@ static void sim_apply(PmApp *app, PmObj *o, gchar *strategy,
     switch (o->kind) {
     case PM_KIND_CPU: {
         gint i;
-        for (i = 0; sim_cpu[i].name; i++)
-            if (g_strcmp0(sim_cpu[i].name, strategy) == 0)
+        for (i = 0; sim_cpu_ids[i]; i++)
+            if (g_strcmp0(sim_cpu_ids[i], strategy) == 0)
                 known = TRUE;
         break;
     }
@@ -248,8 +240,8 @@ static gboolean sim_hotplug(PmApp *app, const gchar *action, const gchar *dev,
             return FALSE;
         }
         o = pm_app_add_device(app, dev,
-                              _("simulated block device (hotplug)"),
-                              TRUE, "", "none", "none");
+                              N_("simulated block device (hotplug)"),
+                              TRUE, "", "none", "none", "", 0);
         pm_app_refresh_io_devices(app);
         pm_app_devices_changed(app);
         (void)o;
@@ -286,7 +278,8 @@ static void sim_startup(PmApp *app)
     for (i = 0; sim_devices[i].dev; i++) {
         pm_app_add_device(app, sim_devices[i].dev, sim_devices[i].desc,
                           TRUE, "", sim_devices[i].current,
-                          sim_devices[i].current);
+                          sim_devices[i].current, sim_devices[i].model,
+                          sim_devices[i].size_bytes);
     }
 }
 
