@@ -168,6 +168,7 @@ class DomainState(NamedTuple):
     previous: str
     last_changed_at: int
     strategies: tuple
+    groups: tuple
     loading: bool
 
 
@@ -185,6 +186,7 @@ class DeviceState(NamedTuple):
     previous: str
     last_changed_at: int
     strategies: tuple
+    groups: tuple
     loading: bool
 
 
@@ -193,7 +195,8 @@ class SchedMgrClient(GObject.Object):
 
     对外信号：
       ready()                        Manager 代理、ListDomains、每个域与设备
-                                     的 ListStrategies 全部到位（每代一次）
+                                     的 ListStrategies 与 ListStrategyGroups
+                                     全部到位（每代一次）
       vanished()                     总线名消失（daemon 掉线）
       connection-changed(str)        connecting/connected/reconnecting/
                                      disconnected 状态变化
@@ -207,8 +210,10 @@ class SchedMgrClient(GObject.Object):
       action-done(str context)                 方法调用成功
 
     状态对象（DomainState / DeviceState / Strategy）不可变；每次属性变化
-    重建并发出对应信号。reconnecting / disconnected 期间保留最后一次
-    快照（界面灰显），只有 reconnect() 清空重建。
+    重建并发出对应信号。``groups`` 是已翻译的 ``(分组名, 分组说明)``，顺序与
+    守护进程一致（首见顺序），在 ``ready`` 之前与策略表一起拉取。
+    reconnecting / disconnected 期间保留最后一次快照（界面灰显），只有
+    reconnect() 清空重建。
     """
 
     __gsignals__ = {
@@ -239,7 +244,9 @@ class SchedMgrClient(GObject.Object):
         self._domain_meta = {}      # path -> (kind, title_msgid)
         self._domain_state = {}     # path -> DomainState
         self._strategies = {}       # path -> tuple[Strategy, ...]
+        self._groups = {}           # path -> tuple[(group, description), ...]
         self._loading = set()       # 策略表在途的对象路径
+        self._groups_loading = set()  # 分组说明在途的对象路径
 
         self._devices_by_io = {}     # io 域路径 -> [device path, ...]
         self._device_order = []      # 全部设备，按域顺序再按设备名
@@ -320,6 +327,7 @@ class SchedMgrClient(GObject.Object):
         self._io_ready.clear()
         self._proxies.clear()
         self._loading.clear()
+        self._groups_loading.clear()
         # 旧快照保留：界面据此灰显，而不是突然变成空列表
         self._abort_pending(_("The policy manager service is not connected."))
         self.emit("vanished")
@@ -354,6 +362,7 @@ class SchedMgrClient(GObject.Object):
         self._io_ready.clear()
         self._proxies.clear()
         self._loading.clear()
+        self._groups_loading.clear()
         self._new_proxy(ROOT_PATH, IFACE_MANAGER)
 
     def _new_proxy(self, path, iface):
@@ -391,6 +400,7 @@ class SchedMgrClient(GObject.Object):
                 self._rebuild_device(path)
                 self.emit("device-changed", path)
             self._fetch_strategies(path)
+            self._fetch_groups(path)
         elif iface == IFACE_BLOCK:
             self._rebuild_device(path)
             self.emit("device-changed", path)
@@ -466,7 +476,9 @@ class SchedMgrClient(GObject.Object):
         self._domain_state.pop(path, None)
         self._domain_meta.pop(path, None)
         self._strategies.pop(path, None)
+        self._groups.pop(path, None)
         self._loading.discard(path)
+        self._groups_loading.discard(path)
         self._io_ready.discard(path)
         for device in self._devices_by_io.pop(path, []):
             self._drop_device(device)
@@ -477,7 +489,7 @@ class SchedMgrClient(GObject.Object):
         for path in self._domain_order:
             if (path, IFACE_POLICY) not in self._proxies:
                 return
-            if path in self._loading:
+            if path in self._loading or path in self._groups_loading:
                 return
             kind = self._domain_meta.get(path, ("", ""))[0]
             if kind == "io":
@@ -490,7 +502,7 @@ class SchedMgrClient(GObject.Object):
                 return
             if (path, IFACE_BLOCK) not in self._proxies:
                 return
-            if path in self._loading:
+            if path in self._loading or path in self._groups_loading:
                 return
         self._ready = True
         self.ever_connected = True
@@ -575,7 +587,9 @@ class SchedMgrClient(GObject.Object):
         self._proxies.pop((path, IFACE_BLOCK), None)
         self._device_state.pop(path, None)
         self._strategies.pop(path, None)
+        self._groups.pop(path, None)
         self._loading.discard(path)
+        self._groups_loading.discard(path)
 
     # ------------------------------------------------------------------
     # 策略表与状态快照
@@ -628,6 +642,55 @@ class SchedMgrClient(GObject.Object):
         self._warn(message)
         self.emit("action-error", "list-strategies", message)
         self._strategies[path] = ()
+        self._notify_state_changed(path)
+        self._maybe_ready()
+
+    def _fetch_groups(self, path):
+        proxy = self._proxies.get((path, IFACE_POLICY))
+        if proxy is None:
+            return
+        self._groups_loading.add(path)
+        proxy.call("ListStrategyGroups", None, Gio.DBusCallFlags.NONE, -1,
+                   None, self._groups_done, (path, self._generation))
+
+    def _groups_done(self, source, result, user_data):
+        path, generation = user_data
+        if generation != self._generation:
+            return
+        self._groups_loading.discard(path)
+        try:
+            value = source.call_finish(result)
+        except GLib.Error as err:
+            message = _("Failed to list the strategy groups of %s: %s") \
+                % (path, friendly_dbus_error(err))
+            self._warn(message)
+            self.emit("action-error", "list-strategy-groups", message)
+            self._groups[path] = ()
+            self._notify_state_changed(path)
+            self._maybe_ready()
+            return
+        rows = value.unpack()
+        if len(rows) != 1 or not isinstance(rows[0], (list, tuple)):
+            self._invalid_groups(path)
+            return
+        entries = []
+        for row in rows[0]:
+            if not isinstance(row, (list, tuple)) or len(row) != 2 \
+                    or not all(isinstance(field, str) for field in row):
+                self._invalid_groups(path)
+                return
+            group, description = (str(field) for field in row)
+            entries.append((_daemon_text(group), _daemon_text(description)))
+        self._groups[path] = tuple(entries)
+        self._notify_state_changed(path)
+        self._maybe_ready()
+
+    def _invalid_groups(self, path):
+        message = _("The policy manager returned an invalid strategy group "
+                    "list.")
+        self._warn(message)
+        self.emit("action-error", "list-strategy-groups", message)
+        self._groups[path] = ()
         self._notify_state_changed(path)
         self._maybe_ready()
 
@@ -685,6 +748,7 @@ class SchedMgrClient(GObject.Object):
             previous=props["previous"],
             last_changed_at=props["last_changed_at"],
             strategies=self._strategies.get(path, ()),
+            groups=self._groups.get(path, ()),
             loading=props["loading"],
         )
         self._domain_state[path] = state
@@ -709,6 +773,7 @@ class SchedMgrClient(GObject.Object):
             previous=props["previous"],
             last_changed_at=props["last_changed_at"],
             strategies=self._strategies.get(path, ()),
+            groups=self._groups.get(path, ()),
             loading=props["loading"],
         )
         self._device_state[path] = state
@@ -809,6 +874,7 @@ class SchedMgrClient(GObject.Object):
         self._domain_meta = {}
         self._domain_state = {}
         self._strategies.clear()
+        self._groups.clear()
         self._devices_by_io.clear()
         self._device_order = []
         self._device_state.clear()

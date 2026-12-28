@@ -17,7 +17,7 @@ msgstr ""
 msgid "%b %-d"
 msgstr ""
 
-#: pages/resource.py:393
+#: pages/resource.py:395
 msgid "%d policy; click to switch, undo any time"
 msgid_plural "%d policies; click to switch, undo any time"
 msgstr[0] ""
@@ -27,19 +27,19 @@ msgid "%d resource class switched policy"
 msgid_plural "%d resource classes switched policy"
 msgstr[0] ""
 
-#: pages/overview.py:65 pages/overview.py:68
+#: pages/overview.py:66 pages/overview.py:69
 msgid "%s details"
 msgstr ""
 
-#: pages/resource.py:610
+#: pages/resource.py:613
 msgid "%s now uses %s"
 msgstr ""
 
-#: pages/resource.py:596
+#: pages/resource.py:599
 msgid "%s now uses the unified policy"
 msgstr ""
 
-#: pages/resource.py:572
+#: pages/resource.py:575
 msgid "%s scheduler"
 msgstr ""
 
@@ -47,15 +47,15 @@ msgstr ""
 msgid "%s switched to “%s”"
 msgstr ""
 
-#: present.py:97
+#: present.py:106
 msgid "%s use the system default."
 msgstr ""
 
-#: pages/resource.py:599
+#: pages/resource.py:602
 msgid "%s uses its own scheduler"
 msgstr ""
 
-#: pages/resource.py:582
+#: pages/resource.py:585
 msgid "%s uses the unified policy"
 msgstr ""
 
@@ -63,7 +63,7 @@ msgstr ""
 msgid "%s · Updated at %s"
 msgstr ""
 
-#: pages/strategies.py:53
+#: pages/strategies.py:56
 msgid "%s. %s"
 msgstr ""
 
@@ -71,7 +71,7 @@ msgstr ""
 msgid "%s. The fair default scheduler stays in use; page cache and disk policies are not affected."
 msgstr ""
 
-#: present.py:97
+#: present.py:106
 msgid ", "
 msgstr ""
 
@@ -83,7 +83,7 @@ msgstr ""
 msgid "About Sched Manager"
 msgstr ""
 
-#: pages/resource.py:408
+#: pages/resource.py:410
 msgid "All purposes"
 msgstr ""
 
@@ -91,7 +91,7 @@ msgstr ""
 msgid "An idle core is filled at once"
 msgstr ""
 
-#: schedmgr_client.py:127 schedmgr_client.py:836
+#: schedmgr_client.py:127 schedmgr_client.py:902
 msgid "Another strategy operation is in progress — wait for it to finish and try again."
 msgstr ""
 
@@ -107,7 +107,7 @@ msgstr ""
 msgid "App C"
 msgstr ""
 
-#: pages/resource.py:518
+#: pages/resource.py:521
 msgid "Applies to which disks"
 msgstr ""
 
@@ -123,19 +123,19 @@ msgstr ""
 msgid "Cancel"
 msgstr ""
 
-#: pages/overview.py:120
+#: pages/overview.py:122
 msgid "Change"
 msgstr ""
 
-#: pages/overview.py:122
+#: pages/overview.py:124
 msgid "Change %s policy"
 msgstr ""
 
-#: pages/resource.py:370
+#: pages/resource.py:372
 msgid "Change policy"
 msgstr ""
 
-#: present.py:92
+#: present.py:101
 msgid "Choose a policy to change how the system allocates resources."
 msgstr ""
 
@@ -143,7 +143,7 @@ msgstr ""
 msgid "Choose how the system allocates CPU, cache and disks."
 msgstr ""
 
-#: pages/strategies.py:164
+#: pages/strategies.py:171
 msgid "Clear Filters"
 msgstr ""
 
@@ -159,7 +159,7 @@ msgstr ""
 msgid "Copied"
 msgstr ""
 
-#: pages/resource.py:349
+#: pages/resource.py:351
 msgid "Copied %s"
 msgstr ""
 
@@ -187,7 +187,7 @@ msgstr ""
 msgid "Details"
 msgstr ""
 
-#: widgets/diagram.py:68
+#: widgets/diagram.py:75
 msgid "Diagram: %s"
 msgstr ""
 
@@ -195,7 +195,7 @@ msgstr ""
 msgid "Disconnected"
 msgstr ""
 
-#: pages/resource.py:529
+#: pages/resource.py:532
 msgid "Disks appear here once they are plugged in."
 msgstr ""
 
@@ -223,7 +223,7 @@ msgstr ""
 msgid "Every task gets a short turn in rotation"
 msgstr ""
 
-#: present.py:84
+#: present.py:93
 msgid "Everything uses the system default"
 msgstr ""
 
@@ -235,23 +235,27 @@ msgstr ""
 msgid "Expiring soon"
 msgstr ""
 
-#: schedmgr_client.py:280
+#: schedmgr_client.py:287
 msgid "Failed to connect to the %s bus: %s"
 msgstr ""
 
-#: schedmgr_client.py:372
+#: schedmgr_client.py:381
 msgid "Failed to create proxy for %s (%s): %s"
 msgstr ""
 
-#: schedmgr_client.py:414
+#: schedmgr_client.py:424
 msgid "Failed to list the scheduler domains: %s"
 msgstr ""
 
-#: schedmgr_client.py:599
+#: schedmgr_client.py:613
 msgid "Failed to list the strategies of %s: %s"
 msgstr ""
 
-#: schedmgr_client.py:521
+#: schedmgr_client.py:664
+msgid "Failed to list the strategy groups of %s: %s"
+msgstr ""
+
+#: schedmgr_client.py:533
 msgid "Failed to read the block device list: %s"
 msgstr ""
 
@@ -299,7 +303,7 @@ msgstr ""
 msgid "Main Menu"
 msgstr ""
 
-#: pages/resource.py:498
+#: pages/resource.py:501
 msgid "Managed by the Linux kernel"
 msgstr ""
 
@@ -319,11 +323,11 @@ msgstr ""
 msgid "No default strategy is configured."
 msgstr ""
 
-#: pages/resource.py:528
+#: pages/resource.py:531
 msgid "No disks found"
 msgstr ""
 
-#: pages/strategies.py:162
+#: pages/strategies.py:169
 msgid "No policies found"
 msgstr ""
 
@@ -355,7 +359,7 @@ msgstr ""
 msgid "Oldest"
 msgstr ""
 
-#: present.py:77
+#: present.py:78
 msgid "Other policies"
 msgstr ""
 
@@ -403,7 +407,7 @@ msgstr ""
 msgid "Remove from Quick Settings"
 msgstr ""
 
-#: pages/resource.py:343
+#: pages/resource.py:345
 msgid "Removed %s from Quick Settings"
 msgstr ""
 
@@ -419,7 +423,7 @@ msgstr ""
 msgid "Restart"
 msgstr ""
 
-#: pages/resource.py:319
+#: pages/resource.py:321
 msgid "Restarted “%s”"
 msgstr ""
 
@@ -439,7 +443,7 @@ msgstr ""
 msgid "Save"
 msgstr ""
 
-#: pages/resource.py:332
+#: pages/resource.py:334
 msgid "Saved and restarted"
 msgstr ""
 
@@ -451,7 +455,7 @@ msgstr ""
 msgid "Scheduler service started"
 msgstr ""
 
-#: pages/resource.py:382 pages/resource.py:385
+#: pages/resource.py:384 pages/resource.py:387
 msgid "Search policies"
 msgstr ""
 
@@ -459,7 +463,7 @@ msgstr ""
 msgid "Show in Quick Settings"
 msgstr ""
 
-#: pages/resource.py:339
+#: pages/resource.py:341
 msgid "Shown %s in Quick Settings"
 msgstr ""
 
@@ -467,7 +471,7 @@ msgstr ""
 msgid "Small requests go first, large ones still get a turn"
 msgstr ""
 
-#: pages/overview.py:233
+#: pages/overview.py:235
 msgid "Start Service"
 msgstr ""
 
@@ -475,7 +479,7 @@ msgstr ""
 msgid "Stop"
 msgstr ""
 
-#: pages/resource.py:377
+#: pages/resource.py:379
 msgid "Suited for"
 msgstr ""
 
@@ -499,11 +503,11 @@ msgstr ""
 msgid "Switched on yesterday at %s"
 msgstr ""
 
-#: pages/overview.py:101
+#: pages/overview.py:103
 msgid "Switching…"
 msgstr ""
 
-#: present.py:55
+#: present.py:56
 msgid "System default"
 msgstr ""
 
@@ -523,7 +527,7 @@ msgstr ""
 msgid "Tasks that yield early go first"
 msgstr ""
 
-#: schedmgr_client.py:844
+#: schedmgr_client.py:910
 msgid "That device is no longer present."
 msgstr ""
 
@@ -559,27 +563,31 @@ msgstr ""
 msgid "The policy manager daemon reported a failure."
 msgstr ""
 
-#: schedmgr_client.py:530
+#: schedmgr_client.py:542
 msgid "The policy manager returned an invalid device list."
 msgstr ""
 
-#: schedmgr_client.py:439
+#: schedmgr_client.py:449
 msgid "The policy manager returned an invalid domain list."
 msgstr ""
 
-#: schedmgr_client.py:627
+#: schedmgr_client.py:689
+msgid "The policy manager returned an invalid strategy group list."
+msgstr ""
+
+#: schedmgr_client.py:641
 msgid "The policy manager returned an invalid strategy list."
 msgstr ""
 
-#: schedmgr_client.py:324 schedmgr_client.py:846
+#: schedmgr_client.py:332 schedmgr_client.py:912
 msgid "The policy manager service is not connected."
 msgstr ""
 
-#: pages/overview.py:230
+#: pages/overview.py:232
 msgid "The scheduler service isn't running"
 msgstr ""
 
-#: pages/overview.py:231
+#: pages/overview.py:233
 msgid "The system is using the default policy. Start the service to choose again."
 msgstr ""
 
@@ -599,7 +607,7 @@ msgstr ""
 msgid "This operation is not supported on this domain (parameters only apply to the CPU scheduler)."
 msgstr ""
 
-#: present.py:72
+#: present.py:73
 msgid "This policy has no description."
 msgstr ""
 
@@ -611,11 +619,11 @@ msgstr ""
 msgid "Time left"
 msgstr ""
 
-#: present.py:96
+#: present.py:105
 msgid "Turn any of them off to go back to the system default."
 msgstr ""
 
-#: pages/resource.py:521
+#: pages/resource.py:524
 msgid "Turn one off to give that disk its own scheduler"
 msgstr ""
 

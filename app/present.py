@@ -9,6 +9,7 @@
   * 没有显示名 → 加载器 id（``scx_bpfland`` 一类）；
   * 没有说明 → “这个策略没有附带说明。”；
   * 没有分组 → “其他策略”，排在最后；
+  * 分组没有说明 → 不显示说明行；
   * 没有运行策略（``current`` 为空或 ``none``）→ 优先用目录里 ``none``
     的显示名，目录没有时用“系统默认”。
 
@@ -75,6 +76,14 @@ def strategy_description(domain, strategy):
 def group_name(group):
     """分组名；空分组归入“其他策略”。"""
     return group or _("Other policies")
+
+
+def group_description(domain, group):
+    """分组的说明；目录没有登记时为空串（界面不显示说明行）。"""
+    for key, description in domain.groups:
+        if key == group:
+            return description
+    return ""
 
 
 def headline(domains):

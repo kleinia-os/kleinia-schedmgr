@@ -485,8 +485,9 @@ class ResourceView(StateView):
         show_labels = not self._narrow
         for key in order:
             self._groups.append(strategies.build_section(
-                domain, key, sections[key], current, busy_target,
-                show_labels, self._on_pick))
+                domain, key, present.group_description(domain, key),
+                sections[key], current, busy_target, show_labels,
+                self._on_pick))
 
     def _on_pick(self, strategy_id):
         self._window.apply_policy(self._path, strategy_id)

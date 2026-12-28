@@ -19,6 +19,7 @@ daemon/schedmgrd，可用 KLEINIA_CLIENT_SIM_DAEMON 覆盖。
 断言：
   * ready 到达，三个域的 kind/title 正确；
   * 每域 ListStrategies 的每行是 5 元组（Strategy 的五个字段）；
+  * 每域的 ListStrategyGroups 与策略表同序、带目录里的分组说明；
   * 连续两次 ApplyStrategy 后 PreviousStrategy 与 LastChangedAt 更新；
   * 设备 BlockDevice1 的 Model/SizeBytes 可读；
   * Sim1.SetAvailable(io,false) 后向设备应用 iox_* 触发真实
@@ -68,6 +69,7 @@ Name=Simple demo
 Description=A small demo scheduler.
 SuitedFor=Testing
 Group=Development
+GroupDescription=Work in progress; expect rough edges.
 
 [Cache.cax_mru]
 Name=Most recently used
@@ -284,6 +286,18 @@ def inner_main():
             return 1
 
         cpu = client.domain(CLIENT_CPU)
+        # 最后一个 ("", "") 是目录里没有登记的策略（none）带来的“其他策略”
+        check("cpu groups follow the strategy order",
+              cpu.groups == (("Desktop", ""),
+                             ("Development",
+                              "Work in progress; expect rough edges."),
+                             ("", "")),
+              str(cpu.groups))
+        check("cache groups carry their group only",
+              client.domain(CACHE_PATH).groups == (("Desktop", ""), ("", "")),
+              str(client.domain(CACHE_PATH).groups))
+        check("device groups carry their group only",
+              device.groups == (("Desktop", ""), ("", "")), str(device.groups))
         before_changed = cpu.last_changed_at
         client.apply(CLIENT_CPU, "scx_simple")
         if not wait_until(context, lambda: len(events["done"]) >= 1, 10,

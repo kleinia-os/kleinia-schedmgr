@@ -17,7 +17,7 @@ msgstr ""
 msgid "%b %-d"
 msgstr "%-m月%-d日"
 
-#: pages/resource.py:393
+#: pages/resource.py:395
 msgid "%d policy; click to switch, undo any time"
 msgid_plural "%d policies; click to switch, undo any time"
 msgstr[0] "共 %d 种，点按即可切换，随时可以撤销"
@@ -27,19 +27,19 @@ msgid "%d resource class switched policy"
 msgid_plural "%d resource classes switched policy"
 msgstr[0] "%d 类资源换了策略"
 
-#: pages/overview.py:65 pages/overview.py:68
+#: pages/overview.py:66 pages/overview.py:69
 msgid "%s details"
 msgstr "%s详情"
 
-#: pages/resource.py:610
+#: pages/resource.py:613
 msgid "%s now uses %s"
 msgstr "%s已改用 %s"
 
-#: pages/resource.py:596
+#: pages/resource.py:599
 msgid "%s now uses the unified policy"
 msgstr "%s已使用统一策略"
 
-#: pages/resource.py:572
+#: pages/resource.py:575
 msgid "%s scheduler"
 msgstr "%s的调度器"
 
@@ -47,15 +47,15 @@ msgstr "%s的调度器"
 msgid "%s switched to “%s”"
 msgstr "%s 已换成“%s”"
 
-#: present.py:97
+#: present.py:106
 msgid "%s use the system default."
 msgstr "%s使用系统默认。"
 
-#: pages/resource.py:599
+#: pages/resource.py:602
 msgid "%s uses its own scheduler"
 msgstr "%s已改用自己的调度器"
 
-#: pages/resource.py:582
+#: pages/resource.py:585
 msgid "%s uses the unified policy"
 msgstr "%s使用统一策略"
 
@@ -63,7 +63,7 @@ msgstr "%s使用统一策略"
 msgid "%s · Updated at %s"
 msgstr "%s · 更新于 %s"
 
-#: pages/strategies.py:53
+#: pages/strategies.py:56
 msgid "%s. %s"
 msgstr "%s。%s"
 
@@ -71,7 +71,7 @@ msgstr "%s。%s"
 msgid "%s. The fair default scheduler stays in use; page cache and disk policies are not affected."
 msgstr "%s，正在使用系统默认的公平调度。页缓存和磁盘不受影响。"
 
-#: present.py:97
+#: present.py:106
 msgid ", "
 msgstr "、"
 
@@ -83,7 +83,7 @@ msgstr "被唤醒的任务接着用唤醒者的评分"
 msgid "About Sched Manager"
 msgstr "关于调度管理器"
 
-#: pages/resource.py:408
+#: pages/resource.py:410
 msgid "All purposes"
 msgstr "全部用途"
 
@@ -91,7 +91,7 @@ msgstr "全部用途"
 msgid "An idle core is filled at once"
 msgstr "有空闲核心就立刻补上"
 
-#: schedmgr_client.py:127 schedmgr_client.py:836
+#: schedmgr_client.py:127 schedmgr_client.py:902
 msgid "Another strategy operation is in progress — wait for it to finish and try again."
 msgstr "该域已有策略操作正在进行——请等它完成后再试。"
 
@@ -107,7 +107,7 @@ msgstr "应用 B"
 msgid "App C"
 msgstr "应用 C"
 
-#: pages/resource.py:518
+#: pages/resource.py:521
 msgid "Applies to which disks"
 msgstr "应用到哪些磁盘"
 
@@ -123,19 +123,19 @@ msgstr "批量扫描"
 msgid "Cancel"
 msgstr "取消"
 
-#: pages/overview.py:120
+#: pages/overview.py:122
 msgid "Change"
 msgstr "更换"
 
-#: pages/overview.py:122
+#: pages/overview.py:124
 msgid "Change %s policy"
 msgstr "更换%s策略"
 
-#: pages/resource.py:370
+#: pages/resource.py:372
 msgid "Change policy"
 msgstr "更换策略"
 
-#: present.py:92
+#: present.py:101
 msgid "Choose a policy to change how the system allocates resources."
 msgstr "选一种策略，改变系统分配资源的方式。"
 
@@ -143,7 +143,7 @@ msgstr "选一种策略，改变系统分配资源的方式。"
 msgid "Choose how the system allocates CPU, cache and disks."
 msgstr "选择系统分配 CPU、缓存和磁盘的方式。"
 
-#: pages/strategies.py:164
+#: pages/strategies.py:171
 msgid "Clear Filters"
 msgstr "清除条件"
 
@@ -159,7 +159,7 @@ msgstr "同时处理上限"
 msgid "Copied"
 msgstr "已复制"
 
-#: pages/resource.py:349
+#: pages/resource.py:351
 msgid "Copied %s"
 msgstr "已复制 %s"
 
@@ -187,7 +187,7 @@ msgstr "统计哪些相邻请求可以合并"
 msgid "Details"
 msgstr "详情"
 
-#: widgets/diagram.py:68
+#: widgets/diagram.py:75
 msgid "Diagram: %s"
 msgstr "示意图：%s"
 
@@ -195,7 +195,7 @@ msgstr "示意图：%s"
 msgid "Disconnected"
 msgstr "已断开"
 
-#: pages/resource.py:529
+#: pages/resource.py:532
 msgid "Disks appear here once they are plugged in."
 msgstr "磁盘接入后会出现在这里。"
 
@@ -223,7 +223,7 @@ msgstr "给每份数据估值，移出最低的"
 msgid "Every task gets a short turn in rotation"
 msgstr "每个任务轮流得到一小段时间"
 
-#: present.py:84
+#: present.py:93
 msgid "Everything uses the system default"
 msgstr "全部使用系统默认"
 
@@ -235,23 +235,27 @@ msgstr "从最老的一代开始移出"
 msgid "Expiring soon"
 msgstr "快到期"
 
-#: schedmgr_client.py:280
+#: schedmgr_client.py:287
 msgid "Failed to connect to the %s bus: %s"
 msgstr "连接 %s 总线失败：%s"
 
-#: schedmgr_client.py:372
+#: schedmgr_client.py:381
 msgid "Failed to create proxy for %s (%s): %s"
 msgstr "为 %s (%s) 创建代理失败：%s"
 
-#: schedmgr_client.py:414
+#: schedmgr_client.py:424
 msgid "Failed to list the scheduler domains: %s"
 msgstr "无法列出调度域：%s"
 
-#: schedmgr_client.py:599
+#: schedmgr_client.py:613
 msgid "Failed to list the strategies of %s: %s"
 msgstr "无法列出 %s 的策略：%s"
 
-#: schedmgr_client.py:521
+#: schedmgr_client.py:664
+msgid "Failed to list the strategy groups of %s: %s"
+msgstr "无法列出 %s 的策略分组：%s"
+
+#: schedmgr_client.py:533
 msgid "Failed to read the block device list: %s"
 msgstr "无法读取块设备列表：%s"
 
@@ -299,7 +303,7 @@ msgstr "很久没用"
 msgid "Main Menu"
 msgstr "主菜单"
 
-#: pages/resource.py:498
+#: pages/resource.py:501
 msgid "Managed by the Linux kernel"
 msgstr "由 Linux 内核管理"
 
@@ -319,11 +323,11 @@ msgstr "最新"
 msgid "No default strategy is configured."
 msgstr "未配置默认策略。"
 
-#: pages/resource.py:528
+#: pages/resource.py:531
 msgid "No disks found"
 msgstr "未发现磁盘"
 
-#: pages/strategies.py:162
+#: pages/strategies.py:169
 msgid "No policies found"
 msgstr "没有找到策略"
 
@@ -355,7 +359,7 @@ msgstr "平时使用"
 msgid "Oldest"
 msgstr "最老"
 
-#: present.py:77
+#: present.py:78
 msgid "Other policies"
 msgstr "其他策略"
 
@@ -403,7 +407,7 @@ msgstr "正在重新连接…"
 msgid "Remove from Quick Settings"
 msgstr "从快速设置中移除"
 
-#: pages/resource.py:343
+#: pages/resource.py:345
 msgid "Removed %s from Quick Settings"
 msgstr "已从快速设置中移除%s"
 
@@ -419,7 +423,7 @@ msgstr "快到期的请求先处理"
 msgid "Restart"
 msgstr "重新启动"
 
-#: pages/resource.py:319
+#: pages/resource.py:321
 msgid "Restarted “%s”"
 msgstr "已重新启动“%s”"
 
@@ -439,7 +443,7 @@ msgstr "抽出一些，移出用得最少的"
 msgid "Save"
 msgstr "保存"
 
-#: pages/resource.py:332
+#: pages/resource.py:334
 msgid "Saved and restarted"
 msgstr "已保存并重新启动"
 
@@ -451,7 +455,7 @@ msgstr "调度管理器"
 msgid "Scheduler service started"
 msgstr "调度服务已启动"
 
-#: pages/resource.py:382 pages/resource.py:385
+#: pages/resource.py:384 pages/resource.py:387
 msgid "Search policies"
 msgstr "搜索策略"
 
@@ -459,7 +463,7 @@ msgstr "搜索策略"
 msgid "Show in Quick Settings"
 msgstr "在快速设置中显示"
 
-#: pages/resource.py:339
+#: pages/resource.py:341
 msgid "Shown %s in Quick Settings"
 msgstr "已在快速设置中显示%s"
 
@@ -467,7 +471,7 @@ msgstr "已在快速设置中显示%s"
 msgid "Small requests go first, large ones still get a turn"
 msgstr "小请求先走，大请求也不会一直等"
 
-#: pages/overview.py:233
+#: pages/overview.py:235
 msgid "Start Service"
 msgstr "启动服务"
 
@@ -475,7 +479,7 @@ msgstr "启动服务"
 msgid "Stop"
 msgstr "停用"
 
-#: pages/resource.py:377
+#: pages/resource.py:379
 msgid "Suited for"
 msgstr "适合的用途"
 
@@ -499,11 +503,11 @@ msgstr "今天 %s 换上"
 msgid "Switched on yesterday at %s"
 msgstr "昨天 %s 换上"
 
-#: pages/overview.py:101
+#: pages/overview.py:103
 msgid "Switching…"
 msgstr "正在切换…"
 
-#: present.py:55
+#: present.py:56
 msgid "System default"
 msgstr "系统默认"
 
@@ -523,7 +527,7 @@ msgstr "每次只运行一小会儿的任务先运行"
 msgid "Tasks that yield early go first"
 msgstr "提前让出 CPU 的任务先运行"
 
-#: schedmgr_client.py:844
+#: schedmgr_client.py:910
 msgid "That device is no longer present."
 msgstr "该设备已不存在。"
 
@@ -559,27 +563,31 @@ msgstr "操作超时——守护进程可能仍在后台完成该操作。"
 msgid "The policy manager daemon reported a failure."
 msgstr "策略管理守护进程报告了失败。"
 
-#: schedmgr_client.py:530
+#: schedmgr_client.py:542
 msgid "The policy manager returned an invalid device list."
 msgstr "策略管理服务返回了无效的设备列表。"
 
-#: schedmgr_client.py:439
+#: schedmgr_client.py:449
 msgid "The policy manager returned an invalid domain list."
 msgstr "策略管理服务返回了无效的域列表。"
 
-#: schedmgr_client.py:627
+#: schedmgr_client.py:689
+msgid "The policy manager returned an invalid strategy group list."
+msgstr "策略管理服务返回了无效的策略分组列表。"
+
+#: schedmgr_client.py:641
 msgid "The policy manager returned an invalid strategy list."
 msgstr "策略管理服务返回了无效的策略列表。"
 
-#: schedmgr_client.py:324 schedmgr_client.py:846
+#: schedmgr_client.py:332 schedmgr_client.py:912
 msgid "The policy manager service is not connected."
 msgstr "策略管理服务未连接。"
 
-#: pages/overview.py:230
+#: pages/overview.py:232
 msgid "The scheduler service isn't running"
 msgstr "调度服务没有运行"
 
-#: pages/overview.py:231
+#: pages/overview.py:233
 msgid "The system is using the default policy. Start the service to choose again."
 msgstr "系统正在使用默认策略。启动服务后可以重新选择。"
 
@@ -599,7 +607,7 @@ msgstr "此内核不能更换 %s 策略"
 msgid "This operation is not supported on this domain (parameters only apply to the CPU scheduler)."
 msgstr "该域不支持此操作（参数仅适用于 CPU 调度器）。"
 
-#: present.py:72
+#: present.py:73
 msgid "This policy has no description."
 msgstr "这个策略没有附带说明。"
 
@@ -611,11 +619,11 @@ msgstr "先分三级，再按期限和位置处理"
 msgid "Time left"
 msgstr "还有时间"
 
-#: present.py:96
+#: present.py:105
 msgid "Turn any of them off to go back to the system default."
 msgstr "停用任意一种，就会恢复系统默认。"
 
-#: pages/resource.py:521
+#: pages/resource.py:524
 msgid "Turn one off to give that disk its own scheduler"
 msgstr "关闭后，这个磁盘改用自己的调度器"
 

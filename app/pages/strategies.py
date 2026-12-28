@@ -36,6 +36,9 @@ _DETAIL_CHARS = 16
 _ID_CHARS = 10
 _SUITED_CHARS = 6
 
+# 分组说明的自然宽度（字符数）：一句话说明，超过就换行
+_GROUP_DESC_CHARS = 60
+
 _MONO = "monospace"
 
 
@@ -132,15 +135,19 @@ def _on_toggled(card, strategy_id, current, on_pick):
     on_pick(strategy_id)
 
 
-def build_section(domain, group_key, strategies, current, busy_target,
-                  show_labels, on_pick):
-    """一个分组：标题一行加策略卡片栅格。"""
+def build_section(domain, group_key, description, strategies, current,
+                  busy_target, show_labels, on_pick):
+    """一个分组：标题（组名与目录给出的说明）加策略卡片栅格。"""
     section = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
 
-    header = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+    header = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
     header.append(_wrapping_label(_NAME_CHARS,
                                   label=present.group_name(group_key),
                                   xalign=0, css_classes=["heading"]))
+    if description:
+        header.append(_wrapping_label(_GROUP_DESC_CHARS, label=description,
+                                      xalign=0,
+                                      css_classes=["caption", "dimmed"]))
     section.append(header)
 
     flow = Gtk.FlowBox(selection_mode=Gtk.SelectionMode.NONE,
