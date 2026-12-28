@@ -796,33 +796,48 @@ static PmStrategy *strategy_from_info(const PmStrategyInfo *info)
     return s;
 }
 
-GPtrArray *pm_catalog_strategies(const PmCatalog *c, PmSection s,
-                                 const gchar *const *ids)
+GPtrArray *pm_catalog_strategies2(const PmCatalog *c, PmSection s,
+                                   PmSection fallback,
+                                   const gchar *const *ids)
 {
     GPtrArray *out = g_ptr_array_new_with_free_func(pm_strategy_free);
     GHashTable *wanted;
+    GHashTable *listed;
+    PmSection order[2];
+    gsize n_secs = 1, si;
     guint i;
 
+    order[0] = s;
+    if (fallback != s) {
+        order[1] = fallback;
+        n_secs = 2;
+    }
     wanted = g_hash_table_new(g_str_hash, g_str_equal);
+    listed = g_hash_table_new(g_str_hash, g_str_equal);
     for (i = 0; ids && ids[i]; i++)
         g_hash_table_add(wanted, (gpointer)ids[i]);
 
-    if (c) {
-        const GPtrArray *sec = c->sections[s];
+    for (si = 0; c && si < n_secs; si++) {
+        const GPtrArray *sec = c->sections[order[si]];
 
         for (i = 0; i < sec->len; i++) {
             const PmStrategyInfo *info = g_ptr_array_index(sec, i);
 
-            if (g_hash_table_contains(wanted, info->id))
-                g_ptr_array_add(out, strategy_from_info(info));
+            if (!g_hash_table_contains(wanted, info->id) ||
+                g_hash_table_contains(listed, info->id))
+                continue;
+            g_ptr_array_add(out, strategy_from_info(info));
+            g_hash_table_add(listed, info->id);
         }
     }
-    /* strategies the catalog does not register keep their scan order and
-     * carry empty metadata so clients can fall back */
+    /* strategies no section registers keep their scan order and carry
+     * empty metadata so clients can fall back */
     for (i = 0; ids && ids[i]; i++) {
         PmStrategy *st;
 
-        if (pm_catalog_find(c, s, ids[i]))
+        if (g_hash_table_contains(listed, ids[i]) ||
+            pm_catalog_find(c, s, ids[i]) ||
+            (n_secs > 1 && pm_catalog_find(c, fallback, ids[i])))
             continue;
         st = g_new0(PmStrategy, 1);
         st->name = g_strdup(ids[i]);
@@ -831,9 +846,17 @@ GPtrArray *pm_catalog_strategies(const PmCatalog *c, PmSection s,
         st->suited_for = g_strdup("");
         st->group = g_strdup("");
         g_ptr_array_add(out, st);
+        g_hash_table_add(listed, st->name);
     }
+    g_hash_table_destroy(listed);
     g_hash_table_destroy(wanted);
     return out;
+}
+
+GPtrArray *pm_catalog_strategies(const PmCatalog *c, PmSection s,
+                                 const gchar *const *ids)
+{
+    return pm_catalog_strategies2(c, s, s, ids);
 }
 
 void pm_strategy_free(gpointer p)

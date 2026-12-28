@@ -986,6 +986,33 @@ static void test_catalog_load_errors(void)
     g_free(dir);
 }
 
+/* device lists mix native elevators (Device section) with the global
+ * iox_* policies, whose metadata comes from the Io section */
+static void test_catalog_device_fallback(void)
+{
+    gchar *path = catalog_path();
+    PmCatalog *c = pm_catalog_load(path, NULL);
+    const gchar *ids[] = { "iox_fifo", "zz_unknown", "kyber", NULL };
+    GPtrArray *l = pm_catalog_strategies2(c, PM_SECTION_DEVICE, PM_SECTION_IO,
+                                          ids);
+    PmStrategy *s;
+
+    g_assert_cmpuint(l->len, ==, 3);
+    s = g_ptr_array_index(l, 0);
+    g_assert_cmpstr(s->name, ==, "kyber");
+    g_assert_cmpstr(s->description, ==, "Kyber I/O scheduler");
+    s = g_ptr_array_index(l, 1);
+    g_assert_cmpstr(s->name, ==, "iox_fifo");
+    g_assert_cmpstr(s->display_name, ==, "First come, first served");
+    g_assert_cmpstr(s->group, ==, "Kleinia policies");
+    s = g_ptr_array_index(l, 2);
+    g_assert_cmpstr(s->name, ==, "zz_unknown");
+    g_assert_cmpstr(s->display_name, ==, "");
+    g_ptr_array_free(l, TRUE);
+    pm_catalog_free(c);
+    g_free(path);
+}
+
 /* ---------------- domain table / change history ---------------- */
 
 static void test_domains(void)
@@ -1438,6 +1465,7 @@ int main(int argc, char **argv)
     g_test_add_func("/catalog/load", test_catalog_load);
     g_test_add_func("/catalog/strategies", test_catalog_strategies);
     g_test_add_func("/catalog/errors", test_catalog_load_errors);
+    g_test_add_func("/catalog/device-fallback", test_catalog_device_fallback);
     g_test_add_func("/domain/table", test_domains);
     g_test_add_func("/domain/change-history", test_change_history);
     g_test_add_func("/device/identity", test_device_identity);

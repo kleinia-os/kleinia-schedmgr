@@ -251,6 +251,14 @@ const gchar *pm_catalog_group_description(const PmCatalog *c,
  * returned array owns its PmStrategy entries (pm_strategy_free). */
 GPtrArray *pm_catalog_strategies(const PmCatalog *c, PmSection s,
                                  const gchar *const *ids);
+/* pm_catalog_strategies() with a second section whose entries fill in
+ * ids the primary section does not register: device lists mix native
+ * elevators (Device section) with the global iox_* policies, whose
+ * metadata lives in the Io section.  Primary-section entries come first,
+ * then the fallback section's, then the unregistered ids in scan order. */
+GPtrArray *pm_catalog_strategies2(const PmCatalog *c, PmSection s,
+                                  PmSection fallback,
+                                  const gchar *const *ids);
 
 guint64 pm_proc_starttime(pid_t pid);   /* 0 on failure (for polkit) */
 

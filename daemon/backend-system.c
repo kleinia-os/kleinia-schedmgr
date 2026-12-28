@@ -1653,8 +1653,9 @@ static void sys_list(PmApp *app, PmObj *o, GPtrArray *out)
         }
         g_ptr_array_add(ids, NULL);
 
-        l = pm_catalog_strategies(app->catalog, PM_SECTION_DEVICE,
-                                  (const gchar *const *)ids->pdata);
+        l = pm_catalog_strategies2(app->catalog, PM_SECTION_DEVICE,
+                                   PM_SECTION_IO,
+                                   (const gchar *const *)ids->pdata);
         for (i = 0; i < l->len; i++)
             g_ptr_array_add(out, g_ptr_array_index(l, i));
         g_ptr_array_set_free_func(l, NULL);   /* entries moved into @out */

@@ -81,9 +81,9 @@ static gboolean sim_device_strategy_known(const gchar *name)
 /* move the catalog-ordered entries of @l into @out (both own their
  * PmStrategy entries) */
 static void sim_list_add(PmApp *app, PmObj *o, GPtrArray *out, PmSection sec,
-                         const gchar *const *ids)
+                         PmSection fallback, const gchar *const *ids)
 {
-    GPtrArray *l = pm_catalog_strategies(app->catalog, sec, ids);
+    GPtrArray *l = pm_catalog_strategies2(app->catalog, sec, fallback, ids);
     guint i;
 
     for (i = 0; i < l->len; i++)
@@ -97,13 +97,13 @@ static void sim_list(PmApp *app, PmObj *o, GPtrArray *out)
 {
     switch (o->kind) {
     case PM_KIND_CPU:
-        sim_list_add(app, o, out, PM_SECTION_CPU, sim_cpu_ids);
+        sim_list_add(app, o, out, PM_SECTION_CPU, PM_SECTION_CPU, sim_cpu_ids);
         break;
     case PM_KIND_CACHE:
-        sim_list_add(app, o, out, PM_SECTION_CACHE, sim_cax_ids);
+        sim_list_add(app, o, out, PM_SECTION_CACHE, PM_SECTION_CACHE, sim_cax_ids);
         break;
     case PM_KIND_IO:
-        sim_list_add(app, o, out, PM_SECTION_IO, sim_iox_ids);
+        sim_list_add(app, o, out, PM_SECTION_IO, PM_SECTION_IO, sim_iox_ids);
         break;
     case PM_KIND_DEVICE: {
         /* native elevators plus the global iox policies (the native
@@ -117,7 +117,7 @@ static void sim_list(PmApp *app, PmObj *o, GPtrArray *out)
             if (g_strcmp0(sim_iox_ids[i], "none") != 0)
                 g_ptr_array_add(ids, (gpointer)sim_iox_ids[i]);
         g_ptr_array_add(ids, NULL);
-        sim_list_add(app, o, out, PM_SECTION_DEVICE,
+        sim_list_add(app, o, out, PM_SECTION_DEVICE, PM_SECTION_IO,
                      (const gchar *const *)ids->pdata);
         g_ptr_array_free(ids, TRUE);
         break;
