@@ -140,6 +140,14 @@ for f in "$app_src"/*.py; do
     [ "$b" = "uitest.py" ] && continue
     install -m 0644 "$f" "$app_dst/$b"
 done
+# the interface is split into packages; each ships its modules only
+for pkg in pages kleinia_ui widgets; do
+    [ -d "$app_src/$pkg" ] || die "app/$pkg missing — the SchedMgr GUI is split into packages"
+    install -d "$app_dst/$pkg"
+    for f in "$app_src/$pkg"/*.py; do
+        install -m 0644 "$f" "$app_dst/$pkg/$(basename "$f")"
+    done
+done
 if [ -f "$app_src/kleinia-schedmgr" ]; then
     install -m 0755 "$app_src/kleinia-schedmgr" "$(dst "$PREFIX/bin")/kleinia-schedmgr"
 else
