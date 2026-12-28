@@ -5,31 +5,63 @@
 """mock-schedmgrd.py — io.kleinia.SchedMgr 的模拟 daemon（sim 语义）。
 
 在一条总线上实现 schedmgrd 的完整对外接口，供 GUI、GNOME Shell 扩展与
-自动化测试在没有 C daemon 时联调。行为以 daemon 的 sim 后端为准
-（backend-sim.c + dbus-server.c）：
+自动化测试在没有 C daemon 时联调，并额外暴露测试注入接口。
 
-  io.kleinia.Manager1  @ /io/kleinia/SchedMgr      Version=1 / Backend="sim" / KernelRelease
-  io.kleinia.Sched1    @ /io/kleinia/SchedMgr/Cpu  EEVDF + scx_* 策略表（"none" = 不加载
-                       /Cache                      sched_ext 策略；Cache 只列 cax_*，没有
-                       /Io     （全局 iox 域）     none——停止用 StopStrategy）
-                       /Io/<dev>（native ∪ iox）   ListStrategies / ApplyStrategy(WithParams)
-                                                   / StopStrategy / RestartStrategy /
-                                                   RestoreDefault + 属性 + 信号
-  io.kleinia.Io1       @ /io/kleinia/SchedMgr/Io   Devices:ao + DevicesChanged()
+接口面（与 C daemon 的 XML 一致）：
+  io.kleinia.Manager1      @ /io/kleinia/SchedMgr
+      Version=1 / Backend="sim" / KernelRelease
+      ListDomains() -> a(sss)   每项 (object_path, kind, title_msgid)，按显示
+                                顺序：Cpu, Cache, Io，其后是按 add-domain 创建
+                                的资源类型；kind 为 "cpu" / "cache" / "io" /
+                                自定义 kind；title 为英文 msgid
+  io.kleinia.Sched1        @ /io/kleinia/SchedMgr/Cpu
+                             /io/kleinia/SchedMgr/Cache
+                             /io/kleinia/SchedMgr/Io      （全局 iox 域）
+                             /io/kleinia/SchedMgr/Io/<dev>
+                             /io/kleinia/SchedMgr/<Kind>  （add-domain 创建）
+      ListStrategies() -> a(sssss)  (id, display_name, description,
+                                     suited_for, group)，五字段均为英文 msgid；
+                                     目录里没有的策略后四字段为空串。已登记的
+                                     按策略目录文件书写顺序，未登记的按扫描顺序
+                                     排在后面
+      ApplyStrategy(s) / ApplyStrategyWithParams(s, as) / StopStrategy() /
+      RestartStrategy() / RestoreDefault()
+      属性（只读）：CurrentStrategy(s)、CurrentParams(as)、DefaultStrategy(s)、
+                    Description(s)、Available(b)、StatusMessage(s)、
+                    PreviousStrategy(s)、LastChangedAt(x)
+      信号：StrategyChanged(s strategy, as params)、
+            StrategyFailed(s strategy, s reason)
+  io.kleinia.Io1          @ /io/kleinia/SchedMgr/Io
+      Devices(ao) + DevicesChanged()
+  io.kleinia.BlockDevice1 @ /io/kleinia/SchedMgr/Io/<dev>
+      Name(s) / Model(s) / SizeBytes(t)；设备对象的 Description 就是它的
+      Model（无型号时为空串）
+  io.kleinia.Sim1         @ /io/kleinia/SchedMgr（仅 sim 后端）
+      Hotplug(s action, s device)         action = add | remove
+      SetAvailable(s object, b available)
+  io.kleinia.Mock1        @ /io/kleinia/SchedMgr（mock 独有）
+      PokeEvent(s type, s arg)
+      DumpState() -> s
 
 方法语义（与 C daemon 一一对应）：
   * 信号顺序：StrategyChanged → PropertiesChanged(CurrentStrategy) →
     PropertiesChanged(CurrentParams)；每次属性变更都是恰好携带一个属性的
-    独立 PropertiesChanged（CurrentStrategy 与 CurrentParams 分两条发，
-    Available 与 StatusMessage 也分两条发）；设备对象另有
-    PropertiesChanged(StatusMessage)。
+    独立 PropertiesChanged（PreviousStrategy 与 LastChangedAt 也分两条发）；
+    设备对象另有 PropertiesChanged(StatusMessage)。
+  * 策略目录：启动时从 GKeyFile 读取（组名 [<Section>.<id>]，Section 为
+    Cpu / Cache / Io / Device，键 Name / Description / SuitedFor / Group）。
+    守护进程返回的一切字符串都是未翻译的英文 msgid，mock 不翻译。
+    域的已安装策略清单 = 该 Section 在文件中的全部条目（按书写顺序）。
+    设备清单 = Device Section 条目，其后并入 Io Section 的 iox_* 条目
+    （仅当全局 Io 域 Available）。
   * ApplyStrategy：域/设备不可用 → NotAvailable；策略不在列表 → NoSuchStrategy；
-    例外（C12）：三个加载器域（Cpu / Cache / 全局 Io）一律接受 "none"——
-    空闲时立即成功、信号行为与空闲 StopStrategy 相同，有策略在运行时等同
-    StopStrategy；Cache 与全局 Io 的 ListStrategies 仍不列出 none；设备对象
-    不在此列（设备的 none 是真实 elevator 名）。设备 iox_* 项 = 拉起全局
-    iox 加载器 + 设备写 scx_io；全局 iox 是单选事实，其余 scx_io 设备的
-    有效名联动跟随。
+    例外（C12）：三个加载器域（Cpu / Cache / 全局 Io）一律接受 "none"——空闲时
+    立即成功、信号行为与空闲 StopStrategy 相同，有策略在运行时等同
+    StopStrategy。设备对象的 none 是真实 elevator 名。
+  * 变更记账：ApplyStrategy / ApplyStrategyWithParams / StopStrategy /
+    RestartStrategy / RestoreDefault 成功后，该对象的 PreviousStrategy =
+    调用前的 CurrentStrategy（设备取有效名），LastChangedAt = 当前 Unix 秒；
+    失败（含 fail-switch 的回滚路径）不改这两个属性。
   * StopStrategy：设备 = 恢复该设备 DefaultStrategy（无默认值 → NoDefault）；
     其它域即使空闲也成功并把 CurrentStrategy 规约为 ""，信号照发。
   * RestartStrategy：无当前且无最近成功策略 → NotRunning。
@@ -37,58 +69,98 @@
   * 设备 CurrentStrategy 是有效名：raw elevator ≠ scx_io → elevator 名；
     = scx_io → 运行中的全局 iox 名，无加载器时为 "scx_io" 并置 StatusMessage=
     "scx_io scheduler selected but no iox policy is running"。
+  * 每对象有操作在途保护：busy-next 注入让下一次变更调用立刻回 Failed，正文
+    固定 "another strategy operation is in progress"。
 
-测试注入接口 io.kleinia.Mock1（根对象；真实 daemon 没有）：
-  PokeEvent(s type, s arg) — type 与 arg 的约定：
-    hotplug-add <dev>        插入块设备：注册 /Io/<dev> 对象（初始 elevator=none、
-                             DefaultStrategy=mq-deadline、描述 simulated block device
-                             (hotplug)），更新 Devices 属性并发 DevicesChanged；
-                             名字不在合法集合 [A-Za-z0-9_]{1,63} 内（含超长、
-                             连字符、'/' 等一切集合外字符）或与既有设备重名
-                             报 Failed
-    hotplug-remove <dev>     拔出设备：注销对象、更新 Devices、发 DevicesChanged；
-                             设备不存在报 Failed
-    fail-next <strategy|*>   下一次 Cpu 域 ApplyStrategy(<strategy>；*=任意) 在请求
-                             被接受之后失败：发 StrategyFailed(strategy, 原因) 并回
-                             Failed 方法错误，状态不变（复刻后端确认失败的时序）
-    fail-switch <path> <strategy|*>
-                             该对象下一次 ApplyStrategy(WithParams)（strategy 匹配
-                             或 * = 任意）模拟“切换后新加载器起不来、原策略回滚”：
-                             有策略在运行时先发恢复信号 StrategyChanged(原策略,
-                             原参数) 与属性变更，再发 StrategyFailed(请求策略,
-                             合并原因)，回 Failed 方法错误；原策略保持运行，
-                             StatusMessage 说明失败与恢复（复刻 system 后端
-                             回滚成功的信号顺序）。空闲时退化为普通失败
-                             （StrategyFailed + 状态不变）。
-    fail-switch-lost <path> <strategy|*>
-                             同上，但回滚也失败：先发 StrategyFailed(请求策略,
-                             两者合并的原因)，随后 StrategyChanged("") 与属性
-                             变更（卸载），StatusMessage 说明两者都失败且当前
-                             无策略运行（复刻回滚失败的信号顺序）。
-    deny-next <path> <msg>   该对象下一次状态变更方法回 io.kleinia.Sched1.NotAuthorized，
-                             消息正文为 <msg>（复刻 polkit 拒绝）
-    busy-next <path>         该对象下一次状态变更方法回 Failed
-                             "another strategy operation is in progress"（复刻
-                             daemon 的同对象操作在途保护）
-    delay-next <path> <ms>   该对象下一次状态变更方法延迟 <ms> 毫秒后再按正常
-                             语义处理（复刻慢授权/慢后端）
-    default <path> <value>   设置该对象的 DefaultStrategy 并发
-                             PropertiesChanged(DefaultStrategy)；value 为 "-" 或
-                             空串表示清除
-    defaults-clear-devices   清空全部设备对象的 DefaultStrategy（逐设备发
-                             PropertiesChanged），复刻“没有任何设备默认值”
-    availability <cpu|cache|io> <on|off>
-                             置域不可用/可用；off 时 StatusMessage=
-                             "simulated unavailability"（与 daemon 的
-                             Sim1.SetAvailable 一致），并发 PropertiesChanged
-  状态变更方法 = ApplyStrategy / ApplyStrategyWithParams / StopStrategy /
-  RestartStrategy / RestoreDefault 五个；deny/busy/delay 注入各消费一次。
-  DumpState() -> s — 全部对象状态 JSON（{"_devices": [...], "<path>": {...}}）。
+默认世界（原型世界）：
+  cpu   全部 CPU 目录条目已安装，当前 scx_agent，PreviousStrategy=scx_bpfland
+  cache 全部 Cache 目录条目已安装，当前 cax_s3fifo，PreviousStrategy=""
+  io    全部 Io 目录条目已安装，当前 iox_wedf，PreviousStrategy=""
+  三个域的 LastChangedAt = 启动时刻 − 14 分钟
+  nvme0n1  Model "NVMe SSD"，SizeBytes 1000000000000，elevator scx_io（跟随
+           全局 iox，当前有效名 iox_wedf），DefaultStrategy scx_io
+  sda      Model "SATA HDD"，SizeBytes 500000000000，elevator mq-deadline，
+           DefaultStrategy mq-deadline
+  目录里缺少某个 id（例如 cpu 当前策略）时不报错：该策略按未登记策略处理，
+  ListStrategies 里后四字段为空串。
 
-总线接入：
-  * 默认在 DBUS_SESSION_BUS_ADDRESS 指向的会话总线上占名；
+PokeEvent(s type, s arg) 的全部 action：
+  hotplug-add <dev>              插入块设备：注册 /Io/<dev> 对象（初始 elevator
+                                 none、DefaultStrategy mq-deadline、描述
+                                 simulated block device (hotplug)），更新
+                                 Devices 并发出 DevicesChanged；名字不在
+                                 [A-Za-z0-9_]{1,63} 内或与既有设备重名 → Failed
+  hotplug-remove <dev>           拔出设备：注销对象、更新 Devices、发
+                                 DevicesChanged；设备不存在 → Failed
+  set-devices <spec>             替换整份设备清单。spec 为逗号分隔的设备，
+                                 每台设备由 | 分隔字段：
+                                 <dev>|<model>|<size_bytes>|<current>[|<default>]
+                                 例：set-devices nvme0n1|NVMe SSD|1000000000000|
+                                 scx_io,sda|SATA HDD|500000000000|mq-deadline
+                                 省略第五段时 DefaultStrategy 取该设备的
+                                 current；current 为
+                                 iox_* 时按“设备写 scx_io + 全局加载该策略”
+                                 处理。发 Devices 与 DevicesChanged
+  set-current <domain> <id>      直接把该对象的策略置为 <id>（- 或空串表示
+                                 卸载），照常发 StrategyChanged 与属性变更；
+                                 不动 PreviousStrategy / LastChangedAt
+  set-previous <domain> <id>     置 PreviousStrategy 并发 PropertiesChanged
+                                 （- 或空串表示无）
+  set-last-changed <domain> <s>  LastChangedAt = 当前 Unix 秒 − <s>
+  set-available <domain> <b>     置域/设备可用性，b ∈ true|false|on|off；不可用
+                                 时 StatusMessage="simulated unavailability"，
+                                 Available 与 StatusMessage 各发一条
+  availability <cpu|cache|io> <on|off>
+                                 同 set-available，参数用 on|off 且只接受三个
+                                 加载器域
+  add-domain <kind>|<title>|<ids>
+                                 新增资源类型，对象路径取 kind 首字母大写：
+                                 add-domain gpu|GPU|gpx_share,nex_fq 注册
+                                 /io/kleinia/SchedMgr/Gpu，<title> 为 ListDomains
+                                 的 title msgid，<ids> 为已安装策略清单
+  add-strategies <domain>|<ids>  往该对象的已安装清单末尾追加策略（目录里没有
+                                 的按未登记策略处理）：
+                                 add-strategies cpu|scx_layered,scx_mylab
+  fail-next <strategy|*>         下一次 Cpu 域 ApplyStrategy（*=任意）在请求被接受
+                                 之后失败：发 StrategyFailed 并回 Failed，状态
+                                 与变更记账都不变
+  fail-switch <path> <strategy|*>
+                                 该对象下一次 ApplyStrategy(WithParams) 模拟
+                                 “切换后新加载器起不来、原策略回滚”：有策略在
+                                 跑时先发 StrategyChanged(原策略) 与属性变更，
+                                 再发 StrategyFailed(请求策略, 合并原因)，回
+                                 Failed 方法错误；原策略保持运行
+  fail-switch-lost <path> <strategy|*>
+                                 同上，但回滚也失败：先发 StrategyFailed，随后
+                                 StrategyChanged("") 与属性变更（卸载）
+  deny-next <path> <msg>         该对象下一次状态变更方法回
+                                 io.kleinia.Sched1.NotAuthorized，正文为 <msg>
+  busy-next <path>               该对象下一次状态变更方法回 Failed
+                                 "another strategy operation is in progress"
+  delay-next <path> <ms>         该对象下一次状态变更方法延迟 <ms> 毫秒后再按正常
+                                 语义处理
+  default <path> <value>         设置 DefaultStrategy 并发 PropertiesChanged；
+                                 - 或空串表示清除
+  defaults-clear-devices         清空全部设备对象的 DefaultStrategy
+  vanish                         注销全部服务对象并释放总线名，模拟守护进程消失
+                                 （客户端随后对 io.kleinia.SchedMgr 的一切调用失
+                                 败）；进程继续运行，Mock1 仍挂在本连接的唯一名
+                                 上，用它才能再触发 revive
+  revive                         重新注册全部服务对象并重新占用总线名，状态保持
+                                 vanish 之前的样子
+  <domain> 取域短名（cpu|cache|io）、add-domain 的 kind、设备短名（sda）或
+  完整对象路径；<path> 必须是完整对象路径。
+
+DumpState() -> s 返回全部对象状态的 JSON（{"_devices": [...], "<path>": {...}}）。
+
+总线与环境：
+  * 默认在会话总线上占名 io.kleinia.SchedMgr；
   * KLEINIA_SCHEDMGR_ADDRESS=<dbus address> 时直连该地址并在其上占名
-    （GUI 的 mock 模式经同一钩子直连，二者落在同一条总线上）。
+    （GUI 的 mock 模式与 uitest 的私有总线都经这个钩子接入）；
+  * KLEINIA_SCHEDMGR_STRATEGIES=<path> 指定策略目录文件；
+  * 未设该变量时依次找 <mock 文件目录>/../daemon/strategies.ini 与
+    /usr/share/kleinia/schedmgr/strategies.ini。两个都不存在、或文件无法解析时
+    打印错误并以状态 2 退出（不使用内置假数据）。
 
 sim 纪律：只改内存态 + 发信号，绝不触碰真实 sysfs/进程；跳过 polkit。
 """
@@ -99,7 +171,7 @@ import platform
 import re
 import signal as os_signal
 import sys
-import traceback
+import time
 
 import gi
 
@@ -117,8 +189,16 @@ IO_DEV_PREFIX = IO_PATH + "/"
 IFACE_POLICY = "io.kleinia.Sched1"
 IFACE_MANAGER = "io.kleinia.Manager1"
 IFACE_IO = "io.kleinia.Io1"
+IFACE_BLOCK = "io.kleinia.BlockDevice1"
+IFACE_SIM = "io.kleinia.Sim1"
 IFACE_MOCK = "io.kleinia.Mock1"
 ERROR_NS = "io.kleinia.Sched1."
+
+STRATEGIES_ENV = "KLEINIA_SCHEDMGR_STRATEGIES"
+STRATEGIES_INSTALLED = "/usr/share/kleinia/schedmgr/strategies.ini"
+CATALOGUE_SECTIONS = ("Cpu", "Cache", "Io", "Device")
+CATALOGUE_KEYS = {"Name": "name", "Description": "description",
+                  "SuitedFor": "suited_for", "Group": "group"}
 
 # 与 daemon 的同对象操作在途保护共用同一消息正文（客户端按正文分类）
 IN_PROGRESS_MESSAGE = "another strategy operation is in progress"
@@ -129,18 +209,39 @@ NO_IOX_LOADER_MESSAGE = \
 # 域不可用时的 StatusMessage（daemon 的 Sim1.SetAvailable 同文）
 SIMULATED_UNAVAILABLE_MESSAGE = "simulated unavailability"
 
+# 域 Description 的英文 msgid（守护进程域，客户端翻译）
+CPU_DESCRIPTION = "CPU scheduling policy"
+CACHE_DESCRIPTION = "Page cache eviction policy"
+IO_DESCRIPTION = "Global IO scheduling policy"
+
 # fail-switch 注入复刻的 daemon 合并原因（单行，加载器输出行以 "; " 连接，
 # 与 pm_loader_failure_summary 的产物同形）
 SWITCH_LOADER_LINES = ("strategy process exited before confirmation "
                        "(exit status 1): Error: Failed to load BPF program; "
                        "Caused by: Invalid argument (os error 22)")
 
-NODE_XML = """
+# 原型世界的初始时间戳：启动时刻减 14 分钟
+SEED_CHANGED_AGO_SECONDS = 14 * 60
+
+ROOT_XML = """
 <node>
   <interface name="io.kleinia.Manager1">
+    <method name="ListDomains">
+      <arg type="a(sss)" name="domains" direction="out"/>
+    </method>
     <property name="Version" type="u" access="read"/>
     <property name="Backend" type="s" access="read"/>
     <property name="KernelRelease" type="s" access="read"/>
+  </interface>
+  <interface name="io.kleinia.Sim1">
+    <method name="Hotplug">
+      <arg type="s" name="action" direction="in"/>
+      <arg type="s" name="device" direction="in"/>
+    </method>
+    <method name="SetAvailable">
+      <arg type="s" name="object" direction="in"/>
+      <arg type="b" name="available" direction="in"/>
+    </method>
   </interface>
   <interface name="io.kleinia.Mock1">
     <method name="PokeEvent">
@@ -151,9 +252,14 @@ NODE_XML = """
       <arg type="s" name="state" direction="out"/>
     </method>
   </interface>
+</node>
+"""
+
+POLICY_XML = """
+<node>
   <interface name="io.kleinia.Sched1">
     <method name="ListStrategies">
-      <arg type="a(ss)" name="strategies" direction="out"/>
+      <arg type="a(sssss)" name="strategies" direction="out"/>
     </method>
     <method name="ApplyStrategy">
       <arg type="s" name="strategy" direction="in"/>
@@ -171,6 +277,8 @@ NODE_XML = """
     <property name="Description" type="s" access="read"/>
     <property name="Available" type="b" access="read"/>
     <property name="StatusMessage" type="s" access="read"/>
+    <property name="PreviousStrategy" type="s" access="read"/>
+    <property name="LastChangedAt" type="x" access="read"/>
     <signal name="StrategyChanged">
       <arg type="s" name="strategy"/>
       <arg type="as" name="params"/>
@@ -180,6 +288,11 @@ NODE_XML = """
       <arg type="s" name="reason"/>
     </signal>
   </interface>
+</node>
+"""
+
+IO_XML = """
+<node>
   <interface name="io.kleinia.Io1">
     <property name="Devices" type="ao" access="read"/>
     <signal name="DevicesChanged"/>
@@ -187,42 +300,59 @@ NODE_XML = """
 </node>
 """
 
-# CPU：none = EEVDF（内核默认调度类）；其余为 sched_ext 策略
-#（描述与 daemon 策略描述表的英文源串逐串一致）
-CPU_STRATEGIES = [
-    ("none", "EEVDF (kernel default scheduling class)"),
-    ("scx_agent", "agent-aware sched_ext scheduler (acb)"),
-    ("scx_simple", "simple sched_ext demo scheduler"),
-    ("scx_central", "central-pool sched_ext scheduler"),
-]
-# Cache：只列已安装的 cax_* 加载器，没有 none（daemon 的 sim 后端同构）
-CACHE_STRATEGIES = [
-    ("cax_mru", "most-recently-used page-eviction policy"),
-    ("cax_lhd", "LRU-heap-diff page-eviction policy"),
-    ("cax_s3fifo", "S3-FIFO page-eviction policy"),
-]
-# 全局 /Io = iox 域："none" = 停止全局加载器（设备 elevator 不回退）
-IOX_STRATEGIES = [
-    ("none", "no global IO policy (kernel elevators only)"),
-    ("iox_fifo", "first-in-first-out iosched_ext policy"),
-    ("iox_wedf", "weighted-EDF iosched_ext policy"),
-    ("iox_merge", "request-merging iosched_ext policy"),
-]
-# 设备：native elevator（含 scx_io 开关本身）∪ iox 策略项
-NATIVE_DEV_STRATEGIES = [
-    ("none", "no scheduler"),
-    ("mq-deadline", "multiqueue deadline scheduler"),
-    ("kyber", "Kyber I/O scheduler"),
-    ("bfq", "Budget Fair Queueing scheduler"),
-    ("scx_io", "sched_ext IO scheduler"),
-]
-IOX_DEV_ITEMS = [(n, "%s (global eBPF policy)" % d)
-                 for n, d in IOX_STRATEGIES if n != "none"]
-DEV_STRATEGIES = NATIVE_DEV_STRATEGIES + IOX_DEV_ITEMS
+DEVICE_XML = """
+<node>
+  <interface name="io.kleinia.Sched1">
+    <method name="ListStrategies">
+      <arg type="a(sssss)" name="strategies" direction="out"/>
+    </method>
+    <method name="ApplyStrategy">
+      <arg type="s" name="strategy" direction="in"/>
+    </method>
+    <method name="ApplyStrategyWithParams">
+      <arg type="s" name="strategy" direction="in"/>
+      <arg type="as" name="args" direction="in"/>
+    </method>
+    <method name="StopStrategy"/>
+    <method name="RestartStrategy"/>
+    <method name="RestoreDefault"/>
+    <property name="CurrentStrategy" type="s" access="read"/>
+    <property name="CurrentParams" type="as" access="read"/>
+    <property name="DefaultStrategy" type="s" access="read"/>
+    <property name="Description" type="s" access="read"/>
+    <property name="Available" type="b" access="read"/>
+    <property name="StatusMessage" type="s" access="read"/>
+    <property name="PreviousStrategy" type="s" access="read"/>
+    <property name="LastChangedAt" type="x" access="read"/>
+    <signal name="StrategyChanged">
+      <arg type="s" name="strategy"/>
+      <arg type="as" name="params"/>
+    </signal>
+    <signal name="StrategyFailed">
+      <arg type="s" name="strategy"/>
+      <arg type="s" name="reason"/>
+    </signal>
+  </interface>
+  <interface name="io.kleinia.BlockDevice1">
+    <property name="Name" type="s" access="read"/>
+    <property name="Model" type="s" access="read"/>
+    <property name="SizeBytes" type="t" access="read"/>
+  </interface>
+</node>
+"""
 
 # 状态变更方法集合（deny/busy/delay 注入与“在途”判断都用它）
 MUTATING_METHODS = ("ApplyStrategy", "ApplyStrategyWithParams", "StopStrategy",
                     "RestartStrategy", "RestoreDefault")
+
+POLICY_PROP_TYPES = {
+    "CurrentStrategy": "s", "CurrentParams": "as", "DefaultStrategy": "s",
+    "Description": "s", "Available": "b", "StatusMessage": "s",
+    "PreviousStrategy": "s", "LastChangedAt": "x",
+}
+
+DEVICE_NAME_RE = re.compile(r"[A-Za-z0-9_]{1,63}")
+KIND_RE = re.compile(r"[A-Za-z][A-Za-z0-9_]*")
 
 
 class MockError(Exception):
@@ -234,36 +364,126 @@ class MockError(Exception):
         self.message = message
 
 
+class CatalogueError(Exception):
+    """策略目录文件缺失、无法解析或格式不符。"""
+
+
+class Catalogue(object):
+    """daemon/strategies.ini 的内存视图。
+
+    只保留 mock 需要的东西：每个 Section 的条目 id 顺序与四个元数据键。
+    组名必须是 [<Section>.<id>]，Section ∈ Cpu|Cache|Io|Device；其余组名、
+    重复条目与读取失败都显式报错。
+    """
+
+    def __init__(self, path):
+        self.path = path
+        self.ids = {section: [] for section in CATALOGUE_SECTIONS}
+        self.meta = {}                     # (section, id) -> {key: value}
+        keyfile = GLib.KeyFile()
+        try:
+            keyfile.load_from_file(path, GLib.KeyFileFlags.NONE)
+        except GLib.Error as err:
+            raise CatalogueError("cannot read strategy catalogue %s: %s"
+                                 % (path, err.message))
+        for group in keyfile.get_groups()[0]:
+            section, sep, ident = group.partition(".")
+            if not sep or not ident or section not in CATALOGUE_SECTIONS:
+                raise CatalogueError(
+                    "%s: group [%s] must be [<Section>.<id>] with Section in "
+                    "%s" % (path, group, "|".join(CATALOGUE_SECTIONS)))
+            if (section, ident) in self.meta:
+                raise CatalogueError("%s: duplicate group [%s]"
+                                     % (path, group))
+            entry = {}
+            for key, attr in CATALOGUE_KEYS.items():
+                try:
+                    entry[attr] = keyfile.get_string(group, key)
+                except GLib.Error:
+                    entry[attr] = ""
+            self.meta[(section, ident)] = entry
+            self.ids[section].append(ident)
+
+    def section_ids(self, section):
+        return list(self.ids[section])
+
+    def fields(self, sections, ident):
+        """返回 (name, description, suited_for, group)；未登记则四个空串。"""
+        for section in sections:
+            entry = self.meta.get((section, ident))
+            if entry is not None:
+                return (entry["name"], entry["description"],
+                        entry["suited_for"], entry["group"])
+        return ("", "", "", "")
+
+    def registered(self, sections, ident):
+        return any((section, ident) in self.meta for section in sections)
+
+
 class SimDomain(object):
-    """一个 Sched1 对象（Cpu / Cache / 全局 Io / 每设备）的模拟状态。
+    """一个 Sched1 对象（Cpu / Cache / 全局 Io / 每设备 / add-domain）的状态。
 
     设备对象额外跟踪 raw elevator：CurrentStrategy 是有效名
     （raw ≠ scx_io → raw；raw = scx_io → 运行中的全局 iox 名，无加载器时
     为 "scx_io"）。current 始终镜像有效名，与 daemon 的 current/refresh
     行为对齐。last 记录最近一次成功应用的非空策略（供 RestartStrategy）。
+    previous 与 changed_at 只在成功变更时由 MockDaemon 写入。
     """
 
-    def __init__(self, path, kind, description, strategies,
-                 default="", current="", raw=None):
+    def __init__(self, path, kind, title, description, sections, installed,
+                 default="", current="", raw=None, model="", size=0):
         self.path = path
-        self.kind = kind            # 'cpu' | 'cache' | 'io' | 'device'
+        self.kind = kind            # 'cpu' | 'cache' | 'io' | 'device' | 自定义
+        self.title = title          # ListDomains 的 title msgid
         self.description = description
-        self.strategies = list(strategies)
+        self.sections = tuple(sections)
+        self.installed = list(installed)
         self.default = default
         self.current = current      # "" = 未运行/none
         self.params = []
         self.last = ""              # 最近一次成功应用的非空策略
         self.last_params = []
+        self.previous = ""          # 最近一次成功变更之前生效的策略
+        self.changed_at = 0         # 最近一次成功变更的 Unix 秒
         self.available = True
         self.status = ""
         self.emitted_status = None  # 上次发出的 StatusMessage（联动去重）
         self.raw = raw if raw is not None else \
             (current if kind == "device" else None)
+        self.model = model
+        self.size = size
+        self.app = None
+
+    # -- 策略清单 ---------------------------------------------------------
+    def strategy_ids(self):
+        """已安装 id：对象自己的扫描顺序；设备另并入全局 iox 条目。"""
+        ids = list(self.installed)
+        if self.kind == "device" and self.app is not None:
+            io = self.app.domains.get(IO_PATH)
+            if io is not None and io.available:
+                for ident in self.app.catalogue.section_ids("Io"):
+                    if ident.startswith("iox_") and ident not in ids:
+                        ids.append(ident)
+        return ids
+
+    def strategy_rows(self):
+        """ListStrategies 的行：已登记的按目录顺序在前，未登记的在后。"""
+        ids = self.strategy_ids()
+        registered = [i for i in ids if self.registered(i)]
+        unknown = [i for i in ids if not self.registered(i)]
+        return [(i,) + self.fields(i) for i in registered + unknown]
 
     @property
     def names(self):
-        return [name for name, _ in self.strategies]
+        return self.strategy_ids()
 
+    def registered(self, ident):
+        return self.app.catalogue.registered(self.sections, ident)
+
+    def fields(self, ident):
+        return self.app.catalogue.fields(self.sections, ident)
+
+    # -- 设备有效名 -------------------------------------------------------
     def effective(self):
         if self.kind != "device":
             return self.current
@@ -273,8 +493,7 @@ class SimDomain(object):
 
     @property
     def global_current(self):
-        app = getattr(self, "app", None)
-        io = app.domains.get(IO_PATH) if app is not None else None
+        io = self.app.domains.get(IO_PATH) if self.app is not None else None
         return io.current if io is not None else ""
 
     def status_now(self):
@@ -285,87 +504,180 @@ class SimDomain(object):
         return self.status
 
     def props(self):
-        if self.kind == "device":
-            return {
-                "CurrentStrategy": self.effective(),
-                "CurrentParams": [],
-                "DefaultStrategy": self.default,
-                "Description": self.description,
-                "Available": self.available,
-                "StatusMessage": self.status_now(),
-            }
-        return {
-            "CurrentStrategy": self.current,
-            "CurrentParams": list(self.params),
+        props = {
+            "CurrentStrategy": self.effective()
+            if self.kind == "device" else self.current,
+            "CurrentParams": [] if self.kind == "device" else list(self.params),
             "DefaultStrategy": self.default,
             "Description": self.description,
             "Available": self.available,
-            "StatusMessage": self.status,
+            "StatusMessage": self.status_now(),
+            "PreviousStrategy": self.previous,
+            "LastChangedAt": self.changed_at,
         }
+        return props
+
+
+class BusOwner(object):
+    """总线名占有：vanish 时释放、revive 时重新占有（连接始终保持）。"""
+
+    def __init__(self, conn):
+        self.conn = conn
+        self.owner_id = 0
+        self.daemon = None
+        self._expected_lost = False
+
+    def own(self):
+        self.owner_id = Gio.bus_own_name_on_connection(
+            self.conn, BUS_NAME, Gio.BusNameOwnerFlags.NONE,
+            self._on_acquired, self._on_lost)
+
+    def release(self):
+        if self.owner_id:
+            self._expected_lost = True
+            Gio.bus_unown_name(self.owner_id)
+            self.owner_id = 0
+
+    def _on_acquired(self, conn, name):
+        print("mock-schedmgrd: ready on the bus as %s (backend=sim)" % name,
+              file=sys.stderr, flush=True)
+
+    def _on_lost(self, conn, name):
+        if self._expected_lost:
+            self._expected_lost = False
+            return
+        print("mock-schedmgrd: lost/failed to acquire %s — another instance "
+              "running?" % name, file=sys.stderr, flush=True)
+        raise SystemExit(1)
 
 
 class MockDaemon(object):
-    def __init__(self, conn):
+    def __init__(self, conn, catalogue, owner):
         self.conn = conn
+        self.catalogue = catalogue
+        self.owner = owner
         self.domains = {}          # path -> SimDomain
+        self._domain_order = []    # 参与 ListDomains 的对象（根下的域）
         self._dev_order = []       # 设备路径顺序
-        self._reg_ids = []         # 常驻对象（根 / 三域 / Io1）的注册 id
-        self._device_regs = {}     # 设备路径 -> 注册 id（拔出时注销）
+        self._regs = {}            # path -> [registration id, ...]（服务对象）
+        self._mock_reg = 0         # Mock1 的注册 id（vanish 后仍保留）
+        self._vanished = False     # vanish 期间新增的对象留到 revive 再注册
         self._fail_next = None     # (strategy, reason)：cpu 域下一次应用失败
         self._fail_switch = None   # (path, strategy, lost)：下一次切换失败注入
         self._injections = {}      # path -> ("deny"|"busy", 名字, 消息) | ("delay", 毫秒)
+        root_node = Gio.DBusNodeInfo.new_for_xml(ROOT_XML)
+        self._root_ifaces = [root_node.lookup_interface(name) for name in
+                             (IFACE_MANAGER, IFACE_SIM)]
+        self._mock_info = Gio.DBusNodeInfo.new_for_xml(
+            ROOT_XML).lookup_interface(IFACE_MOCK)
         self._policy_info = Gio.DBusNodeInfo.new_for_xml(
-            NODE_XML).lookup_interface(IFACE_POLICY)
+            POLICY_XML).lookup_interface(IFACE_POLICY)
+        self._io_info = Gio.DBusNodeInfo.new_for_xml(
+            IO_XML).lookup_interface(IFACE_IO)
+        device_node = Gio.DBusNodeInfo.new_for_xml(DEVICE_XML)
+        self._device_ifaces = [device_node.lookup_interface(name) for name in
+                               (IFACE_POLICY, IFACE_BLOCK)]
         self._seed()
-        self._register_all()
-        for domain in self.domains.values():
-            domain.app = self
+        self.register_all()
 
     # ------------------------------------------------------------------
-    # 初始数据（mock 的 fixture 选择）：策略表与对象描述沿用 C sim 后端的
-    # 数据集，但每台设备都带 default="mq-deadline"——C sim 后端的设备没有
-    # 默认值（对它 StopStrategy/RestoreDefault 起初返回 NoDefault）。给
-    # fixture 设备配默认值是为了让恢复流程能在 mock 上被测到；要复现
-    # “无默认值”状态用 `default <path> -` 注入清掉。
+    # 初始数据：原型世界（API-SPEC §5）。目录里缺某个 id 不算错误——该策略
+    # 按未登记策略处理，后四字段为空串。
     # ------------------------------------------------------------------
     def _seed(self):
         self.domains[CPU_PATH] = SimDomain(
-            CPU_PATH, "cpu", "CPU scheduler", CPU_STRATEGIES, default="none")
+            CPU_PATH, "cpu", "CPU", CPU_DESCRIPTION, ("Cpu",),
+            self.catalogue.section_ids("Cpu"),
+            default="", current="scx_agent")
         self.domains[CACHE_PATH] = SimDomain(
-            CACHE_PATH, "cache", "Page cache policy", CACHE_STRATEGIES,
-            default="cax_mru")
+            CACHE_PATH, "cache", "Page Cache", CACHE_DESCRIPTION, ("Cache",),
+            self.catalogue.section_ids("Cache"),
+            default="", current="cax_s3fifo")
         self.domains[IO_PATH] = SimDomain(
-            IO_PATH, "io", "IO policy", IOX_STRATEGIES)
-        for dev, desc in (("sda", "SATA SSD 512G"),
-                          ("nvme0n1", "NVMe SSD 1T"),
-                          ("nvme1n1", "NVMe SSD 2T")):
-            path = IO_DEV_PREFIX + dev
-            self.domains[path] = SimDomain(
-                path, "device", desc, DEV_STRATEGIES,
-                default="mq-deadline", current="kyber", raw="kyber")
-            self._dev_order.append(path)
+            IO_PATH, "io", "Disk", IO_DESCRIPTION, ("Io",),
+            self.catalogue.section_ids("Io"),
+            default="", current="iox_wedf")
+        self._domain_order = [CPU_PATH, CACHE_PATH, IO_PATH]
+        changed_at = int(time.time()) - SEED_CHANGED_AGO_SECONDS
+        self.domains[CPU_PATH].previous = "scx_bpfland"
+        for path in self._domain_order:
+            self.domains[path].app = self
+            self.domains[path].changed_at = changed_at
+        self._create_device("nvme0n1", "NVMe SSD", 10 ** 12,
+                            current="scx_io", default="scx_io")
+        self._create_device("sda", "SATA HDD", 500 * 10 ** 9,
+                            current="mq-deadline", default="mq-deadline")
+
+    def _create_device(self, name, model, size, current, default,
+                       description=None):
+        path = IO_DEV_PREFIX + name
+        domain = SimDomain(
+            path, "device", model, model if description is None else description,
+            ("Device", "Io"), self.catalogue.section_ids("Device"),
+            default=default, current=current, raw=current, model=model,
+            size=size)
+        domain.app = self
+        self.domains[path] = domain
+        self._dev_order.append(path)
+        return domain
 
     # ------------------------------------------------------------------
-    # 对象注册
+    # 对象注册 / 注销（vanish 与 revive 共用）
     # ------------------------------------------------------------------
-    def _register_all(self):
-        node = Gio.DBusNodeInfo.new_for_xml(NODE_XML)
-        self._reg_ids.append(self.conn.register_object(
-            ROOT_PATH, node.lookup_interface(IFACE_MANAGER),
-            self._manager_method, self._get_property, None))
-        self._reg_ids.append(self.conn.register_object(
-            ROOT_PATH, node.lookup_interface(IFACE_MOCK),
-            self._mock_method, None, None))
-        self._reg_ids.append(self.conn.register_object(
-            IO_PATH, node.lookup_interface(IFACE_IO),
-            self._io_method, self._get_property, None))
-        for path in self._dev_order + [CPU_PATH, CACHE_PATH, IO_PATH]:
+    def register_all(self):
+        """注册 Mock1 与全部服务对象（启动与 revive 共用，可重复调用）。"""
+        if self._mock_reg == 0:
+            self._mock_reg = self.conn.register_object(
+                ROOT_PATH, self._mock_info, self._mock_method, None, None)
+        self._regs[ROOT_PATH] = [
+            self.conn.register_object(
+                ROOT_PATH, iface, self._root_method, self._get_property, None)
+            for iface in self._root_ifaces]
+        self._regs[IO_PATH] = [
+            self.conn.register_object(
+                IO_PATH, self._policy_info, self._policy_method,
+                self._get_property, None),
+            self.conn.register_object(
+                IO_PATH, self._io_info, self._io_method, self._get_property,
+                None)]
+        for path in self._domain_order + self._dev_order:
+            self._register_domain(path)
+        print("mock-schedmgrd: objects registered (%d domains, %d devices, "
+              "catalogue %s)" % (len(self._domain_order), len(self._dev_order),
+                                 self.catalogue.path),
+              file=sys.stderr, flush=True)
+
+    def unregister_all(self):
+        """注销全部服务对象；Mock1 留在连接的唯一名上，revive 靠它触发。"""
+        for path, regs in list(self._regs.items()):
+            for reg in regs:
+                self.conn.unregister_object(reg)
+        self._regs = {}
+        print("mock-schedmgrd: service objects unregistered", file=sys.stderr,
+              flush=True)
+
+    def _register_domain(self, path):
+        if self._vanished:
+            return                      # revive 时统一注册
+        if path == IO_PATH:
+            return                      # 已在 register_all 里连同 Io1 注册
+        if path.startswith(IO_DEV_PREFIX):
             self._register_device(path)
+            return
+        self._regs[path] = [self.conn.register_object(
+            path, self._policy_info, self._policy_method, self._get_property,
+            None)]
 
     def _register_device(self, path):
-        self._device_regs[path] = self.conn.register_object(
-            path, self._policy_info, self._policy_method,
-            self._get_property, None)
+        if self._vanished:
+            return                      # revive 时统一注册
+        self._regs[path] = [self.conn.register_object(
+            path, iface, self._policy_method, self._get_property, None)
+            for iface in self._device_ifaces]
+
+    def _unregister_object(self, path):
+        for reg in self._regs.pop(path, []):
+            self.conn.unregister_object(reg)
 
     # ------------------------------------------------------------------
     # 属性读取（GDBus 自动处理 Properties.Get/GetAll 与 Introspect/Peer）
@@ -385,25 +697,76 @@ class MockDaemon(object):
             props = domain.props()
             if prop not in props:
                 return None
-            type_str = {"CurrentStrategy": "s", "CurrentParams": "as",
-                        "DefaultStrategy": "s", "Description": "s",
-                        "Available": "b", "StatusMessage": "s"}[prop]
-            return GLib.Variant(type_str, props[prop])
+            return GLib.Variant(POLICY_PROP_TYPES[prop], props[prop])
         if iface == IFACE_IO and path == IO_PATH and prop == "Devices":
             return GLib.Variant("ao", list(self._dev_order))
+        if iface == IFACE_BLOCK:
+            domain = self.domains.get(path)
+            if domain is None or domain.kind != "device":
+                return None
+            values = {
+                "Name": GLib.Variant("s", path.rsplit("/", 1)[-1]),
+                "Model": GLib.Variant("s", domain.model),
+                "SizeBytes": GLib.Variant("t", domain.size),
+            }
+            return values.get(prop)
         return None
+
+    # ------------------------------------------------------------------
+    # 根对象上的方法（Manager1 / Sim1 / Mock1 共用一个分发表）
+    # ------------------------------------------------------------------
+    def _root_method(self, conn, sender, path, iface, method, params,
+                     invocation):
+        handlers = {
+            IFACE_MANAGER: self._manager_method,
+            IFACE_SIM: self._sim_method,
+            IFACE_MOCK: self._mock_method,
+        }
+        handlers[iface](conn, sender, path, iface, method, params, invocation)
 
     def _manager_method(self, conn, sender, path, iface, method, params,
                         invocation):
+        if method == "ListDomains":
+            rows = [(p, self.domains[p].kind, self.domains[p].title)
+                    for p in self._domain_order]
+            invocation.return_value(GLib.Variant("(a(sss))", (rows,)))
+            return
         invocation.return_dbus_error(
             "org.freedesktop.DBus.Error.UnknownMethod",
-            "io.kleinia.Manager1 defines no methods")
+            "io.kleinia.Manager1 defines no method %s" % method)
+
+    def _sim_method(self, conn, sender, path, iface, method, params,
+                    invocation):
+        try:
+            if method == "Hotplug":
+                action, device = params.unpack()
+                action = action.strip()
+                if action not in ("add", "remove"):
+                    invocation.return_dbus_error(
+                        "org.freedesktop.DBus.Error.InvalidArgs",
+                        "Hotplug action must be add or remove")
+                    return
+                self._poke("hotplug-%s" % action, (device or "").strip())
+                invocation.return_value(None)
+            elif method == "SetAvailable":
+                target, available = params.unpack()
+                self._set_available(self._resolve_ref(target.strip()),
+                                    bool(available))
+                invocation.return_value(None)
+            else:
+                invocation.return_dbus_error(
+                    "org.freedesktop.DBus.Error.UnknownMethod",
+                    "no such method %s" % method)
+        except MockError as err:
+            self._log("ERR  sim.%s -> %s: %s" % (method, err.name, err.message))
+            invocation.return_dbus_error(err.name, err.message)
 
     def _io_method(self, conn, sender, path, iface, method, params,
                    invocation):
         invocation.return_dbus_error(
             "org.freedesktop.DBus.Error.UnknownMethod",
-            "io.kleinia.Io1 defines no methods (properties + DevicesChanged only)")
+            "io.kleinia.Io1 defines no methods (properties + DevicesChanged "
+            "only)")
 
     # ------------------------------------------------------------------
     # Sched1 方法
@@ -420,13 +783,13 @@ class MockDaemon(object):
             if injected is not None:
                 if injected[0] == "delay":
                     self._log("INJECT %s %s delayed %sms"
-                              % (path.rsplit("/", 1)[-1], method, injected[1]))
+                              % (self._short(path), method, injected[1]))
                     GLib.timeout_add(injected[1], self._dispatch, domain,
                                      method, params, invocation)
                     return
                 self._log("INJECT %s %s -> %s: %s"
-                          % (path.rsplit("/", 1)[-1], method,
-                             injected[1], injected[2]))
+                          % (self._short(path), method, injected[1],
+                             injected[2]))
                 invocation.return_dbus_error(injected[1], injected[2])
                 return
         self._dispatch(domain, method, params, invocation)
@@ -436,7 +799,7 @@ class MockDaemon(object):
         try:
             if method == "ListStrategies":
                 invocation.return_value(
-                    GLib.Variant("(a(ss))", (domain.strategies,)))
+                    GLib.Variant("(a(sssss))", (domain.strategy_rows(),)))
             elif method == "ApplyStrategy":
                 (strategy,) = params.unpack()
                 self._apply(domain, strategy, [])
@@ -460,7 +823,7 @@ class MockDaemon(object):
                     "no such method %s" % method)
         except MockError as err:
             self._log("ERR  %s %s -> %s: %s"
-                      % (path.rsplit("/", 1)[-1], method, err.name, err.message))
+                      % (self._short(path), method, err.name, err.message))
             invocation.return_dbus_error(err.name, err.message)
         except Exception as err:  # 显式失败：不给客户端留一个永不应答的调用
             import traceback
@@ -470,8 +833,8 @@ class MockDaemon(object):
                                          "mock internal error: %s" % err)
 
     # ------------------------------------------------------------------
-    # 应用链：校验 → fail-next 注入 → 生效。与 daemon 一致，校验类失败只回
-    # 方法错误；被接受的请求失败才发 StrategyFailed。
+    # 应用链：校验 → fail-next 注入 → 生效 → 记账。与 daemon 一致，校验类失败
+    # 只回方法错误；被接受的请求失败才发 StrategyFailed。
     # ------------------------------------------------------------------
     def _validate(self, domain, strategy, params):
         if not domain.available:
@@ -480,9 +843,14 @@ class MockDaemon(object):
         if domain.kind == "device" and params:
             raise MockError("NotSupported",
                             "device objects do not accept strategy parameters")
-        if domain.kind in ("cpu", "io") and strategy == "none" and params:
+        if domain.kind in ("cpu", "io", "cache") and strategy == "none" \
+                and params:
             raise MockError("NotSupported",
                             "strategy 'none' takes no parameters")
+        if domain.kind == "device" and strategy.startswith("iox_") \
+                and not self.domains[IO_PATH].available:
+            raise MockError("NotAvailable",
+                            "kernel lacks iosched_ext (scx_io elevator)")
         # "none" 是三个加载器域的隐含合法值（回到内核默认/停止加载器），
         # 即使不出现在 ListStrategies 里（C12）；设备对象的 none 是真实
         # elevator 名，本来就在列表里
@@ -493,6 +861,8 @@ class MockDaemon(object):
 
     def _apply(self, domain, strategy, params):
         self._validate(domain, strategy, params)
+        previous = domain.effective() if domain.kind == "device" \
+            else domain.current
         if domain.kind == "cpu" and self._fail_next is not None \
                 and self._fail_next[0] in (strategy, "*"):
             _, reason = self._fail_next
@@ -507,6 +877,7 @@ class MockDaemon(object):
             self._fail_switch = None
             self._fail_switch_event(domain, strategy, lost)
         self._execute(domain, strategy, params)
+        self._record_change(domain, previous)
 
     def _fail_switch_event(self, domain, strategy, lost):
         """复刻 system 后端的切换失败：有原策略时先恢复（回滚成功）或卸载
@@ -570,48 +941,45 @@ class MockDaemon(object):
 
     def _execute(self, domain, strategy, params):
         if domain.kind == "device" and strategy.startswith("iox_"):
-            if not self.domains[IO_PATH].available:
-                raise MockError(
-                    "NotAvailable",
-                    "kernel lacks iosched_ext (scx_io elevator)")
-            # 全局 iox 是单选事实：先落全局（发全局信号 + 联动），设备随后
+            # 全局 iox 是单选事实：先落全局（发全局信号 + 记账 + 联动），设备随后
             # 写 scx_io 并以 iox 名为当前有效名
-            self._set_current(self.domains[IO_PATH], strategy, [])
+            io = self.domains[IO_PATH]
+            io_previous = io.current
+            self._set_current(io, strategy, [])
+            self._record_change(io, io_previous)
             domain.raw = "scx_io"
             self._set_current(domain, strategy, None)
             self._sync_devices()
-            self._log("APPLY %s <- %s"
-                      % (domain.path.rsplit("/", 1)[-1], strategy))
+            self._log("APPLY %s <- %s" % (self._short(domain.path), strategy))
             return
         if domain.kind == "device":
             domain.raw = strategy
             self._set_current(domain, strategy, None)
             self._sync_devices()
-            self._log("APPLY %s <- %s"
-                      % (domain.path.rsplit("/", 1)[-1], strategy))
+            self._log("APPLY %s <- %s" % (self._short(domain.path), strategy))
             return
         if domain.kind == "io":
             self._set_current(domain, "" if strategy == "none" else strategy,
                               [])
-            # 一次成功收尾会结束上一轮失败提示（daemon 同语义）
-            if domain.status:
-                domain.status = ""
-                self._emit_props(domain.path, IFACE_POLICY, {
-                    "StatusMessage": GLib.Variant("s", "")})
+            self._clear_status(domain)
             self._sync_devices()
             self._log("APPLY Io <- %s" % strategy)
             return
-        # cpu / cache："none" = 卸载回内核默认，CurrentStrategy 规约为 ""
+        # cpu / cache 与 add-domain 的资源域："none" = 卸载回内核默认，
+        # CurrentStrategy 规约为 ""
         current = "" if strategy == "none" else strategy
         self._set_current(domain, current,
                           list(params) if current else [])
-        # 加载器域的一次成功收尾会结束上一轮失败提示（daemon 同语义）
+        self._clear_status(domain)
+        self._log("APPLY %s <- %s %s"
+                  % (self._short(domain.path), strategy, params))
+
+    def _clear_status(self, domain):
+        """一次成功收尾会结束上一轮失败提示（daemon 同语义）。"""
         if domain.kind in ("cpu", "cache", "io") and domain.status:
             domain.status = ""
             self._emit_props(domain.path, IFACE_POLICY, {
                 "StatusMessage": GLib.Variant("s", "")})
-        self._log("APPLY %s <- %s %s"
-                  % (domain.path.rsplit("/", 1)[-1], strategy, params))
 
     def _set_current(self, domain, current, params):
         """生效点：先记 last，再按 daemon 顺序发 StrategyChanged →
@@ -629,6 +997,19 @@ class MockDaemon(object):
             "CurrentStrategy": GLib.Variant("s", domain.current)})
         self._emit_props(domain.path, IFACE_POLICY, {
             "CurrentParams": GLib.Variant("as", domain.params)})
+
+    def _record_change(self, domain, previous):
+        """成功变更记账：PreviousStrategy / LastChangedAt 各发一条属性变更。
+
+        设备取有效名作为“调用前的 CurrentStrategy”。失败路径（含回滚）不调
+        这里，两个属性因此保持不变。
+        """
+        domain.previous = previous
+        domain.changed_at = int(time.time())
+        self._emit_props(domain.path, IFACE_POLICY, {
+            "PreviousStrategy": GLib.Variant("s", domain.previous)})
+        self._emit_props(domain.path, IFACE_POLICY, {
+            "LastChangedAt": GLib.Variant("x", domain.changed_at)})
 
     def _sync_devices(self):
         """按全局 iox 事实重算每台设备的有效名/StatusMessage 并去重发信号。"""
@@ -654,18 +1035,16 @@ class MockDaemon(object):
             if not domain.default:
                 raise MockError("NoDefault",
                                 "no default strategy configured for device %s"
-                                % domain.path.rsplit("/", 1)[-1])
+                                % self._short(domain.path))
             self._apply(domain, domain.default, [])
             return
         # sim 语义：空闲时 Stop 同样成功，CurrentStrategy 规约 ""，信号照发
+        previous = domain.current
         self._set_current(domain, "", [])
-        # 加载器域的一次成功收尾会结束上一轮失败提示（daemon 同语义）
-        if domain.status:
-            domain.status = ""
-            self._emit_props(domain.path, IFACE_POLICY, {
-                "StatusMessage": GLib.Variant("s", "")})
+        self._clear_status(domain)
         self._sync_devices()
-        self._log("STOP  %s" % domain.path.rsplit("/", 1)[-1])
+        self._record_change(domain, previous)
+        self._log("STOP  %s" % self._short(domain.path))
 
     def _restart(self, domain):
         if not domain.available:
@@ -713,34 +1092,85 @@ class MockDaemon(object):
             raise MockError("Failed", "no such object '%s'" % path)
         return domain
 
+    def _resolve_ref(self, ref):
+        """域短名（cpu|cache|io|kind）/ 设备短名 / 完整对象路径 → SimDomain。"""
+        if ref.startswith("/"):
+            return self._resolve_path(ref)
+        candidates = {"cpu": CPU_PATH, "cache": CACHE_PATH, "io": IO_PATH}
+        path = candidates.get(ref)
+        if path is None:
+            short = IO_DEV_PREFIX + ref
+            if short in self.domains:
+                path = short
+            else:
+                for candidate in self._domain_order:
+                    if self.domains[candidate].kind == ref:
+                        path = candidate
+                        break
+        if path is None or path not in self.domains:
+            raise MockError("Failed", "no such object '%s'" % ref)
+        return self.domains[path]
+
     def _poke(self, type_, arg):
         if type_ == "hotplug-add":
-            # 与 daemon 的 pm_dev_name_valid 同一合法集合：[A-Za-z0-9_]{1,63}
-            #（带 '-' 的名字连对象路径都不合法，必须拒绝）
-            if not arg or not re.fullmatch(r"[A-Za-z0-9_]{1,63}", arg):
-                raise MockError("Failed", "invalid device name: %s" % arg)
-            path = IO_DEV_PREFIX + arg
-            if path in self.domains:
-                raise MockError("Failed", "device already exists: %s" % arg)
-            domain = SimDomain(path, "device",
-                               "simulated block device (hotplug)",
-                               DEV_STRATEGIES, default="mq-deadline",
-                               current="none", raw="none")
-            domain.app = self
-            self.domains[path] = domain
-            self._dev_order.append(path)
-            self._register_device(path)
-            self._set_devices()
-            self._log("HOTPLUG add %s" % arg)
+            self._hotplug_add(arg)
         elif type_ == "hotplug-remove":
-            path = IO_DEV_PREFIX + arg
-            if path not in self.domains:
-                raise MockError("Failed", "no such device: %s" % arg)
-            del self.domains[path]
-            self._dev_order.remove(path)
-            self.conn.unregister_object(self._device_regs.pop(path))
-            self._set_devices()
-            self._log("HOTPLUG remove %s" % arg)
+            self._hotplug_remove(arg)
+        elif type_ == "set-devices":
+            self._set_devices_spec(arg)
+        elif type_ == "set-current":
+            self._set_current_poke(arg)
+        elif type_ == "set-previous":
+            domain, value = self._two_parts(arg, "set-previous <domain> <id>")
+            domain.previous = "" if value in ("-", "") else value
+            self._emit_props(domain.path, IFACE_POLICY, {
+                "PreviousStrategy": GLib.Variant("s", domain.previous)})
+            self._log("INJECT set-previous %s <- '%s'"
+                      % (self._short(domain.path), domain.previous))
+        elif type_ == "set-last-changed":
+            domain, value = self._two_parts(
+                arg, "set-last-changed <domain> <seconds-ago>")
+            try:
+                ago = int(value)
+            except ValueError:
+                raise MockError("Failed",
+                                "set-last-changed: seconds-ago must be an "
+                                "integer, got '%s'" % value)
+            domain.changed_at = int(time.time()) - ago
+            self._emit_props(domain.path, IFACE_POLICY, {
+                "LastChangedAt": GLib.Variant("x", domain.changed_at)})
+            self._log("INJECT set-last-changed %s <- now-%ss"
+                      % (self._short(domain.path), ago))
+        elif type_ == "set-available":
+            domain, value = self._two_parts(
+                arg, "set-available <domain> <true|false>")
+            self._set_available(domain, self._parse_bool(value, "set-available"))
+            self._log("INJECT set-available %s=%s"
+                      % (self._short(domain.path), domain.available))
+        elif type_ == "availability":
+            parts = arg.split()
+            if len(parts) != 2 or parts[0] not in ("cpu", "cache", "io") \
+                    or parts[1] not in ("on", "off"):
+                raise MockError("Failed",
+                                "usage: availability <cpu|cache|io> <on|off>")
+            domain = self._resolve_ref(parts[0])
+            self._set_available(domain, parts[1] == "on")
+            self._log("INJECT availability %s" % arg)
+        elif type_ == "add-domain":
+            self._add_domain(arg)
+        elif type_ == "add-strategies":
+            self._add_strategies(arg)
+        elif type_ == "vanish":
+            self._vanished = True
+            self.unregister_all()
+            self.owner.release()
+            self._log("VANISH bus name released; Mock1 stays reachable as %s"
+                      % self.conn.get_unique_name())
+        elif type_ == "revive":
+            self._vanished = False
+            self.register_all()
+            self.owner.own()
+            self._log("REVIVE objects registered, name reclaimed")
         elif type_ == "fail-next":
             self._fail_next = ((arg or "*"),
                                "simulated confirmation failure (%s)" % arg)
@@ -781,16 +1211,12 @@ class MockDaemon(object):
             self._injections[path] = ("delay", delay_ms)
             self._log("INJECT delay-next %s %sms" % (path, delay_ms))
         elif type_ == "default":
-            try:
-                path, value = arg.split(" ", 1)
-            except ValueError:
-                raise MockError("Failed",
-                                "usage: default <object-path> <strategy|->")
-            domain = self._resolve_path(path)
+            domain, value = self._two_parts(arg, "default <object-path> <value>")
             domain.default = "" if value in ("-", "") else value
-            self._emit_props(path, IFACE_POLICY, {
+            self._emit_props(domain.path, IFACE_POLICY, {
                 "DefaultStrategy": GLib.Variant("s", domain.default)})
-            self._log("INJECT default %s <- '%s'" % (path, domain.default))
+            self._log("INJECT default %s <- '%s'"
+                      % (domain.path, domain.default))
         elif type_ == "defaults-clear-devices":
             for path in self._dev_order:
                 domain = self.domains.get(path)
@@ -800,34 +1226,169 @@ class MockDaemon(object):
                 self._emit_props(path, IFACE_POLICY, {
                     "DefaultStrategy": GLib.Variant("s", "")})
             self._log("INJECT defaults-clear-devices")
-        elif type_ == "availability":
-            parts = arg.split()
-            if len(parts) != 2 or parts[0] not in ("cpu", "cache", "io") \
-                    or parts[1] not in ("on", "off"):
-                raise MockError("Failed",
-                                "usage: availability <cpu|cache|io> <on|off>")
-            domain = {"cpu": self.domains[CPU_PATH],
-                      "cache": self.domains[CACHE_PATH],
-                      "io": self.domains[IO_PATH]}[parts[0]]
-            domain.available = (parts[1] == "on")
-            domain.status = "" if domain.available \
-                else SIMULATED_UNAVAILABLE_MESSAGE
-            # Available 与 StatusMessage 各发一条独立的 PropertiesChanged
-            self._emit_props(domain.path, IFACE_POLICY, {
-                "Available": GLib.Variant("b", domain.available)})
-            self._emit_props(domain.path, IFACE_POLICY, {
-                "StatusMessage": GLib.Variant("s", domain.status)})
-            self._log("INJECT availability %s" % arg)
         else:
             raise MockError("Failed", "unknown poke type '%s' (%s)" % (
-                type_, "hotplug-add|hotplug-remove|fail-next|fail-switch|"
-                       "fail-switch-lost|deny-next|busy-next|delay-next|"
-                       "default|defaults-clear-devices|availability"))
+                type_, "hotplug-add|hotplug-remove|set-devices|set-current|"
+                       "set-previous|set-last-changed|set-available|"
+                       "availability|add-domain|add-strategies|vanish|revive|"
+                       "fail-next|fail-switch|fail-switch-lost|deny-next|"
+                       "busy-next|delay-next|default|defaults-clear-devices"))
+
+    # -- 注入用的小工具 ---------------------------------------------------
+    def _two_parts(self, arg, usage):
+        parts = arg.split(None, 1)
+        if len(parts) != 2:
+            raise MockError("Failed", "usage: %s" % usage)
+        return self._resolve_ref(parts[0]), parts[1].strip()
+
+    @staticmethod
+    def _parse_bool(value, usage):
+        if value in ("true", "on", "1"):
+            return True
+        if value in ("false", "off", "0"):
+            return False
+        raise MockError("Failed", "%s: expected true|false, got '%s'"
+                        % (usage, value))
+
+    def _set_available(self, domain, available):
+        domain.available = available
+        domain.status = "" if available else SIMULATED_UNAVAILABLE_MESSAGE
+        # Available 与 StatusMessage 各发一条独立的 PropertiesChanged
+        self._emit_props(domain.path, IFACE_POLICY, {
+            "Available": GLib.Variant("b", domain.available)})
+        self._emit_props(domain.path, IFACE_POLICY, {
+            "StatusMessage": GLib.Variant("s", domain.status)})
+
+    def _hotplug_add(self, name):
+        # 与 daemon 的 pm_dev_name_valid 同一合法集合：[A-Za-z0-9_]{1,63}
+        #（带 '-' 的名字连对象路径都不合法，必须拒绝）
+        if not name or not DEVICE_NAME_RE.fullmatch(name):
+            raise MockError("Failed", "invalid device name: %s" % name)
+        path = IO_DEV_PREFIX + name
+        if path in self.domains:
+            raise MockError("Failed", "device already exists: %s" % name)
+        self._create_device(name, "", 0, current="none",
+                            default="mq-deadline",
+                            description="simulated block device (hotplug)")
+        self._register_device(IO_DEV_PREFIX + name)
+        self._set_devices()
+        self._log("HOTPLUG add %s" % name)
+
+    def _hotplug_remove(self, name):
+        path = IO_DEV_PREFIX + name
+        if path not in self.domains:
+            raise MockError("Failed", "no such device: %s" % name)
+        self._unregister_object(path)
+        del self.domains[path]
+        self._dev_order.remove(path)
+        self._set_devices()
+        self._log("HOTPLUG remove %s" % name)
+
+    def _set_devices_spec(self, spec):
+        """set-devices <dev>|<model>|<size>|<current>[|<default>],..."""
+        rows = []
+        for chunk in spec.split(","):
+            fields = [field.strip() for field in chunk.split("|")]
+            if len(fields) not in (4, 5) or not fields[0]:
+                raise MockError(
+                    "Failed",
+                    "usage: set-devices "
+                    "<dev>|<model>|<size_bytes>|<current>[|<default>],...")
+            name, model, size, current = fields[:4]
+            # 省略第五段时 DefaultStrategy 取该设备的 current，与原型世界的
+            # 两台设备一致
+            default = fields[4] if len(fields) == 5 else current
+            if not DEVICE_NAME_RE.fullmatch(name):
+                raise MockError("Failed", "invalid device name: %s" % name)
+            try:
+                size_bytes = int(size)
+            except ValueError:
+                raise MockError("Failed",
+                                "set-devices: size of %s must be an integer, "
+                                "got '%s'" % (name, size))
+            rows.append((name, model, size_bytes, current, default))
+        for path in list(self._dev_order):
+            self._unregister_object(path)
+            del self.domains[path]
+        self._dev_order = []
+        for name, model, size_bytes, current, default in rows:
+            if current.startswith("iox_"):
+                # 设备 current 为 iox_* = 写 scx_io 并拉起该全局策略
+                self._set_current(self.domains[IO_PATH], current, [])
+                self._create_device(name, model, size_bytes, current="scx_io",
+                                    default=default)
+            else:
+                self._create_device(name, model, size_bytes, current=current,
+                                    default=default)
+            self._register_device(IO_DEV_PREFIX + name)
+        self._set_devices()
+        self._log("INJECT set-devices %s" % ",".join(r[0] for r in rows))
+
+    def _set_current_poke(self, arg):
+        domain, value = self._two_parts(arg, "set-current <domain> <id>")
+        current = "" if value in ("-",) else value
+        if domain.kind == "device":
+            domain.raw = current
+            self._set_current(domain, domain.effective(), None)
+            self._sync_devices()
+        else:
+            self._set_current(domain, current, [])
+            if domain.kind == "io":
+                self._sync_devices()
+        self._log("INJECT set-current %s <- '%s'"
+                  % (self._short(domain.path), current))
+
+    def _add_domain(self, arg):
+        parts = arg.split("|")
+        if len(parts) != 3:
+            raise MockError("Failed",
+                            "usage: add-domain <kind>|<title>|<id1,id2,...>")
+        kind, title, id_list = [part.strip() for part in parts]
+        if not KIND_RE.fullmatch(kind):
+            raise MockError("Failed", "invalid domain kind: %s" % kind)
+        segment = kind[0].upper() + kind[1:]
+        path = ROOT_PATH + "/" + segment
+        if path in self.domains:
+            raise MockError("Failed", "object already exists: %s" % path)
+        installed = [i.strip() for i in id_list.split(",") if i.strip()]
+        sections = tuple(s for s in CATALOGUE_SECTIONS
+                         if any((s, i) in self.catalogue.meta for i in installed))
+        domain = SimDomain(path, kind, title or kind, "", sections, installed)
+        domain.app = self
+        self.domains[path] = domain
+        self._domain_order.append(path)
+        self._register_domain(path)
+        self._log("INJECT add-domain %s -> %s (%d strategies)"
+                  % (kind, path, len(installed)))
+
+    def _add_strategies(self, arg):
+        parts = arg.split("|", 1)
+        if len(parts) != 2 or not parts[1].strip():
+            raise MockError("Failed",
+                            "usage: add-strategies <domain>|<id1,id2,...>")
+        domain = self._resolve_ref(parts[0].strip())
+        added = []
+        for ident in parts[1].split(","):
+            ident = ident.strip()
+            if ident and ident not in domain.installed:
+                domain.installed.append(ident)
+                added.append(ident)
+        self._log("INJECT add-strategies %s += %s"
+                  % (self._short(domain.path), ",".join(added)))
 
     def dump_state(self):
-        data = {"_devices": list(self._dev_order)}
+        data = {"_devices": list(self._dev_order),
+                "_catalogue": self.catalogue.path}
         for path, domain in self.domains.items():
-            data[path] = domain.props()
+            entry = domain.props()
+            entry["Kind"] = domain.kind
+            entry["Title"] = domain.title
+            entry["Installed"] = domain.strategy_ids()
+            if domain.kind == "device":
+                entry["Model"] = domain.model
+                entry["SizeBytes"] = domain.size
+                entry["RawStrategy"] = domain.raw
+            data[path] = entry
         return json.dumps(data, indent=1, sort_keys=True)
 
     # ------------------------------------------------------------------
@@ -849,40 +1410,72 @@ class MockDaemon(object):
                               GLib.Variant("()", ()))
 
     @staticmethod
+    def _short(path):
+        return path.rsplit("/", 1)[-1]
+
+    @staticmethod
     def _log(msg):
         print("mock-schedmgrd: %s" % msg, file=sys.stderr, flush=True)
 
 
 # ---------------------------------------------------------------------------
-# 总线占有与主循环
+# 策略目录定位、总线接入与主循环
 # ---------------------------------------------------------------------------
 _DAEMON = None  # 防 GC
+_OWNER = None
 
 
-def _owner_flags():
-    return Gio.BusNameOwnerFlags.NONE
+def locate_catalogue():
+    """按 环境变量 → 源码树 ../daemon/strategies.ini → 安装路径 依次查找。"""
+    configured = os.environ.get(STRATEGIES_ENV, "").strip()
+    if configured:
+        if not os.path.isfile(configured):
+            raise CatalogueError("%s=%s does not exist"
+                                 % (STRATEGIES_ENV, configured))
+        return os.path.realpath(configured)
+    here = os.path.dirname(os.path.abspath(__file__))
+    candidates = [os.path.join(here, os.pardir, "daemon", "strategies.ini"),
+                  STRATEGIES_INSTALLED]
+    for candidate in candidates:
+        if os.path.isfile(candidate):
+            return os.path.realpath(candidate)
+    raise CatalogueError(
+        "strategy catalogue not found; set %s, or provide one of: %s"
+        % (STRATEGIES_ENV, ", ".join(os.path.normpath(c) for c in candidates)))
+
+
+def _connect():
+    address = os.environ.get("KLEINIA_SCHEDMGR_ADDRESS", "").strip()
+    if not address:
+        return Gio.bus_get_sync(Gio.BusType.SESSION, None)
+    # 直连指定地址的总线（GUI 的 mock 模式经同一钩子接入）
+    return Gio.DBusConnection.new_for_address_sync(
+        address,
+        Gio.DBusConnectionFlags.AUTHENTICATION_CLIENT
+        | Gio.DBusConnectionFlags.MESSAGE_BUS_CONNECTION,
+        None, None)
 
 
 def main():
+    global _DAEMON, _OWNER
+    try:
+        catalogue = Catalogue(locate_catalogue())
+    except CatalogueError as err:
+        print("mock-schedmgrd: %s" % err, file=sys.stderr, flush=True)
+        return 2
     address = os.environ.get("KLEINIA_SCHEDMGR_ADDRESS", "").strip()
-    if address:
-        # 直连指定地址的总线（GUI 的 mock 模式经同一钩子接入）
-        try:
-            conn = Gio.DBusConnection.new_for_address_sync(
-                address,
-                Gio.DBusConnectionFlags.AUTHENTICATION_CLIENT
-                | Gio.DBusConnectionFlags.MESSAGE_BUS_CONNECTION,
-                None, None)
-        except GLib.Error as err:
-            print("mock-schedmgrd: cannot connect to %s: %s"
-                  % (address, err.message), file=sys.stderr, flush=True)
-            return 1
-        owner_id = Gio.bus_own_name_on_connection(
-            conn, BUS_NAME, _owner_flags(), _on_bus_acquired, _on_name_lost)
-    else:
-        owner_id = Gio.bus_own_name(
-            Gio.BusType.SESSION, BUS_NAME, _owner_flags(),
-            _on_bus_acquired, _on_name_acquired, _on_name_lost)
+    try:
+        conn = _connect()
+    except GLib.Error as err:
+        print("mock-schedmgrd: cannot connect to %s: %s"
+              % (address or "the session bus", err.message),
+              file=sys.stderr, flush=True)
+        return 1
+    owner = BusOwner(conn)
+    _DAEMON = MockDaemon(conn, catalogue, owner)
+    owner.daemon = _DAEMON
+    _OWNER = owner
+    owner.own()
     loop = GLib.MainLoop()
     GLib.unix_signal_add(GLib.PRIORITY_DEFAULT, os_signal.SIGTERM,
                          lambda *_: loop.quit())
@@ -891,25 +1484,8 @@ def main():
     try:
         loop.run()
     finally:
-        Gio.bus_unown_name(owner_id)
+        owner.release()
     return 0
-
-
-def _on_bus_acquired(conn, name):
-    global _DAEMON
-    _DAEMON = MockDaemon(conn)
-    print("mock-schedmgrd: objects registered", file=sys.stderr, flush=True)
-
-
-def _on_name_acquired(conn, name):
-    print("mock-schedmgrd: ready on the bus as %s (backend=sim)" % name,
-          file=sys.stderr, flush=True)
-
-
-def _on_name_lost(conn, name):
-    print("mock-schedmgrd: lost/failed to acquire %s — another instance "
-          "running?" % name, file=sys.stderr, flush=True)
-    raise SystemExit(1)
 
 
 if __name__ == "__main__":
