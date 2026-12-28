@@ -31,7 +31,11 @@ build:
 #                         indicator-test additionally needs the Mutter
 #                         typelib — run.sh discovers it in the standard
 #                         mutter library dirs and fails hard when absent)
+#   tests/client-sim.py   schedmgr-client contract against the sim daemon
+#                         (needs the just-built daemon)
 #   gen-translations.py --check   translation completeness for all domains
+#   tests/ui-lint.py      static scan of the GUI sources for colour, font
+#                         size, spacing and deprecated-widget violations
 #   app/uitest.py x2      GUI regression in C and zh_CN locales (needs GTK4,
 #                         libadwaita and Xvfb; .mo files are not in git, so
 #                         they are regenerated before the check)
@@ -41,10 +45,22 @@ test: build
 	python3 tests/daemon-contract.py
 	bash tests/system-idle.sh
 	bash extension/test/run.sh
+	python3 tests/client-sim.py
 	cd app && python3 locale/gen-translations.py
 	cd app && python3 locale/gen-translations.py --check
+	python3 tests/ui-lint.py
 	cd app && GDK_BACKEND=x11 LANG=C.UTF-8 xvfb-run -a python3 -I uitest.py
 	cd app && GDK_BACKEND=x11 LANG=zh_CN.UTF-8 xvfb-run -a python3 -I uitest.py
+
+# Export window screenshots plus widget geometry for review and diffing:
+# build-out/snapshots/zh_CN/<theme>/<page>.<state>.{png,json} for every page
+# and state in light + dark, and the same in C light under snapshots/C/.
+# Needs GTK4, libadwaita and Xvfb; resource pages absent from the tree are
+# recorded as skipped.
+snapshots: build
+	rm -rf build-out/snapshots
+	cd app && GDK_BACKEND=x11 LANG=zh_CN.UTF-8 xvfb-run -a -s "-screen 0 1920x1080x24" python3 -I uisnap.py --all --theme both --out ../build-out/snapshots/zh_CN
+	cd app && GDK_BACKEND=x11 LANG=C.UTF-8 xvfb-run -a -s "-screen 0 1920x1080x24" python3 -I uisnap.py --all --out ../build-out/snapshots/C
 
 # Package the daemon + GNOME app + shell extension into an RPM.
 # packaging/install-destdir.sh stages the full tree under ./build-out/stage/

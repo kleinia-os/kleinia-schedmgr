@@ -132,12 +132,13 @@ fi
 app_dst="$(dst "$PREFIX/share/kleinia-schedmgr")"
 mkdir -p "$app_dst"
 [ -f "$app_src/main.py" ] || die "app/main.py not found"
-# every app module ships; the mock daemon and the UI test harness stay
-# dev-only tools
+# every app module ships; the mock daemon, the UI test harness and the
+# snapshot exporter stay dev-only tools
 for f in "$app_src"/*.py; do
     b="$(basename "$f")"
     [ "$b" = "mock-schedmgrd.py" ] && continue
     [ "$b" = "uitest.py" ] && continue
+    [ "$b" = "uisnap.py" ] && continue
     install -m 0644 "$f" "$app_dst/$b"
 done
 # the interface is split into packages; each ships its modules only

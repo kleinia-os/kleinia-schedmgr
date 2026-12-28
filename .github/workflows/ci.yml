@@ -48,6 +48,14 @@ jobs:
         run: just build
       - name: just test
         run: just test
+      - name: UI snapshots
+        run: just snapshots
+      - name: Upload UI snapshots
+        uses: actions/upload-artifact@v4
+        with:
+          name: ui-snapshots
+          path: build-out/snapshots
+          if-no-files-found: error
       - name: just package
         run: just package
       - name: Build RPM-carrier OCI artifact image
