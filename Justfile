@@ -49,8 +49,8 @@ test: build
 	cd app && python3 locale/gen-translations.py
 	cd app && python3 locale/gen-translations.py --check
 	python3 tests/ui-lint.py
-	cd app && GDK_BACKEND=x11 LANG=C.UTF-8 xvfb-run -a python3 -I uitest.py
-	cd app && GDK_BACKEND=x11 LANG=zh_CN.UTF-8 xvfb-run -a python3 -I uitest.py
+	cd app && GDK_BACKEND=x11 LANG=C.UTF-8 xvfb-run -a -s "-screen 0 1920x1080x24 -dpi 96" python3 -I uitest.py
+	cd app && GDK_BACKEND=x11 LANG=zh_CN.UTF-8 xvfb-run -a -s "-screen 0 1920x1080x24 -dpi 96" python3 -I uitest.py
 
 # Export window screenshots plus widget geometry for review and diffing:
 # build-out/snapshots/zh_CN/<theme>/<page>.<state>.{png,json} for every page

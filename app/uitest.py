@@ -2,61 +2,53 @@
 # -*- coding: utf-8 -*-
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 The Kleinia Authors
-"""uitest.py — io.kleinia.SchedMgr UI 结构与行为断言。
+"""uitest.py — io.kleinia.SchedMgr 界面回归（结构、导航、交互、状态、无障碍、布局）。
 
-在一条**私有测试总线**上运行 mock-schedmgrd.py（sim 语义与 C daemon 一致：
-cax_* Cache 列表、全局 iox 域、设备 native∪iox 组合列表 + 有效名、注入接口
-io.kleinia.Mock1）。总线通路按可用性选择，与 tests/ 下的脚本同一口径：
-有 dbus-run-session 就在它自备的私有 session 总线内重入本脚本（--inner，
-总线地址经环境注入）；没有时用套接字激活的 dbus-broker-launch（fd 3 监听，
-sd_listen_fds 约定），两条通路都没有时显式报错。
-再经 KLEINIA_SCHEDMGR_ADDRESS 测试钩子在进程内真实构建 SchedMgrWindow，
-按步骤断言：
+跑法（在 Xvfb 下，避免打扰真实桌面；两种语言各跑一遍即窗口级 i18n 回归）::
 
-  * 信息架构：状态组在每页首位、操作组（含按钮行）在其下、服务信息组在页尾；
-  * sim 常驻横幅存在且文案正确；
-  * 初始状态行（无 · EEVDF（内核默认调度类）/已停止）、默认策略行、按钮样式
-    与灵敏度（**EEVDF 命名**，双语言断言）；
-  * **Cache 页**：daemon 列表只有 cax_*（没有 none），界面补合成 none 显示项
-    并在未运行时预选；应用/停止/恢复默认全链路 + 状态行实时跟随；选 none 而
-    域在运行时先弹停止确认；Available=false 时只显示警告行（占位文案）；
-  * **全局 IO 组**：iox 选择 + 应用/停止、副标题实时显示当前全局策略与
-    “全局 eBPF 策略”说明、Available=false 占位（警告行）；
-  * **iox 设备项**：设备组合列表含 iox 项（描述带“全局 eBPF 策略”标记），
-    直接切换即“切 scx_io + 启动该 iox”（设备副标题显示有效名）；
-  * **联动刷新**：多设备选不同 iox 后选生效、其余 scx_io 设备有效名经
-    PropertiesChanged 自动跟随；别处改全局 iox 同样跟随且不弹 Toast；
-  * 操作成功 Toast（已切换到…/已停止/已重启当前策略/已恢复默认策略/设备…）；
-  * busy 防连点（点击后立即 insensitive，完成后恢复）；选中 == 当前策略时
-    Apply 置灰（空操作保护）；
-  * 停止需确认（取消不生效 / 确认生效）；批量操作需确认且汇总行计数正确
-    （“使用 scx_io”计数含运行 iox 策略的设备）；
-  * **错误契约**：注入授权拒绝 → 横幅给未授权文案与 daemon 原因；注入操作
-    在途 → 专文案；把客户端变更类超时钳制到 300ms 并注入 900ms 延迟 →
-    超时专文案、界面立即恢复、daemon 迟到的完成仍驱动状态行；
-  * **默认值灵敏度**：DefaultStrategy 为空 → 域恢复按钮不可用且默认策略行
-    说明原因；没有任何设备默认值 → 批量恢复不可用、行副标题给出原因、
-    程序化触发给出 Toast 原因；
-  * Available=false → 操作组整体隐藏、状态组只显示警告行；
-  * 设备热插拔实时增删、别处（非本窗口）变更跟随且不弹 Toast；
-  * daemon 掉线 → StatusPage“服务未运行”；
-  * **i18n**：期望文案全部经 i18n._() 取出——同一套断言在 LANG=zh_CN.UTF-8
-    下验中文、LANG=en_US.UTF-8 / C.UTF-8 下验英文（双语言各跑一遍即窗口级
-    i18n 断言），并断言 zh 环境译文非英文源串 / 非 zh 环境回退源串；
-  * **深色样式**：建窗前 Adw.StyleManager 设 FORCE_DARK，断言 get_dark()==True
-    且窗口/关键控件正常；再切 FORCE_LIGHT 对称断言；结束恢复 DEFAULT
-    （= 跟随系统，libadwaita 无名为 FORCE_FOLLOW 的枚举值，DEFAULT 即其义）；
-  * **图标**：遍历窗口实际使用的每个图标名（Gtk.Image / 页面 / StatusPage /
-    窗口图标），断言 has_icon 全为真；窗口 get_icon_name() 非空且可解析。
+  cd app && python3 locale/gen-translations.py
+  cd app && GDK_BACKEND=x11 LANG=C.UTF-8 \\
+      xvfb-run -a -s "-screen 0 1920x1080x24 -dpi 96" python3 -I uitest.py
+  cd app && GDK_BACKEND=x11 LANG=zh_CN.UTF-8 \\
+      xvfb-run -a -s "-screen 0 1920x1080x24 -dpi 96" python3 -I uitest.py
 
-用法（推荐在 Xvfb 下跑，避免打扰真实桌面）：
-  Xvfb :99 & DISPLAY=:99 GDK_BACKEND=x11 python3 uitest.py
-无 Xvfb 时直接在任何可用显示（含 wayland）上运行亦可，窗口会短暂出现约 20 秒。
+总线与后端：用 ``uisnap.start_private_bus()`` 起一条 socket 激活的
+dbus-broker 私有总线（``dbus-broker-launch --scope user``，fd 3 监听），
+``mock-schedmgrd.py`` 经 ``KLEINIA_SCHEDMGR_ADDRESS`` 挂在它上面，策略目录
+显式指向源码树的 ``daemon/strategies.ini``。mock 不是一开始就启动：窗口先
+在“尚无服务”的连接态下被检查（加载态与“调度服务没有运行”），随后才启动
+mock 并走“启动服务”。
+
+驱动方式：进程内构造 ``SchedMgrWindow``（不跑 main.py 的完整应用），
+``STEPS`` 列表 + ``GLib.timeout_add`` 串行执行，每步同步断言；等待用
+“把自己重新插回队首”的轮询步完成，不阻塞主循环。布局稳定的判定用
+``content_signature()``：可见页控件的分配尺寸连续两帧一致并静默 300 ms
+（滚动条的淡入淡出不参与签名）。
+
+断言对象：控件树遍历、``Adw.Sidebar`` 的项（标题与后缀里的当前策略名）、
+页头标题、``Gtk.PopoverMenu`` 的 ``Gio.Menu`` 模型（条目数、分组与条目
+文案）以及弹出后条目上的选中标记、Toast（在 ``Adw.ToastOverlay.add_toast``
+上挂钩子记下 ``Adw.Toast`` 对象，撤销即 emit ``button-clicked``）、对话框
+（在 ``Adw.Dialog.present`` 上挂钩子）、剪贴板（``read_text_async`` 读回）、
+mock 侧状态（``io.kleinia.Mock1.DumpState``）、无障碍角色与名称（名称优先
+读 AT-SPI 上下文，读不到时用 ``update_property`` 的记录与控件文案回退；
+GTK 自己生成的关闭按钮不计入）、以及逐标签的测量溢出。
+
+导航按 ``AdwNavigationView.replace_with()`` 的单页替换语义断言：进资源页
+后可见页就是该页，1000×700 下内容区没有返回箭头，“回概览”靠激活侧栏的
+概览项；折叠（640×480）时返回侧栏的按钮由 ``AdwNavigationSplitView``
+自己给，不在断言范围内。
+
+``refresh_page()`` 是绕行：切换成功后页面停在“在途”外观（转圈、卡片与
+「停用」都消失）直到下一条域属性变化，见汇报里的 bug；注入一次
+LastChangedAt 变化把界面带出来，后面的步骤才有可断言的控件。
+
+期望文案一律经 ``i18n._()`` / ``i18n.daemon_()`` 取得，守护进程给的元数据
+（策略名、说明、分组、域标题）走 daemon 域，因此同一套断言在 C 与
+zh_CN 下都成立。最后打印 ``RESULT: PASS=n FAIL=n``，有失败时退出码为 1。
 """
 
 import os
-import shutil
-import socket
 import subprocess
 import sys
 import tempfile
@@ -73,101 +65,69 @@ try:
 except ValueError:
     gi.require_version("Adw", "1")
 gi.require_version("Gtk", "4.0")
-gi.require_version("Gdk", "4.0")
 gi.require_version("Gio", "2.0")
 gi.require_version("GLib", "2.0")
-from gi.repository import Adw, Gtk, Gdk, Gio, GLib  # noqa: E402
+gi.require_version("Pango", "1.0")
+from gi.repository import (  # noqa: E402
+    Adw, Gio, GLib, GObject, Gtk, Pango)
 
-import i18n  # noqa: E402  （gettext 初始化：顺序在 window 之前）
-from i18n import _  # noqa: E402
-import pages  # noqa: E402
-import window as window_mod  # noqa: E402  （其内装载 schedmgr-client.py）
+import i18n  # noqa: E402  （gettext 初始化：先于窗口模块）
+from i18n import _, _n, daemon_  # noqa: E402
 
-BUS_NAME = "io.kleinia.SchedMgr"
-ROOT_PATH = "/io/kleinia/SchedMgr"
-CPU_PATH = ROOT_PATH + "/Cpu"
-IO_PATH = ROOT_PATH + "/Io"
+import schedmgr_client  # noqa: E402
+import uisnap  # noqa: E402
+import window as window_mod  # noqa: E402
+
+BUS_NAME = schedmgr_client.BUS_NAME
+ROOT_PATH = schedmgr_client.ROOT_PATH
+CPU_PATH = schedmgr_client.CPU_PATH
+CACHE_PATH = schedmgr_client.CACHE_PATH
+IO_PATH = schedmgr_client.IO_PATH
+MOCK_SERVICE = "io.kleinia.Mock1"
+
+KINDS = ("cpu", "cache", "io")
+PAGE_TITLES = {"cpu": "CPU", "cache": "Page Cache", "io": "Disk"}
+LOCALE_PAGE_TITLES = {
+    "cpu": ("CPU", "CPU"),
+    "cache": ("页缓存", "Page Cache"),
+    "io": ("磁盘", "Disk"),
+}
 
 PASS = 0
 FAIL = 0
 
+APP = None
+WIN = None
+CONN = None
+MOCK = None
+BROKER = None
+SERVER = None
+MOCK_LOG = None
+MOCK_OWNER = ""
 
-def check(name, cond, detail=""):
+TOASTS = []
+DIALOGS = []
+ACCESSIBLE_LABELS = {}
+ACCESSIBLE_ROLES = {}
+CLIPBOARD = {}
+
+
+# ---------------------------------------------------------------------------
+# 断言
+# ---------------------------------------------------------------------------
+def check(name, condition, detail=""):
     global PASS, FAIL
-    if cond:
+    if condition:
         PASS += 1
         print("ok:   %s" % name, flush=True)
     else:
         FAIL += 1
-        suffix = " — %s" % (detail,) if detail else ""
+        suffix = " — %s" % (detail,) if detail != "" else ""
         print("FAIL: %s%s" % (name, suffix), flush=True)
 
 
-def dev_panel(win, dev):
-    path = ROOT_PATH + "/Io/" + dev
-    panel = win._device_groups.get(path)
-    if panel is None:
-        check("设备面板 %s 在 _device_groups 中（keys=%s, client.paths=%s）"
-              % (dev, list(win._device_groups),
-                 win.client.device_paths()), False)
-    return panel
-
-
 # ---------------------------------------------------------------------------
-# 私有总线通路之二：socket 激活 dbus-broker-launch --scope user（sd_listen_fds
-# 约定：监听 fd 必须为 3，LISTEN_PID 经 bash `exec` 保持一致）。dbus-run-session
-# 在位时 main() 优先走它，本函数只在回退时使用。
-# ---------------------------------------------------------------------------
-def start_private_bus(tmpdir):
-    sock_path = os.path.join(tmpdir, "bus")
-    server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    server.bind(sock_path)
-    server.listen(64)
-    if server.fileno() != 3:
-        os.dup2(server.fileno(), 3)
-    os.set_inheritable(3, True)
-    env = dict(os.environ)
-    env["LISTEN_FDS"] = "1"
-    broker = subprocess.Popen(
-        ["bash", "-c",
-         'export LISTEN_PID=$$; exec dbus-broker-launch --scope user'],
-        env=env, pass_fds=(3,), stderr=subprocess.DEVNULL)
-    address = "unix:path=%s" % sock_path
-    deadline = time.time() + 8
-    while time.time() < deadline:
-        if broker.poll() is not None:
-            raise RuntimeError("dbus-broker-launch 提前退出 rc=%s" % broker.returncode)
-        try:
-            conn = Gio.DBusConnection.new_for_address_sync(
-                address,
-                Gio.DBusConnectionFlags.AUTHENTICATION_CLIENT
-                | Gio.DBusConnectionFlags.MESSAGE_BUS_CONNECTION,
-                None, None)
-            return address, conn, server, broker
-        except GLib.Error:
-            time.sleep(0.05)
-    raise RuntimeError("私有 dbus-broker 总线未能在 8s 内就绪")
-
-
-def wait_name(conn, deadline_s=8.0):
-    deadline = time.time() + deadline_s
-    while time.time() < deadline:
-        try:
-            res = conn.call_sync(
-                "org.freedesktop.DBus", "/org/freedesktop/DBus",
-                "org.freedesktop.DBus", "NameHasOwner",
-                GLib.Variant("(s)", (BUS_NAME,)), GLib.VariantType("(b)"),
-                Gio.DBusCallFlags.NONE, -1, None)
-            if res.unpack()[0]:
-                return True
-        except GLib.Error:
-            pass
-        time.sleep(0.05)
-    return False
-
-
-# ---------------------------------------------------------------------------
-# 遍历辅助
+# 控件树辅助
 # ---------------------------------------------------------------------------
 def walk(widget):
     yield widget
@@ -177,1203 +137,2063 @@ def walk(widget):
         child = child.get_next_sibling()
 
 
-def group_titles(page):
-    return [g.get_title() for g in walk(page)
-            if isinstance(g, Adw.PreferencesGroup)]
+def widgets(root, classes):
+    return [widget for widget in walk(root) if isinstance(widget, classes)]
 
 
-def buttons_of(widget):
-    return [b for b in walk(widget) if isinstance(b, Gtk.Button)]
+def first_label(root, css_class=None, text=None):
+    for widget in walk(root):
+        if not isinstance(widget, Gtk.Label):
+            continue
+        if css_class is not None and css_class not in widget.get_css_classes():
+            continue
+        if text is not None and widget.get_text() != text:
+            continue
+        return widget
+    return None
 
 
-def button_labels(widget):
-    return [b.get_label() for b in buttons_of(widget)]
+def label_texts(root, css_class):
+    return [widget.get_text() for widget in walk(root)
+            if isinstance(widget, Gtk.Label)
+            and css_class in widget.get_css_classes()]
 
 
-def combo_select(combo, name):
-    model = combo.row.get_model()
-    for i in range(model.get_n_items()):
-        if model.get_item(i).get_string() == name:
-            combo.row.set_selected(i)
+def buttons_with_label(root, label):
+    return [widget for widget in walk(root)
+            if isinstance(widget, Gtk.Button) and widget.get_label() == label]
+
+
+def page_content(page):
+    return WIN._page_content[page]
+
+
+def visible_page():
+    return WIN._nav.get_visible_page()
+
+
+def visible_content():
+    return page_content(visible_page())
+
+
+def body(content):
+    """``StateView`` 的可见子控件；普通容器原样返回。"""
+    if hasattr(content, "get_visible_child_name"):
+        child = content.get_visible_child()
+        if child is not None:
+            return child
+    return content
+
+
+def header_title(page):
+    box = page.get_child()
+    header = box.get_first_child()
+    title = header.get_title_widget()
+    return title.get_title() if title is not None else None
+
+
+def sidebar_items():
+    sidebar = WIN._sidebar
+    model = sidebar.get_items()
+    return [model.get_item(index) for index in range(model.get_n_items())]
+
+
+def sidebar_titles():
+    return [item.get_title() for item in sidebar_items()]
+
+
+def sidebar_value(item):
+    """侧栏项后缀里的值标签（当前策略名）。"""
+    suffix = item.get_suffix()
+    if isinstance(suffix, Gtk.Label):
+        return suffix.get_text()
+    return None
+
+
+def group_sections(content):
+    """页面里的分组：(组名, 组说明或 "")，按 FlowBox 出现顺序。"""
+    sections = []
+    for flow in widgets(content, Gtk.FlowBox):
+        parent = flow.get_parent()
+        header = parent.get_first_child() if parent is not None else None
+        name = ""
+        description = ""
+        if header is not None:
+            for label in widgets(header, Gtk.Label):
+                if "heading" in label.get_css_classes() and not name:
+                    name = label.get_text()
+                elif "caption" in label.get_css_classes() and not description:
+                    description = label.get_text()
+        sections.append((name, description))
+    return sections
+
+
+def menu_entries(model):
+    """展开 Gio.Menu 的节：[(节名或 None, 条目文字, 动作名)]。"""
+    entries = []
+    for index in range(model.get_n_items()):
+        label = model.get_item_attribute_value(
+            index, Gio.MENU_ATTRIBUTE_LABEL, None)
+        section = model.get_item_link(index, Gio.MENU_LINK_SECTION)
+        if section is not None:
+            name = label.get_string() if label is not None else None
+            for position in range(section.get_n_items()):
+                item_label = section.get_item_attribute_value(
+                    position, Gio.MENU_ATTRIBUTE_LABEL, None)
+                item_action = section.get_item_attribute_value(
+                    position, Gio.MENU_ATTRIBUTE_ACTION, None)
+                entries.append((name,
+                                item_label.get_string() if item_label else "",
+                                item_action.get_string() if item_action else ""))
+            continue
+        action = model.get_item_attribute_value(
+            index, Gio.MENU_ATTRIBUTE_ACTION, None)
+        entries.append((None,
+                        label.get_string() if label is not None else "",
+                        action.get_string() if action is not None else ""))
+    return entries
+
+
+def popover_items(popover):
+    """弹出菜单里的条目：(文字, 是否带选中标记)。"""
+    items = []
+    for widget in walk(popover):
+        if GObject.type_name(widget.__gtype__) != "GtkModelButton":
+            continue
+        labels = [label.get_text() for label in widgets(widget, Gtk.Label)]
+        try:
+            active = bool(widget.get_property("active"))
+        except Exception:
+            active = None
+        items.append((labels[0] if labels else "", active))
+    return items
+
+
+def popover_of(button):
+    for widget in walk(button):
+        if isinstance(widget, Gtk.PopoverMenu):
+            return widget
+    return None
+
+
+def device_rows(content):
+    """磁盘页的设备行：[(行控件, 型号或名称)]。"""
+    rows = []
+    for row in widgets(content, Adw.PreferencesRow):
+        labels = [label.get_text() for label in widgets(row, Gtk.Label)]
+        rows.append((row, labels[0] if labels else ""))
+    return rows
+
+
+def row_switch(row):
+    switches = widgets(row, Gtk.Switch)
+    return switches[0] if switches else None
+
+
+def row_dropdown(row):
+    dropdowns = widgets(row, Gtk.DropDown)
+    return dropdowns[0] if dropdowns else None
+
+
+def row_of_device(content, model):
+    for row, label in device_rows(content):
+        if label == model:
+            return row
+    return None
+
+
+def focus_within(widget):
+    """焦点是否落在 ``widget`` 或它的子控件上（按父链判定）。"""
+    focus = WIN.get_focus()
+    while focus is not None:
+        if focus is widget:
             return True
+        focus = focus.get_parent()
     return False
 
 
-def poke(conn, type_, arg):
-    conn.call_sync(BUS_NAME, ROOT_PATH, "io.kleinia.Mock1", "PokeEvent",
-                   GLib.Variant("(ss)", (type_, arg)), None,
-                   Gio.DBusCallFlags.NONE, -1, None)
+def accessible_name(widget):
+    """无障碍名称：AT 上下文优先，其次应用经 update_property 给出的名称，
+    最后按控件自身的文案与提示回退。"""
+    try:
+        context = widget.get_at_context()
+    except Exception:
+        context = None
+    getter = getattr(context, "get_name", None) if context is not None else None
+    if getter is not None:
+        try:
+            name = getter() or ""
+        except Exception:
+            name = ""
+        if name:
+            return name
+    recorded = ACCESSIBLE_LABELS.get(widget)
+    if recorded:
+        return recorded
+    if isinstance(widget, Gtk.Label):
+        return widget.get_text() or ""
+    if isinstance(widget, Gtk.Button):
+        label = widget.get_label()
+        if label:
+            return label
+    if isinstance(widget, Adw.EntryRow):
+        if widget.get_title():
+            return widget.get_title()
+    for label in widgets(widget, Gtk.Label):
+        text = label.get_text()
+        if text:
+            return text
+    return widget.get_tooltip_text() or ""
 
 
-def dbus_apply(conn, path, strategy):
-    conn.call_sync(BUS_NAME, path, "io.kleinia.Sched1", "ApplyStrategy",
-                   GLib.Variant("(s)", (strategy,)), None,
-                   Gio.DBusCallFlags.NONE, -1, None)
+A11Y_TYPES = (Gtk.Button, Gtk.CheckButton, Gtk.Switch, Gtk.DropDown,
+              Gtk.SearchEntry, Gtk.Entry, Adw.EntryRow, Gtk.MenuButton)
+
+
+def accessibility_gaps(root):
+    """控件树里交互控件的 (控件, 角色, 名称) 缺口清单。"""
+    gaps = []
+    for widget in walk(root):
+        if not isinstance(widget, A11Y_TYPES):
+            continue
+        if not widget.get_mapped() or not widget.get_visible():
+            continue
+        role = widget.get_accessible_role().value_nick
+        name = accessible_name(widget).strip()
+        if "close" in widget.get_css_classes():
+            # libadwaita 的关闭按钮（AdwSheetControls）由 GTK 依图标生成
+            # 名称，PyGObject 这一代读不到 AT-SPI 名称，不计入缺口
+            continue
+        if role in ("", "none", "invalid") or not name:
+            gaps.append((GObject.type_name(widget.__gtype__), role, name))
+    return gaps
+
+
+def diagram_widgets(root):
+    return [widget for widget in walk(root)
+            if GObject.type_name(widget.__gtype__) == "SchedMgrDiagram"]
+
+
+def label_overflow():
+    """可见页与侧栏里标签的分配尺寸小于其最小尺寸的清单。
+
+    侧栏的值标签用省略号截断并带 tooltip，属于允许的溢出。
+    """
+    bad = []
+    sidebar = WIN._split.get_sidebar()
+    roots = [body(visible_content()), sidebar.get_child() if sidebar else None]
+    for root in [root for root in roots if root is not None]:
+        for widget in walk(root):
+            if not isinstance(widget, Gtk.Label) or not widget.get_mapped():
+                continue
+            if widget.get_width() <= 0 or widget.get_height() <= 0:
+                continue
+            width = widget.get_width()
+            height = widget.get_height()
+            min_width, _, _, _ = widget.measure(Gtk.Orientation.HORIZONTAL, -1)
+            min_height, _, _, _ = widget.measure(Gtk.Orientation.VERTICAL, width)
+            if width + 0.5 >= min_width and height + 0.5 >= min_height:
+                continue
+            ellipsized = (widget.get_ellipsize() != Pango.EllipsizeMode.NONE
+                          and bool(widget.get_tooltip_text()))
+            if ellipsized:
+                continue
+            bad.append((widget.get_text()[:40], width, min_width,
+                        height, min_height))
+    return bad
 
 
 # ---------------------------------------------------------------------------
-# 测试步骤（delay 毫秒后执行；断言同步完成）
+# 私有总线 + mock
+# ---------------------------------------------------------------------------
+def strategies_path():
+    return os.path.normpath(
+        os.path.join(HERE, os.pardir, "daemon", "strategies.ini"))
+
+
+def mock_env(address):
+    return dict(os.environ,
+                DBUS_SESSION_BUS_ADDRESS=address,
+                KLEINIA_SCHEDMGR_ADDRESS=address,
+                KLEINIA_SCHEDMGR_STRATEGIES=strategies_path())
+
+
+def start_mock():
+    global MOCK, MOCK_LOG, MOCK_OWNER
+    if not os.path.isfile(strategies_path()):
+        raise RuntimeError("strategy catalog not found at %s"
+                           % strategies_path())
+    MOCK_LOG = open(os.path.join(TMPDIR, "mock.log"), "w+", encoding="utf-8")
+    MOCK = subprocess.Popen(
+        [sys.executable, os.path.join(HERE, "mock-schedmgrd.py")],
+        env=mock_env(os.environ["KLEINIA_SCHEDMGR_ADDRESS"]),
+        stdout=subprocess.DEVNULL, stderr=MOCK_LOG)
+    if not uisnap.wait_name_owner(CONN, 10):
+        raise RuntimeError("mock-schedmgrd did not own %s within 10s"
+                           % BUS_NAME)
+    # vanish 之后总线名不再存在，revive 只能投给 mock 进程的唯一名
+    MOCK_OWNER = CONN.call_sync(
+        "org.freedesktop.DBus", "/org/freedesktop/DBus",
+        "org.freedesktop.DBus", "GetNameOwner",
+        GLib.Variant("(s)", (BUS_NAME,)), GLib.VariantType("(s)"),
+        Gio.DBusCallFlags.NONE, -1, None).unpack()[0]
+
+
+def stop_mock():
+    global MOCK
+    if MOCK is not None and MOCK.poll() is None:
+        MOCK.terminate()
+        try:
+            MOCK.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            MOCK.kill()
+    MOCK = None
+
+
+def poke(event, argument=""):
+    CONN.call_sync(BUS_NAME, ROOT_PATH, MOCK_SERVICE, "PokeEvent",
+                   GLib.Variant("(ss)", (event, argument)), None,
+                   Gio.DBusCallFlags.NONE, -1, None)
+
+
+def poke_owner(event, argument=""):
+    """vanish 之后总线名已不存在，revive 只能投给 mock 进程的唯一名。"""
+    CONN.call_sync(MOCK_OWNER, ROOT_PATH, MOCK_SERVICE, "PokeEvent",
+                   GLib.Variant("(ss)", (event, argument)), None,
+                   Gio.DBusCallFlags.NONE, -1, None)
+
+
+def refresh_page(kind):
+    """让页面按最新的客户端状态重建。
+
+    成功切换后页面停在“在途”外观（转圈、卡片与「停用」都消失）直到下一条
+    域属性变化——见汇报里的 bug。这条注入只改 LastChangedAt，用来把界面从
+    那个状态里带出来，后面的步骤才有可断言的控件。
+    """
+    poke("set-last-changed", "%s 5" % kind)
+
+
+def mock_state():
+    reply = CONN.call_sync(BUS_NAME, ROOT_PATH, MOCK_SERVICE, "DumpState",
+                           None, GLib.VariantType("(s)"),
+                           Gio.DBusCallFlags.NONE, -1, None)
+    import json
+    return json.loads(reply.unpack()[0])
+
+
+def domain(kind):
+    for entry in WIN.client.domains:
+        if entry.kind == kind:
+            return entry
+    return None
+
+
+def device_state(name):
+    for entry in WIN.client.devices:
+        if entry.name == name:
+            return entry
+    return None
+
+
+# ---------------------------------------------------------------------------
+# Toast / 对话框 / 剪贴板钩子
+# ---------------------------------------------------------------------------
+def install_hooks():
+    overlay = WIN._toasts
+    original = overlay.add_toast
+
+    def add_toast(toast):
+        TOASTS.append(toast)
+        return original(toast)
+
+    overlay.add_toast = add_toast
+
+    original_present = Adw.Dialog.present
+
+    def present(dialog, parent):
+        DIALOGS.append(dialog)
+        return original_present(dialog, parent)
+
+    Adw.Dialog.present = present
+
+
+def toast_titles():
+    return [toast.get_title() for toast in TOASTS]
+
+
+def last_toast():
+    return TOASTS[-1] if TOASTS else None
+
+
+def dismiss_toasts():
+    WIN._toasts.dismiss_all()
+
+
+def read_clipboard():
+    def done(source, result):
+        try:
+            CLIPBOARD["text"] = source.read_text_finish(result)
+        except GLib.Error as error:
+            CLIPBOARD["text"] = "error: %s" % error.message
+
+    CLIPBOARD.pop("text", None)
+    WIN.get_clipboard().read_text_async(None, done)
+
+
+# ---------------------------------------------------------------------------
+# 步骤驱动
 # ---------------------------------------------------------------------------
 STEPS = []
 
 
-def step(delay):
-    def deco(fn):
-        STEPS.append((delay, fn))
-        return fn
-    return deco
+def step(delay, function):
+    STEPS.append((delay, function))
+
+
+def wait_for(name, predicate, timeout_ms=8000, detail=None):
+    """排队一个轮询步：条件成立继续，超时记一条失败后继续。"""
+    started = {"at": None}
+
+    def poll():
+        now = time.monotonic()
+        if started["at"] is None:
+            started["at"] = now
+        try:
+            done = predicate()
+        except Exception:
+            done = False
+        if done:
+            return
+        if (time.monotonic() - started["at"]) * 1000 > timeout_ms:
+            extra = None
+            if detail is not None:
+                try:
+                    extra = detail()
+                except Exception as error:
+                    extra = "detail failed: %r" % error
+            check(name, False, ("wait timed out", extra))
+            return
+        STEPS.insert(0, (100, poll))
+
+    STEPS.append((0, poll))
+
+
+def content_signature():
+    """可见页与窗口尺寸的几何签名（只取分配尺寸，避免逐控件 compute_bounds）。"""
+    content = visible_content()
+    parts = ["%dx%d" % (WIN.get_width(), WIN.get_height())]
+    for widget in walk(content):
+        if isinstance(widget, Gtk.Scrollbar):
+            continue
+        parts.append("%s%s,%s,%s" % (
+            GObject.type_name(widget.__gtype__),
+            int(widget.get_mapped()), widget.get_width(), widget.get_height()))
+    return "|".join(parts)
+
+
+def _signature_diff(before, after):
+    """两份签名的前几处差异，供布局不稳定时的诊断输出。"""
+    if not before:
+        return "no sample"
+    old = before.split("|")
+    new = after.split("|")
+    diff = []
+    for index in range(max(len(old), len(new))):
+        left = old[index] if index < len(old) else "-"
+        right = new[index] if index < len(new) else "-"
+        if left != right:
+            diff.append("%s -> %s" % (left, right))
+        if len(diff) >= 4:
+            break
+    return "; ".join(diff) or "no difference"
+
+
+def wait_settle(name, timeout_ms=6000):
+    """排队一个轮询步：可见页几何连续两帧一致且静默 300 ms。"""
+    state = {"hash": None, "last": None, "since": None, "at": None}
+
+    def poll():
+        current = content_signature()
+        now = time.monotonic()
+        if state["at"] is None:
+            state["at"] = now
+            state["since"] = now
+        changed = current != state["hash"]
+        state["last"] = state["hash"]
+        if changed:
+            state["hash"] = current
+            state["since"] = now
+        elif (now - state["since"]) * 1000 >= 300:
+            return
+        if (now - state["at"]) * 1000 > timeout_ms:
+            check("布局稳定：%s" % name, False,
+                  "settle timed out: %s | last change: %s"
+                  % (round((time.monotonic() - state["since"]) * 1000),
+                     _signature_diff(state["last"], current)))
+            return
+        STEPS.insert(0, (50, poll))
+
+    STEPS.append((0, poll))
 
 
 def _run_next_step():
     if not STEPS:
         _finish()
         return GLib.SOURCE_REMOVE
-    delay, fn = STEPS.pop(0)
-    try:
-        fn()
-    except Exception:
-        check("step %s 无异常" % fn.__name__, False, traceback.format_exc())
-    GLib.timeout_add(delay, _run_next_step)
+    delay, function = STEPS.pop(0)
+
+    def run():
+        try:
+            function()
+        except Exception:
+            check("步骤 %s 无异常" % getattr(function, "__name__", function),
+                  False, traceback.format_exc())
+        _run_next_step()
+        return GLib.SOURCE_REMOVE
+
+    GLib.timeout_add(delay, run)
     return GLib.SOURCE_REMOVE
 
 
 def _finish():
     print("RESULT: PASS=%d FAIL=%d" % (PASS, FAIL), flush=True)
-    GLib.timeout_add(300, APP.quit)
+    GLib.timeout_add(200, APP.quit)
     return GLib.SOURCE_REMOVE
 
 
-def used_icon_names(win):
-    """窗口实际使用的图标名集合（Gtk.Image / 页 / StatusPage / 窗口图标）。"""
-    used = set()
-    for widget in walk(win):
-        if isinstance(widget, Gtk.Image):
-            name = widget.get_icon_name()
-            if name:
-                used.add(name)
-        elif isinstance(widget, (Adw.StatusPage, Adw.PreferencesPage)):
-            name = widget.get_icon_name()
-            if name:
-                used.add(name)
-    win_icon = win.get_icon_name()
-    if win_icon:
-        used.add(win_icon)
-    return used
+# ---------------------------------------------------------------------------
+# 步骤：连接态（mock 尚未启动）
+# ---------------------------------------------------------------------------
+def steps_connecting():
+    def loading_before_spinner():
+        content = WIN._overview
+        check("连接中：概览停在加载态",
+              content.get_visible_child_name() == "loading",
+              content.get_visible_child_name())
+        check("连接中：300 ms 前不显示转圈与“正在加载…”",
+              CONNECT["spinner_hidden_at_start"], CONNECT)
+        check("连接中：侧栏只有概览一项", sidebar_titles() == [_("Overview")],
+              sidebar_titles())
+
+    def loading_after_delay():
+        content = WIN._overview
+        spinners = [widget for widget in widgets(content, Adw.Spinner)
+                    if widget.get_visible()]
+        loading = [widget for widget in widgets(content, Gtk.Label)
+                   if widget.get_text() == _("Loading…") and widget.get_visible()]
+        elapsed = (time.monotonic() - CONNECT["created_at"]) * 1000
+        check("连接中：300 ms 后出现转圈与“正在加载…”",
+              bool(spinners) and bool(loading) and elapsed >= 250,
+              (content.get_visible_child_name(), len(spinners), len(loading),
+               round(elapsed), WIN.client.connection))
+
+    def own_then_release():
+        name_id = Gio.bus_own_name_on_connection(
+            CONN, BUS_NAME, Gio.BusNameOwnerFlags.NONE, None, None)
+
+        def release():
+            Gio.bus_unown_name(name_id)
+
+        GLib.timeout_add(400, release)
+
+    def disconnected_observed():
+        client = WIN.client
+        check("从未就绪就断开：客户端的连接态为 disconnected 且从未连上",
+              client.connection == schedmgr_client.CONNECTION_DISCONNECTED
+              and not client.ever_connected,
+              (client.connection, client.ever_connected))
+        content = WIN._overview
+        check("从未就绪就断开：概览切到状态页",
+              content.get_visible_child_name() == "status",
+              content.get_visible_child_name())
+        pages = widgets(content, Adw.StatusPage)
+        page = pages[0] if pages else None
+        check("状态页标题「调度服务没有运行」",
+              page is not None
+              and page.get_title() == _("The scheduler service isn't running"),
+              page.get_title() if page is not None else None)
+        check("状态页说明给出启动办法",
+              page is not None
+              and page.get_description()
+              == _("The system is using the default policy. Start the "
+                   "service to choose again."),
+              page.get_description() if page is not None else None)
+        action = None
+        if page is not None:
+            children = [widget for widget in widgets(page, Gtk.Button)]
+            action = children[0] if children else None
+        check("状态页按钮「启动服务」且为 suggested-action + pill",
+              action is not None
+              and action.get_label() == _("Start Service")
+              and action.has_css_class("suggested-action")
+              and action.has_css_class("pill"),
+              action.get_label() if action is not None else None)
+        CONNECT["button"] = action
+
+    def start_mock_and_click():
+        start_mock()
+        button = CONNECT.get("button")
+        if button is not None:
+            button.emit("clicked")
+
+    def started():
+        check("启动服务后连上并发「调度服务已启动」",
+              WIN.client.ever_connected
+              and toast_titles()
+              and toast_titles()[-1] == _("Scheduler service started"),
+              toast_titles()[-1:])
+        check("启动服务后概览回到正常内容",
+              WIN._overview.get_visible_child_name() == "normal",
+              WIN._overview.get_visible_child_name())
+
+    step(50, loading_before_spinner)
+    step(400, loading_after_delay)
+    step(0, own_then_release)
+    wait_for("从未就绪就断开：客户端报告断开",
+             lambda: WIN.client.connection
+             == schedmgr_client.CONNECTION_DISCONNECTED
+             and not WIN.client.ever_connected, timeout_ms=8000)
+    step(0, disconnected_observed)
+    step(50, start_mock_and_click)
+    wait_for("启动服务后客户端就绪与首个 Toast",
+             lambda: WIN.client.ever_connected
+             and _("Scheduler service started") in toast_titles(),
+             timeout_ms=15000)
+    step(100, started)
+    wait_for("启动服务后概览显示正常内容",
+             lambda: WIN._overview.get_visible_child_name() == "normal")
+    step(0, dismiss_toasts)
 
 
-def build_steps():
-    win = WIN
+CONNECT = {}
 
-    # ---- 初始结构 ----
-    @step(0)
+
+# ---------------------------------------------------------------------------
+# 步骤：结构
+# ---------------------------------------------------------------------------
+def steps_structure():
     def structure():
-        check("窗口标题", win.get_title() == _("Kleinia Sched Manager"),
-              win.get_title())
-        check("sim 常驻横幅存在且已显示",
-              win._sim_banner is not None and win._sim_banner.get_revealed()
-              and win._sim_banner.get_title()
-              == _("Simulation Mode — all operations only affect demo "
-                   "data; the real system is not modified"),
-              win._sim_banner.get_title() if win._sim_banner else None)
-        check("CPU 页组顺序", group_titles(win.cpu_page)
-              == [_("Status"), _("Operations"), _("Service Info")],
-              group_titles(win.cpu_page))
-        st = win.cpu_panel.status
-        check("CPU 初始状态行（无 · EEVDF（内核默认调度类）/已停止）",
-              st.state_row.get_title() == _("None (EEVDF · kernel default)")
-              and _("Stopped") in st.state_row.get_subtitle(),
-              "%r / %r" % (st.state_row.get_title(), st.state_row.get_subtitle()))
-        check("状态行前缀图标为停止图标（经 has_icon 兜底链解析）",
-              st.state_icon.get_icon_name() == pages._icon(pages.ICON_STATE_STOP),
-              st.state_icon.get_icon_name())
-        check("默认策略行", st.default_row.get_title() == _("Default Policy")
-              and st.default_row.get_subtitle() == _("None (EEVDF · kernel default)"),
-              st.default_row.get_subtitle())
-        ops = win.cpu_panel.ops
-        check("操作组按钮顺序与文案",
-              [ops.buttons[k].get_label()
-               for k in ("apply", "restart", "stop", "restore")]
-              == [_("Apply"), _("Restart"), _("Stop"), _("Restore Defaults")])
-        check("按钮样式（应用 suggested / 停止 destructive / 其余 flat）",
-              ops.apply_button.has_css_class("suggested-action")
-              and ops.stop_button.has_css_class("destructive-action")
-              and ops.restart_button.has_css_class("flat")
-              and ops.restore_button.has_css_class("flat"))
-        check("按钮在状态组之下（操作组可见且位于状态组之后）",
-              ops.group.get_visible()
-              and group_titles(win.cpu_page).index(_("Operations"))
-              > group_titles(win.cpu_page).index(_("Status")))
-        check("初始灵敏度：应用/恢复默认可用，重启/停止不可用（未运行）",
-              ops.apply_button.get_sensitive()
-              and ops.restore_button.get_sensitive()
-              and not ops.restart_button.get_sensitive()
-              and not ops.stop_button.get_sensitive())
-        check("高级参数折叠且含参数 EntryRow",
-              ops.params_expander is not None
-              and not ops.params_expander.get_expanded()
-              and ops.params_entry is not None
-              and ops.params_expander.get_subtitle()
-              == _("Space-separated command line arguments, e.g. -v -b 10"),
-              ops.params_expander.get_subtitle() if ops.params_expander else None)
-        check("页缓存页组顺序", group_titles(win.cache_page)
-              == [_("Status"), _("Operations"), _("Service Info")],
-              group_titles(win.cache_page))
-        cst = win.cache_panel.status
-        check("页缓存初始状态行（无（内核默认））",
-              cst.state_row.get_title() == _("None (kernel default)")
-              and _("Stopped") in cst.state_row.get_subtitle())
-        cache_names = [n for n, _ in win.client.strategies("cache")]
-        check("页缓存策略表（daemon 只列 cax_*，没有 none）",
-              "cax_mru" in cache_names and "cax_lhd" in cache_names
-              and "cax_s3fifo" in cache_names and "none" not in cache_names,
-              cache_names)
-        check("页缓存下拉补合成 none 显示项且初始选中 none（未运行）",
-              win.cache_panel.ops.combo._items[0][0] == "none"
-              and win.cache_panel.ops.combo.selected_name() == "none",
-              (win.cache_panel.ops.combo._items[:1],
-               win.cache_panel.ops.combo.selected_name()))
-        check("磁盘 IO 页组顺序（全局组介于状态与批量之间，设备组在批量后）",
-              group_titles(win.io_page)
-              == [_("Status"), _("Global IO Policy"), _("Batch Operations"),
-                  "sda", "nvme0n1", "nvme1n1", _("Service Info")],
-              group_titles(win.io_page))
-        check("IO 汇总行计数", win.io_summary_row.get_subtitle()
-              == _("%d block devices · %d using scx_io") % (3, 0),
-              win.io_summary_row.get_subtitle())
-        gp = win.io_global_panel
-        check("全局 IO 组含 ComboRow + 应用/停止按钮及样式",
-              gp.combo.row.get_title() == _("Switch Strategy")
-              and button_labels(gp.group) == [_("Apply"), _("Stop")]
-              and gp.apply_button.has_css_class("suggested-action")
-              and gp.stop_button.has_css_class("destructive-action"),
-              button_labels(gp.group))
-        check("全局 IO 组初始副标题（当前全局策略 + 全局 eBPF 策略说明）",
-              gp.combo.row.get_subtitle()
-              == _("Current: %s · global eBPF policy") % "none",
-              gp.combo.row.get_subtitle())
-        check("全局 IO 组初始灵敏度（应用可用 / 停止不可用）",
-              gp.apply_button.get_sensitive()
-              and not gp.stop_button.get_sensitive())
-        check("批量按钮初始可用",
-              win.btn_all_scx_io.get_sensitive()
-              and win.btn_all_default.get_sensitive())
-        sda = dev_panel(win, "sda")
-        check("sda 组描述=型号+容量+当前策略（有效名）",
-              "SATA SSD 512G" in sda.group.get_description()
-              and (_("Current: %s") % "kyber") in sda.group.get_description(),
-              sda.group.get_description())
-        sda_items = dict(sda.combo._items)
-        check("sda 策略列表含 iox 项且描述带「global eBPF policy」标记",
-              "iox_fifo" in sda_items and "iox_wedf" in sda_items
-              and "global eBPF policy" in sda_items.get("iox_fifo", ""),
-              sda_items.get("iox_fifo"))
-        check("sda 策略列表 native 与 iox 并存（含 scx_io 开关）",
-              all(n in sda_items for n in
-                  ("none", "mq-deadline", "kyber", "bfq", "scx_io")),
-              sorted(sda_items))
-        check("sda 设备行含内联「应用」按钮",
-              button_labels(sda.group) == [_("Apply")],
-              button_labels(sda.group))
-        rows = win.service_group_sets[0]
-        check("服务信息行（后端=sim / 接口版本=1）",
-              rows[0].get_subtitle() == "sim" and rows[2].get_subtitle() == "1",
-              [r.get_subtitle() for r in rows])
-        check("在线（prefs 可见）", win._stack.get_visible_child_name() == "prefs")
+        check("窗口是 Adw.ApplicationWindow", isinstance(WIN, Adw.ApplicationWindow),
+              GObject.type_name(WIN.__gtype__))
+        check("默认窗口尺寸 1000×700", WIN.get_default_size() == (1000, 700),
+              WIN.get_default_size())
+        check("窗口标题", WIN.get_title() == _("Kleinia Sched Manager"),
+              WIN.get_title())
+        expected = [_("Overview")] + [daemon_(title) for title in
+                                      ("CPU", "Page Cache", "Disk")]
+        check("侧栏项 = 概览 + ListDomains 的域",
+              sidebar_titles() == expected,
+              (sidebar_titles(), expected))
+        chinese = os.environ.get("LANG", "").startswith("zh")
+        localised = [_("Overview")] + [
+            (LOCALE_PAGE_TITLES[kind][0] if chinese
+             else LOCALE_PAGE_TITLES[kind][1]) for kind in KINDS]
+        check("侧栏项文案随语言（zh 页缓存/磁盘，en Page Cache/Disk）",
+              sidebar_titles() == localised,
+              (sidebar_titles(), localised))
+        check("侧栏副标题显示当前策略", sidebar_value(sidebar_items()[1])
+              == daemon_("System agents first"),
+              sidebar_value(sidebar_items()[1]))
+        check("侧栏第一项为概览", sidebar_titles()[0] == _("Overview"))
+        check("内容页头标题 = 页名",
+              header_title(visible_page()) == _("Overview"),
+              header_title(visible_page()))
 
-    # ---- i18n：窗口级断言（同一套断言在 zh/en 两种 LANG 下各跑一遍）----
-    @step(0)
-    def i18n_language():
-        lang = os.environ.get("LANG", "")
-        print("i18n: LANG=%s title=%r button=%r active=%s"
-              % (lang, win.get_title(), win.btn_all_scx_io.get_label(),
-                 i18n.translation_active()), flush=True)
-        check("i18n：标题/文案跟随当前 LANG=%s" % (lang or "(unset)"),
-              win.get_title() == _("Kleinia Sched Manager")
-              and win.btn_all_scx_io.get_label() == _("Switch All to scx_io"))
-        eevdf = _("None (EEVDF · kernel default)")
-        check("i18n：EEVDF 文案（无 CFS 字样）",
-              "EEVDF" in eevdf and "CFS" not in eevdf
-              and win.cpu_panel.status.state_row.get_title() == eevdf,
-              eevdf)
-        if lang.startswith("zh"):
-            check("i18n：zh 环境译文生效（非英文源串）",
-                  i18n.translation_active()
-                  and _("Kleinia Sched Manager") != "Kleinia Sched Manager",
-                  i18n._("Kleinia Sched Manager"))
+    def overview_content():
+        content = body(WIN._overview)
+        headline = first_label(content, "title-1")
+        expected = _n("%d resource class switched policy",
+                      "%d resource classes switched policy", 3) % 3
+        check("概览大标题是 title-1 且计已换策略的资源类",
+              headline is not None
+              and headline.get_text() == expected
+              and "title-1" in headline.get_css_classes(),
+              headline.get_text() if headline is not None else None)
+        subtitle = first_label(content, "body")
+        check("概览副标题说明如何恢复默认",
+              subtitle is not None
+              and subtitle.get_text()
+              == _("Turn any of them off to go back to the system default."),
+              subtitle.get_text() if subtitle is not None else None)
+        rows = widgets(content, Gtk.ListBoxRow)
+        check("概览三行（三个可用资源类）", len(rows) == 3, len(rows))
+        if len(rows) != 3:
+            return
+        for row, entry in zip(rows, [domain for domain in WIN.client.domains
+                                     if domain.available]):
+            labels = [label for label in widgets(row, Gtk.Label)]
+            texts = [label.get_text() for label in labels]
+            current = next((strategy for strategy in entry.strategies
+                            if strategy.id == entry.current), None)
+            expected = [entry.title,
+                        daemon_(current.name) if current is not None
+                        else entry.current,
+                        daemon_(current.description) if current is not None
+                        else ""]
+            check("概览行 %s：域名称 / 当前策略名 / 说明" % entry.title,
+                  texts[:3] == expected, (texts[:3], expected))
+            preview = [button for button in widgets(row, Gtk.Button)
+                       if button.get_label() is None]
+            check("概览行 %s：示意图按钮 216×98" % entry.title,
+                  len(preview) == 1
+                  and preview[0].get_width() == 216
+                  and preview[0].get_height() == 98,
+                  (preview[0].get_width(), preview[0].get_height(),
+                   preview[0].get_size_request(), WIN.get_width(),
+                   WIN._split.get_sidebar_width_fraction(),
+                   row.get_width()) if preview else None)
+            change = buttons_with_label(row, _("Change"))
+            check("概览行 %s：「更换」是 GtkButton，带 PopoverMenu，不是 MenuButton"
+                  % entry.title,
+                  len(change) == 1
+                  and not isinstance(change[0], Gtk.MenuButton)
+                  and popover_of(change[0]) is not None,
+                  (change and type(change[0]).__name__,
+                   [label.get_text() for label in widgets(row, Gtk.Label)],
+                   len(widgets(row, Adw.Spinner)),
+                   WIN.client.pending.get(entry.path), entry.loading))
+
+    step(0, structure)
+    wait_settle("概览（结构）")
+    step(0, overview_content)
+
+
+# ---------------------------------------------------------------------------
+# 步骤：导航
+# ---------------------------------------------------------------------------
+def steps_navigation():
+    def click_preview():
+        content = WIN._overview
+        rows = widgets(content, Gtk.ListBoxRow)
+        preview = [button for button in widgets(rows[0], Gtk.Button)
+                   if button.get_label() is None][0]
+        preview.emit("clicked")
+
+    def back_affordance():
+        """内容区单页时不该有返回箭头；栈里有两页（push 模型）时才有。"""
+        stack = WIN._nav.get_navigation_stack()
+        depth = stack.get_n_items()
+        back = [widget for widget in widgets(visible_page(), Gtk.Button)
+                if widget.get_icon_name() == "go-previous-symbolic"
+                and widget.get_visible() and widget.get_mapped()]
+        if depth > 1:
+            check("内容栈两层时页头有返回箭头（push 模型）", bool(back), depth)
         else:
-            check("i18n：非 zh 环境回退英文源串",
-                  _("Kleinia Sched Manager") == "Kleinia Sched Manager")
+            check("1000×700 下资源页没有返回箭头（单页替换）", not back,
+                  [widget.get_icon_name() for widget in
+                   widgets(visible_page(), Gtk.Button)])
 
-    # ---- 图标：所用每个图标名 has_icon 为真；窗口图标非空且可解析 ----
-    @step(0)
-    def icons_audit():
-        display = Gdk.Display.get_default()
-        theme = Gtk.IconTheme.get_for_display(display)
-        used = used_icon_names(win)
-        win_icon = win.get_icon_name()
-        check("窗口图标已设置且非空", bool(win_icon), win_icon)
-        if win_icon:
-            check("窗口图标可解析（has_icon）", theme.has_icon(win_icon),
-                  win_icon)
-        bad = [n for n in sorted(used) if n and not theme.has_icon(n)]
-        check("窗口实际使用的 %d 个图标名全部 has_icon=true" % len(used),
-              not bad, bad)
-        # 审计清单：每个用途主名或备用名至少一个可解析（缺名走备用，真实回退）
-        bad_groups = [p for p, pairs in pages.icon_audit_groups()
-                      if not any(ok for _, ok in pairs)]
-        check("图标审计：每个用途至少一个名字可解析（缺失主名回退备用名）",
-              not bad_groups, bad_groups)
+    def pushed():
+        target = WIN.page_for(domain("cpu"))
+        check("点示意图按钮 → 内容区换成资源页",
+              visible_page() is target,
+              (WIN._nav.get_navigation_stack().get_n_items(),
+               visible_page().get_title()))
+        check("push 的资源页是 CPU 页",
+              visible_page().get_title() == daemon_("CPU")
+              and header_title(visible_page()) == daemon_("CPU"),
+              visible_page().get_title())
+        check("侧栏选中项随页面变化（CPU 位于第二项）",
+              WIN._sidebar.get_selected() == 1,
+              WIN._sidebar.get_selected())
 
-    # ---- 深色/浅色用例：on_activate 在创建窗口前已设 FORCE_DARK ----
-    @step(200)
-    def dark_mode_on():
-        sm = Adw.StyleManager.get_default()
-        check("深色：StyleManager.get_dark()==True（FORCE_DARK 下建窗）",
-              sm.get_dark() is True)
-        check("深色下窗口与关键控件正常构建",
-              win.get_visible() and win.cpu_panel.ops.group.get_visible()
-              and win.btn_all_scx_io.get_sensitive()
-              and win._sim_banner.get_revealed())
-        sm.set_color_scheme(Adw.ColorScheme.FORCE_LIGHT)
+    def back_to_overview():
+        WIN._sidebar.emit("activated", 0)
 
-    @step(300)
-    def light_mode_on():
-        sm = Adw.StyleManager.get_default()
-        check("浅色：get_dark()==False（对称断言）", sm.get_dark() is False)
-        check("浅色下窗口与关键控件正常",
-              win.get_visible() and win.cpu_panel.ops.group.get_visible())
-        sm.set_color_scheme(Adw.ColorScheme.DEFAULT)  # DEFAULT=跟随系统
-        check("恢复跟随系统（DEFAULT，即 FORCE_FOLLOW 语义）",
-              sm.get_color_scheme() == Adw.ColorScheme.DEFAULT)
+    def popped():
+        check("激活侧栏「概览」回到概览页",
+              visible_page() is WIN._root
+              and header_title(visible_page()) == _("Overview"),
+              header_title(visible_page()))
+        check("回到概览后侧栏选中概览", WIN._sidebar.get_selected() == 0,
+              WIN._sidebar.get_selected())
+        WIN._sidebar.emit("activated", 2)
 
-    # ---- CPU 域操作流 ----
-    @step(500)
-    def cpu_apply():
-        ops = win.cpu_panel.ops
-        combo_select(ops.combo, "scx_agent")
-        ops.apply_button.emit("clicked")
-        check("点击「应用」后立即进入 busy（按钮+组合框 insensitive）",
-              not ops.apply_button.get_sensitive()
-              and not ops.combo.row.get_sensitive())
+    def sidebar_activated():
+        check("侧栏项激活 → 对应页（页缓存）",
+              visible_page().get_title() == daemon_("Page Cache")
+              and header_title(visible_page()) == daemon_("Page Cache"),
+              visible_page().get_title())
+        check("侧栏激活后选中项正确", WIN._sidebar.get_selected() == 2,
+              WIN._sidebar.get_selected())
+        WIN.navigate_overview()
 
-    @step(500)
-    def cpu_applied():
-        ops = win.cpu_panel.ops
-        st = win.cpu_panel.status
-        check("成功 Toast",
-              win.toast_log[-1] == _("Switched to %s") % "scx_agent",
-              win.toast_log[-1:])
-        check("状态行跟随（scx_agent / 运行中 / ok 图标经兜底链解析）",
-              st.state_row.get_title() == "scx_agent"
-              and _("Running") in st.state_row.get_subtitle()
-              and st.state_icon.get_icon_name() == pages._icon(pages.ICON_STATE_OK),
-              st.state_row.get_title())
-        check("busy 解除且重启/停止转为可用（Apply 因选中==当前置灰）",
-              not ops.apply_button.get_sensitive()
-              and ops.restart_button.get_sensitive()
-              and ops.stop_button.get_sensitive())
-        check("组合框选中回到当前策略",
-              ops.combo.selected_name() == "scx_agent")
+    def programmatic():
+        WIN.navigate_to("cpu")
+        check("window.navigate_to(\"cpu\") 打开 CPU 页",
+              visible_page().get_title() == daemon_("CPU"),
+              visible_page().get_title())
 
-    @step(100)
-    def cpu_apply_params():
-        ops = win.cpu_panel.ops
-        ops.params_expander.set_expanded(True)
-        ops.params_entry.set_text("-v -b 10")
-        ops.apply_button.emit("clicked")
+    def page_option():
+        import main as main_mod
+        app = main_mod.SchedMgrApplication(bus_type=Gio.BusType.SESSION)
+        options = GLib.VariantDict.new()
+        options.insert_value("page", GLib.Variant("s", "cpu"))
+        rc = app.do_handle_local_options(options)
+        check("--page cpu 被接受（处理函数返回 -1，记录页名）",
+              rc == -1 and app._page == "cpu", (rc, app._page))
+        bad = GLib.VariantDict.new()
+        bad.insert_value("page", GLib.Variant("s", "bogus"))
+        rc = app.do_handle_local_options(bad)
+        check("--page 未知类型 → 退出码 2", rc == 2, rc)
+        WIN.navigate_overview()
+        WIN.show_page("io")
+        check("show_page（--page 的处理路径）打开磁盘页",
+              visible_page().get_title() == daemon_("Disk"),
+              visible_page().get_title())
 
-    @step(500)
-    def cpu_params_applied():
-        st = win.cpu_panel.status
-        check("状态行附参数",
-              (_("Params: %s") % "-v -b 10") in st.state_row.get_subtitle(),
-              st.state_row.get_subtitle())
-        check("参数 Toast",
-              win.toast_log[-1] == _("Switched to %s") % "scx_agent")
+    def exit_code():
+        env = dict(os.environ)
+        env.pop("KLEINIA_SCHEDMGR_ADDRESS", None)
+        result = subprocess.run(
+            [sys.executable, "-I", os.path.join(HERE, "main.py"),
+             "--page", "bogus"],
+            env=env, capture_output=True, text=True, timeout=60)
+        check("--page 未知类型：进程退出码 2 且 stderr 说明",
+              result.returncode == 2
+              and "unknown resource kind" in result.stderr,
+              (result.returncode, result.stderr.strip()[:200]))
 
-    @step(100)
-    def cpu_bad_params():
-        ops = win.cpu_panel.ops
-        ops.params_entry.set_text('"未闭合')
-        ops.apply_button.emit("clicked")
-        check("非法参数 → Banner+Toast 且不发起调用",
-              win._banner.get_revealed()
-              and win._banner.get_title()
-              == _("Invalid parameters: %s") % "No closing quotation",
-              win._banner.get_title())
-        ops.params_entry.set_text("")
+    step(0, click_preview)
+    wait_for("预览按钮打开 CPU 页",
+             lambda: visible_page().get_title() == daemon_("CPU"))
+    wait_settle("CPU 页")
+    step(0, pushed)
+    step(0, back_affordance)
+    step(0, back_to_overview)
+    wait_for("侧栏概览项回到概览页", lambda: visible_page() is WIN._root)
+    wait_settle("概览页")
+    step(0, popped)
+    wait_for("侧栏激活打开页缓存页",
+             lambda: visible_page().get_title() == daemon_("Page Cache"))
+    wait_settle("页缓存页")
+    step(0, sidebar_activated)
+    wait_for("navigate_overview", lambda: visible_page() is WIN._root)
+    step(50, programmatic)
+    wait_for("navigate_to(\"cpu\") 生效",
+             lambda: visible_page().get_title() == daemon_("CPU"))
+    step(0, page_option)
+    wait_for("show_page(\"io\") 生效",
+             lambda: visible_page().get_title() == daemon_("Disk"))
+    step(0, exit_code)
 
-    # ---- 停止需确认：取消不生效 / 确认生效 ----
-    @step(300)
-    def stop_cancel():
-        ops = win.cpu_panel.ops
-        ops.stop_button.emit("clicked")
-        dlg = win._last_dialog
-        check("停止弹确认对话框", dlg is not None
-              and dlg.get_heading() == _("Stop Policy"),
-              dlg.get_heading() if dlg else None)
-        dlg.emit("response", "cancel")
 
-    @step(400)
-    def stop_cancelled():
-        st = win.cpu_panel.status
-        check("取消后仍在运行", st.state_row.get_title() == "scx_agent"
-              and _("Running") in st.state_row.get_subtitle())
-        check("取消不产生成功 Toast",
-              not any(t == _("Stopped") for t in win.toast_log))
+# ---------------------------------------------------------------------------
+# 步骤：资源页结构
+# ---------------------------------------------------------------------------
+def steps_resource_structure():
+    def open_cpu():
+        WIN.navigate_to("cpu")
 
-    @step(100)
-    def stop_confirm():
-        win.cpu_panel.ops.stop_button.emit("clicked")
-        dlg = win._last_dialog
-        dlg.emit("response", "ok")
+    def cpu_structure():
+        content = body(visible_content())
+        entry = domain("cpu")
+        count = len(entry.strategies)
+        check("CPU 页：当前策略名是 title-1",
+              first_label(content, "title-1") is not None
+              and first_label(content, "title-1").get_text()
+              == daemon_("System agents first"),
+              first_label(content, "title-1").get_text()
+              if first_label(content, "title-1") else None)
+        check("CPU 页：当前策略说明取目录元数据",
+              daemon_("System agents get more CPU; app agents and ordinary "
+                      "programs compete fairly.")
+              in [label.get_text() for label in widgets(content, Gtk.Label)],
+              [label.get_text()[:30] for label in widgets(content, Gtk.Label)][:6])
+        check("CPU 页：「停用」按钮",
+              len(buttons_with_label(content, _("Stop"))) == 1)
+        more = [button for button in widgets(content, Gtk.Button)
+                if button.get_icon_name() == "view-more-symbolic"]
+        check("CPU 页：更多操作是 GtkButton（图标 view-more-symbolic）",
+              len(more) == 1 and not isinstance(more[0], Gtk.MenuButton),
+              more and type(more[0]).__name__)
+        check("CPU 页：更多操作的无障碍名称",
+              bool(more) and accessible_name(more[0])
+              == _("More options for %s") % daemon_("CPU"),
+              more and accessible_name(more[0]))
+        heading = [label.get_text() for label in walk(content)
+                   if isinstance(label, Gtk.Label)
+                   and "heading" in label.get_css_classes()]
+        check("CPU 页：「更换策略」栏标题",
+              _("Change policy") in heading, heading[:3])
+        expected_count = _n("%d policy; click to switch, undo any time",
+                            "%d policies; click to switch, undo any time",
+                            count) % count
+        check("CPU 页：「更换策略」栏复数副标题计策略数",
+              expected_count in [label.get_text()
+                                 for label in widgets(content, Gtk.Label)],
+              expected_count)
+        sections = group_sections(content)
+        check("CPU 页：分组顺序（实验性在其他策略之前，空分组排最后）",
+              [name for name, _description in sections]
+              == [daemon_("Desktop"), daemon_("Specific hardware and workloads"),
+                  daemon_("Experimental"), _("Other policies")],
+              [name for name, _description in sections])
+        check("CPU 页：实验性分组带组说明行",
+              sections[2][1] == daemon_(
+                  "Worth a try; after a CPU hotplug the policy has to be "
+                  "started again."),
+              sections[2][1])
+        check("CPU 页：其余分组没有说明行",
+              sections[0][1] == "" and sections[1][1] == ""
+              and sections[3][1] == "",
+              [description for _name, description in sections])
+        cards = widgets(content, Gtk.CheckButton)
+        check("CPU 页：卡片 GtkCheckButton 数 = 策略数",
+              len(cards) == count, (len(cards), count))
+        active = [card for card in cards if card.get_active()]
+        check("CPU 页：当前项 active 且只有一张卡选中",
+              len(active) == 1, len(active))
+        check("CPU 页：选中的卡片是当前策略",
+              bool(active) and accessible_name(active[0]).startswith(
+                  daemon_("System agents first")),
+              active and accessible_name(active[0])[:40])
+        check("CPU 页：策略数 > 6 时给出搜索框与用途下拉",
+              visible_content()._search.get_visible()
+              and visible_content()._purpose_dd.get_visible())
 
-    @step(500)
+    def focus_search():
+        content = visible_content()
+        content.focus_search()
+        check("focus_search() 后焦点落在搜索框（无 WM 时按焦点链判定）",
+              focus_within(content._search),
+              type(WIN.get_focus()).__name__ if WIN.get_focus() else None)
+
+    def filter_works():
+        content = visible_content()
+        content._search.set_text("scx_mlfq")
+
+    def filtered():
+        content = visible_content()
+        cards = [card for card in widgets(content, Gtk.CheckButton)]
+        check("搜索文本过滤生效（只留命中的策略）",
+              len(cards) == 1, len(cards))
+        content = visible_content()
+        content._search.set_text("zzzz no hit")
+
+    def no_hit():
+        content = visible_content()
+        pages = [page for page in widgets(content, Adw.StatusPage)
+                 if page.get_title() == _("No policies found")]
+        check("搜索无结果：「没有找到策略」", len(pages) == 1,
+              [page.get_title() for page in widgets(content, Adw.StatusPage)])
+        clear = buttons_with_label(pages[0], _("Clear Filters")) if pages else []
+        check("搜索无结果：「清除条件」按钮",
+              len(clear) == 1 and clear[0].has_css_class("pill"),
+              [button.get_label() for button in clear])
+        if clear:
+            clear[0].emit("clicked")
+
+    def cleared():
+        content = visible_content()
+        count = len(domain("cpu").strategies)
+        cards = widgets(content, Gtk.CheckButton)
+        check("清除条件后全部卡片回来",
+              len(cards) == count, (len(cards), count))
+
+    step(0, open_cpu)
+    wait_for("打开 CPU 页", lambda: visible_page().get_title() == daemon_("CPU"))
+    wait_settle("CPU 页结构")
+    step(0, cpu_structure)
+    step(0, focus_search)
+    step(0, filter_works)
+    wait_for("搜索过滤到一张卡片",
+             lambda: len(widgets(visible_content(), Gtk.CheckButton)) == 1)
+    step(0, filtered)
+    wait_for("搜索无结果状态页",
+             lambda: any(page.get_title() == _("No policies found")
+                         for page in widgets(visible_content(),
+                                             Adw.StatusPage)))
+    step(100, no_hit)
+    wait_for("清除条件后卡片恢复",
+             lambda: len(widgets(visible_content(), Gtk.CheckButton)) > 1)
+    step(0, cleared)
+
+
+# ---------------------------------------------------------------------------
+# 步骤：交互（真实客户端 + mock）
+# ---------------------------------------------------------------------------
+def steps_interactions():
+    def pick_card():
+        content = visible_content()
+        cards = [card for card in widgets(content, Gtk.CheckButton)
+                 if accessible_name(card).startswith(daemon_("Interactive first"))]
+        check("CPU 页：找到目标策略的卡片", len(cards) == 1, len(cards))
+        if cards:
+            cards[0].set_active(True)
+
+    def card_applied():
+        entry = domain("cpu")
+        title = _("%s switched to “%s”") % (daemon_("CPU"),
+                                            daemon_("Interactive first"))
+        check("卡片点按 → 策略切换（action-done）",
+              entry.current == "scx_bpfland", entry.current)
+        check("卡片点按 → 可撤销的 Toast 文案",
+              title in toast_titles(), toast_titles()[-1:])
+        toast = last_toast()
+        check("卡片点按 → Toast 带「撤销」按钮",
+              toast is not None and toast.get_button_label() == _("Undo"),
+              toast and toast.get_button_label())
+        if toast is not None:
+            toast.emit("button-clicked")
+
+    def apply_finished_page():
+        content = body(visible_content())
+        check("切换完成后资源页恢复（「停用」按钮回来）",
+              buttons_with_label(content, _("Stop")),
+              ([button.get_label() for button in widgets(content, Gtk.Button)],
+               len(widgets(content, Adw.Spinner))))
+        refresh_page("cpu")
+
+    def undone():
+        entry = domain("cpu")
+        check("撤销回到 previous 策略", entry.current == "scx_agent",
+              entry.current)
+        check("撤销后页面选中项跟随",
+              [card.get_active() for card in
+               widgets(visible_content(), Gtk.CheckButton)].count(True) == 1,
+              [card.get_active() for card in
+               widgets(visible_content(), Gtk.CheckButton)].count(True))
+        dismiss_toasts()
+        WIN.navigate_overview()
+
+    def change_menu():
+        content = body(WIN._overview)
+        rows = widgets(content, Gtk.ListBoxRow)
+        candidates = [button for row in rows
+                      for button in buttons_with_label(row, _("Change"))]
+        check("概览里每行都有「更换」按钮", len(candidates) == len(rows),
+              (len(candidates), len(rows)))
+        cpu_rows = [row for row in rows
+                    if widgets(row, Gtk.Label)
+                    and widgets(row, Gtk.Label)[0].get_text() == daemon_("CPU")]
+        cpu_change = [buttons_with_label(row, _("Change")) for row in cpu_rows]
+        cpu_change = [button for group in cpu_change for button in group]
+        check("CPU 行的「更换」按钮可用", len(cpu_change) == 1, len(cpu_change))
+        if not cpu_change:
+            return
+        change = cpu_change[0]
+        popover = popover_of(change)
+        model = popover.get_menu_model()
+        entries = menu_entries(model)
+        strategies = domain("cpu").strategies
+        check("「更换」菜单条目数 = 策略数", len(entries) == len(strategies),
+              (len(entries), len(strategies)))
+        check("「更换」菜单条目文案取策略显示名",
+              [label for _section, label, _action in entries][:2]
+              == [daemon_("System agents first"), daemon_("Interactive first")],
+              [label for _section, label, _action in entries][:3])
+        INTERACT["change"] = change
+        INTERACT["pick"] = [action for _section, label, action in entries
+                            if label == daemon_("Fewer stalls")][0]
+        change.emit("clicked")
+
+    def change_menu_state():
+        change = INTERACT["change"]
+        popover = popover_of(change)
+        items = popover_items(popover)
+        marked = [label for label, active in items if active]
+        check("「更换」菜单当前项带选中标记且只有一项",
+              marked == [daemon_("System agents first")],
+              (marked, items[:4]))
+        popover.popdown()
+        change.activate_action(INTERACT["pick"], None)
+
+    def menu_applied():
+        entry = domain("cpu")
+        check("菜单激活一项 → apply",
+              entry.current == "scx_lavd", entry.current)
+        check("菜单切换也发可撤销 Toast",
+              _("%s switched to “%s”") % (daemon_("CPU"),
+                                          daemon_("Fewer stalls"))
+              in toast_titles(), toast_titles()[-1:])
+        dismiss_toasts()
+        refresh_page("cpu")
+        WIN.navigate_to("cpu")
+
+    def stop_strategy():
+        stop = buttons_with_label(visible_content(), _("Stop"))
+        check("当前策略在运行时给出「停用」按钮", len(stop) == 1, len(stop))
+        if stop:
+            stop[0].emit("clicked")
+
     def stopped():
-        st = win.cpu_panel.status
-        ops = win.cpu_panel.ops
-        check("停止成功 Toast", win.toast_log[-1] == _("Stopped"),
-              win.toast_log[-1:])
-        check("状态行回到无 · EEVDF（内核默认调度类）/已停止",
-              st.state_row.get_title() == _("None (EEVDF · kernel default)")
-              and _("Stopped") in st.state_row.get_subtitle())
-        check("停止后重启/停止按钮转不可用",
-              not ops.restart_button.get_sensitive()
-              and not ops.stop_button.get_sensitive())
+        entry = domain("cpu")
+        check("「停用」→ 当前策略回到系统默认",
+              entry.current in ("", "none"), entry.current)
+        check("「停用」→ Toast 说换成系统默认",
+              _("%s switched to “%s”") % (daemon_("CPU"),
+                                          daemon_("System default"))
+              in toast_titles(), toast_titles()[-1:])
+        dismiss_toasts()
+        WIN.apply_policy(CPU_PATH, "scx_agent")
 
-    @step(100)
-    def restart_click():
-        win.cpu_panel.ops.restart_button.emit("clicked")
+    def running_again():
+        check("准备：scx_agent 重新运行", domain("cpu").current == "scx_agent",
+              domain("cpu").current)
+        content = visible_content()
+        more = [button for button in widgets(content, Gtk.Button)
+                if button.get_icon_name() == "view-more-symbolic"][0]
+        entries = menu_entries(popover_of(more).get_menu_model())
+        check("更多操作菜单（重启 / 恢复默认 / 启动参数 / 复制等效命令）",
+              [label for _section, label, _action in entries]
+              == [_("Restart"),
+                  _("Restore default (%s)") % daemon_("System default"),
+                  _("Launch parameters…"),
+                  _("Copy equivalent command")],
+              [label for _section, label, _action in entries])
+        more.activate_action("res.restart", None)
 
-    @step(500)
     def restarted():
-        st = win.cpu_panel.status
-        check("重启 Toast + 状态恢复运行",
-              win.toast_log[-1] == _("Restarted the current policy")
-              and st.state_row.get_title() == "scx_agent",
-              (win.toast_log[-1:], st.state_row.get_title()))
+        check("「重新启动」→ Toast「已重新启动“X”」",
+              _("Restarted “%s”") % daemon_("System agents first")
+              in toast_titles(), toast_titles()[-1:])
+        dismiss_toasts()
+        content = visible_content()
+        more = [button for button in widgets(content, Gtk.Button)
+                if button.get_icon_name() == "view-more-symbolic"][0]
+        more.activate_action("res.restore", None)
 
-    # ---- 运行中选 none 走停止确认（取消/确认两路）----
-    @step(100)
-    def cpu_none_apply():
-        ops = win.cpu_panel.ops
-        combo_select(ops.combo, "none")
-        ops.apply_button.emit("clicked")
-        dlg = win._last_dialog
-        check("运行中选 none 弹停止确认对话框", dlg is not None
-              and dlg.get_heading() == _("Stop Policy"),
-              dlg.get_heading() if dlg else None)
-
-    @step(400)
-    def cpu_none_confirmed():
-        win._last_dialog.emit("response", "ok")
-
-    @step(500)
-    def cpu_none_applied():
-        st = win.cpu_panel.status
-        ops = win.cpu_panel.ops
-        check("none 应用成功（Toast + 无 · EEVDF / 已停止）",
-              win.toast_log[-1]
-              == _("Switched to %s") % _("None (EEVDF · kernel default)")
-              and st.state_row.get_title() == _("None (EEVDF · kernel default)")
-              and _("Stopped") in st.state_row.get_subtitle(),
-              (win.toast_log[-1:], st.state_row.get_title()))
-        check("none 应用后重启/停止不可用、恢复默认可用",
-              not ops.restart_button.get_sensitive()
-              and not ops.stop_button.get_sensitive()
-              and ops.restore_button.get_sensitive())
-
-    @step(100)
-    def restore_click():
-        win.cpu_panel.ops.restore_button.emit("clicked")
-
-    @step(500)
     def restored():
-        st = win.cpu_panel.status
-        check("恢复默认 Toast + 回到默认（none）",
-              win.toast_log[-1] == _("Restored the default policy")
-              and st.state_row.get_title() == _("None (EEVDF · kernel default)"),
-              (win.toast_log[-1:], st.state_row.get_title()))
-
-    # ---- 页缓存域（cax_* 全链路；列表没有 none，停止用 StopStrategy）----
-    @step(100)
-    def cache_apply():
-        ops = win.cache_panel.ops
-        combo_select(ops.combo, "cax_mru")
-        ops.apply_button.emit("clicked")
-
-    @step(500)
-    def cache_applied():
-        st = win.cache_panel.status
-        ops = win.cache_panel.ops
-        check("页缓存切换 Toast 与状态行实时跟随",
-              win.toast_log[-1] == _("Switched to %s") % "cax_mru"
-              and st.state_row.get_title() == "cax_mru"
-              and _("Running") in st.state_row.get_subtitle(),
-              (win.toast_log[-1:], st.state_row.get_title()))
-        check("页缓存停止/重启转为可用（Apply 因选中==当前置灰）",
-              ops.stop_button.get_sensitive()
-              and ops.restart_button.get_sensitive()
-              and not ops.apply_button.get_sensitive())
-
-    @step(100)
-    def cache_none_gate():
-        ops = win.cache_panel.ops
-        combo_select(ops.combo, "none")
-        ops.apply_button.emit("clicked")
-        dlg = win._last_dialog
-        check("页缓存运行中选 none 同样先弹停止确认",
-              dlg is not None and dlg.get_heading() == _("Stop Policy"),
-              dlg.get_heading() if dlg else None)
-        dlg.emit("response", "cancel")
-
-    @step(400)
-    def cache_none_cancelled():
-        st = win.cache_panel.status
-        ops = win.cache_panel.ops
-        check("取消后页缓存仍在运行（cax_mru）且无成功 Toast",
-              st.state_row.get_title() == "cax_mru"
-              and _("Running") in st.state_row.get_subtitle()
-              and not any(t == _("Switched to %s") % _("None (kernel default)")
-                          for t in win.toast_log),
-              (st.state_row.get_title(), win.toast_log[-2:]))
-
-    @step(100)
-    def cache_restore_click():
-        win.cache_panel.ops.restore_button.emit("clicked")
-
-    @step(500)
-    def cache_restored():
-        st = win.cache_panel.status
-        check("页缓存恢复默认（cax_mru）",
-              win.toast_log[-1] == _("Restored the default policy")
-              and st.state_row.get_title() == "cax_mru",
-              (win.toast_log[-1:], st.state_row.get_title()))
-
-    @step(100)
-    def cache_stop():
-        win.cache_panel.ops.stop_button.emit("clicked")
-        dlg = win._last_dialog
-        check("页缓存停止弹确认", dlg is not None
-              and dlg.get_heading() == _("Stop Policy"))
-        dlg.emit("response", "ok")
-
-    @step(500)
-    def cache_stopped():
-        st = win.cache_panel.status
-        ops = win.cache_panel.ops
-        check("页缓存停止成功（Toast + 无（内核默认））",
-              win.toast_log[-1] == _("Stopped")
-              and st.state_row.get_title() == _("None (kernel default)"),
-              (win.toast_log[-1:], st.state_row.get_title()))
-        check("页缓存停止后重启/停止转不可用",
-              not ops.restart_button.get_sensitive()
-              and not ops.stop_button.get_sensitive())
-
-    # ---- Available=false：操作组隐藏、状态组只剩警告行 ----
-    @step(200)
-    def avail_off():
-        poke(BUS, "availability", "cpu off")
-        print("DIAG poke done", flush=True)
-
-    @step(500)
-    def avail_off_state():
-        st = win.cpu_panel.status
-        props = win.client.domain_props("cpu")
-        check("不可用时操作组整体隐藏（client available=%s status=%r）"
-              % (props.get("available"), props.get("status_message")),
-              not win.cpu_panel.ops.group.get_visible())
-        # 副标题是 daemon 的 StatusMessage 原文（模拟 daemon 给固定英文串），
-        # 断言只依赖“有原因文案”而不依赖具体措辞
-        check("状态组只显示警告行",
-              st.alert_row.get_visible()
-              and not st.state_row.get_visible()
-              and not st.default_row.get_visible()
-              and bool(st.alert_row.get_subtitle()),
-              st.alert_row.get_subtitle())
-
-    @step(100)
-    def avail_on():
-        poke(BUS, "availability", "cpu on")
-
-    @step(500)
-    def avail_on_state():
-        st = win.cpu_panel.status
-        check("恢复可用后操作组与状态行回归",
-              win.cpu_panel.ops.group.get_visible()
-              and st.state_row.get_visible()
-              and not st.alert_row.get_visible())
-
-    # ---- 全局 IO 组 Available=false → 只显示警告行（占位文案）----
-    @step(100)
-    def io_avail_off():
-        poke(BUS, "availability", "io off")
-
-    @step(500)
-    def io_avail_off_state():
-        gp = win.io_global_panel
-        check("全局组不可用时只显示警告行（组合框与按钮隐藏）",
-              gp.alert_row.get_visible()
-              and not gp.combo.row.get_visible()
-              and bool(gp.alert_row.get_subtitle())
-              and not gp.apply_button.get_sensitive(),
-              gp.alert_row.get_subtitle())
-
-    @step(100)
-    def io_avail_on():
-        poke(BUS, "availability", "io on")
-
-    @step(500)
-    def io_avail_on_state():
-        gp = win.io_global_panel
-        check("全局组恢复可用后组合框回归且副标题实时",
-              gp.combo.row.get_visible()
-              and not gp.alert_row.get_visible()
-              and gp.combo.row.get_subtitle()
-              == _("Current: %s · global eBPF policy") % "none",
-              gp.combo.row.get_subtitle())
-
-    # ---- 全局 IO 策略组（iox 域；应用直接执行，停止需确认）----
-    @step(100)
-    def io_global_apply():
-        gp = win.io_global_panel
-        combo_select(gp.combo, "iox_wedf")
-        gp.apply_button.emit("clicked")
-        check("全局应用立即 busy（组合框+按钮 insensitive）",
-              not gp.apply_button.get_sensitive()
-              and not gp.combo.row.get_sensitive())
-
-    @step(500)
-    def io_global_applied():
-        gp = win.io_global_panel
-        check("全局切换 Toast 与副标题实时跟随",
-              win.toast_log[-1] == _("Switched to %s") % "iox_wedf"
-              and gp.combo.row.get_subtitle()
-              == _("Current: %s · global eBPF policy") % "iox_wedf",
-              (win.toast_log[-1:], gp.combo.row.get_subtitle()))
-        check("全局 busy 解除且停止转为可用（Apply 因选中==当前置灰）",
-              not gp.apply_button.get_sensitive()
-              and gp.stop_button.get_sensitive())
-        check("仅切全局不触设备（汇总仍 0 使用 scx_io）",
-              win.io_summary_row.get_subtitle()
-              == _("%d block devices · %d using scx_io") % (3, 0),
-              win.io_summary_row.get_subtitle())
-
-    @step(100)
-    def io_global_stop_cancel():
-        global TOAST_MARK
-        TOAST_MARK = len(win.toast_log)
-        gp = win.io_global_panel
-        gp.stop_button.emit("clicked")
-        dlg = win._last_dialog
-        check("全局停止弹确认（加载器停止/elevator 不回退文案）",
-              dlg is not None and dlg.get_heading() == _("Stop Policy"),
-              dlg.get_heading() if dlg else None)
-        dlg.emit("response", "cancel")
-
-    @step(400)
-    def io_global_stop_cancelled():
-        gp = win.io_global_panel
-        check("全局停止取消后仍运行且无 Toast",
-              gp.combo.row.get_subtitle()
-              == _("Current: %s · global eBPF policy") % "iox_wedf"
-              and len(win.toast_log) == TOAST_MARK,
-              (gp.combo.row.get_subtitle(), win.toast_log[TOAST_MARK:]))
-
-    @step(100)
-    def io_global_stop_ok():
-        win.io_global_panel.stop_button.emit("clicked")
-        dlg = win._last_dialog
-        dlg.emit("response", "ok")
-
-    @step(500)
-    def io_global_stopped():
-        gp = win.io_global_panel
-        check("全局停止成功（Toast + 副标题回 none）",
-              win.toast_log[-1] == _("Stopped")
-              and gp.combo.row.get_subtitle()
-              == _("Current: %s · global eBPF policy") % "none"
-              and not gp.stop_button.get_sensitive(),
-              (win.toast_log[-1:], gp.combo.row.get_subtitle()))
-
-    # ---- 设备 iox 项（直接切换即“切 scx_io + 启动该 iox”；不确认）----
-    @step(100)
-    def device_iox_apply():
-        sda = dev_panel(win, "sda")
-        combo_select(sda.combo, "iox_fifo")
-        sda.apply_button.emit("clicked")
-        check("设备应用立即 busy", not sda.apply_button.get_sensitive())
-
-    @step(500)
-    def device_iox_applied():
-        sda = dev_panel(win, "sda")
-        gp = win.io_global_panel
-        check("设备切 iox Toast",
-              win.toast_log[-1] == _("%s switched to %s") % ("sda", "iox_fifo"),
-              win.toast_log[-1:])
-        check("设备组描述显示有效名 iox_fifo（无未运行提示）",
-              (_("Current: %s") % "iox_fifo") in sda.group.get_description()
-              and "未运行全局 iox" not in sda.group.get_description(),
-              sda.group.get_description())
-        check("全局加载器被设备切换自动拉起（副标题联动）",
-              gp.combo.row.get_subtitle()
-              == _("Current: %s · global eBPF policy") % "iox_fifo",
-              gp.combo.row.get_subtitle())
-        check("IO 汇总行实时更新（运行 iox 计入 scx_io）",
-              win.io_summary_row.get_subtitle()
-              == _("%d block devices · %d using scx_io") % (3, 1),
-              win.io_summary_row.get_subtitle())
-        check("设备应用后 Apply 置灰（选中==当前有效名）、组合框保持可用",
-              not sda.apply_button.get_sensitive()
-              and sda.combo.row.get_sensitive())
-
-    # ---- 联动刷新：多设备选不同 iox，后选生效、其余 scx_io 设备自动跟随 ----
-    @step(100)
-    def iox_follow_apply():
-        global TOAST_MARK
-        TOAST_MARK = len(win.toast_log)
-        nvme = dev_panel(win, "nvme0n1")
-        combo_select(nvme.combo, "iox_merge")
-        nvme.apply_button.emit("clicked")
-
-    @step(600)
-    def iox_followed():
-        sda = dev_panel(win, "sda")
-        nvme = dev_panel(win, "nvme0n1")
-        gp = win.io_global_panel
-        check("后选 iox 生效：nvme0n1 Toast + 全局副标题跟随",
-              win.toast_log[-1]
-              == _("%s switched to %s") % ("nvme0n1", "iox_merge")
-              and gp.combo.row.get_subtitle()
-              == _("Current: %s · global eBPF policy") % "iox_merge",
-              (win.toast_log[-1:], gp.combo.row.get_subtitle()))
-        check("sda 有效名经 PropertiesChanged 自动跟随 iox_merge（不弹 Toast）",
-              (_("Current: %s") % "iox_merge") in sda.group.get_description()
-              and len(win.toast_log) == TOAST_MARK + 1,
-              (sda.group.get_description(), win.toast_log[TOAST_MARK:]))
-        check("nvme0n1 自身有效名 = iox_merge",
-              (_("Current: %s") % "iox_merge") in nvme.group.get_description(),
-              nvme.group.get_description())
-        check("汇总计数含两台 scx_io 设备",
-              win.io_summary_row.get_subtitle()
-              == _("%d block devices · %d using scx_io") % (3, 2),
-              win.io_summary_row.get_subtitle())
-
-    # ---- 别处改全局 iox：副标题与 scx_io 设备跟随，且不弹成功 Toast ----
-    @step(200)
-    def external_io_change():
-        global TOAST_MARK
-        TOAST_MARK = len(win.toast_log)
-        dbus_apply(BUS, IO_PATH, "iox_fifo")
-
-    @step(700)
-    def external_io_changed():
-        sda = dev_panel(win, "sda")
-        nvme = dev_panel(win, "nvme0n1")
-        gp = win.io_global_panel
-        check("别处改全局 iox：全局副标题跟随",
-              gp.combo.row.get_subtitle()
-              == _("Current: %s · global eBPF policy") % "iox_fifo",
-              gp.combo.row.get_subtitle())
-        check("别处改全局 iox：两台 scx_io 设备有效名跟随",
-              (_("Current: %s") % "iox_fifo") in sda.group.get_description()
-              and (_("Current: %s") % "iox_fifo") in nvme.group.get_description(),
-              (sda.group.get_description(), nvme.group.get_description()))
-        check("别处变更不弹成功 Toast",
-              len(win.toast_log) == TOAST_MARK, win.toast_log[TOAST_MARK:])
-
-    # ---- 全局停止：scx_io 设备不回退，有效名=scx_io+未运行提示 ----
-    @step(100)
-    def io_global_stop2():
-        win.io_global_panel.stop_button.emit("clicked")
-        dlg = win._last_dialog
-        dlg.emit("response", "ok")
-
-    @step(500)
-    def io_global_stop2_state():
-        sda = dev_panel(win, "sda")
-        nvme = dev_panel(win, "nvme0n1")
-        gp = win.io_global_panel
-        check("全局停止后副标题回 none",
-              gp.combo.row.get_subtitle()
-              == _("Current: %s · global eBPF policy") % "none",
-              gp.combo.row.get_subtitle())
-        check("scx_io 设备不回退：有效名=scx_io + 未运行提示（StatusMessage 联动）",
-              (_("Current: %s") % "scx_io") in sda.group.get_description()
-              and "no iox policy is running" in sda.group.get_description()
-              and (_("Current: %s") % "scx_io") in nvme.group.get_description(),
-              (sda.group.get_description(), nvme.group.get_description()))
-        check("汇总计数不变（elevator 仍为 scx_io）",
-              win.io_summary_row.get_subtitle()
-              == _("%d block devices · %d using scx_io") % (3, 2),
-              win.io_summary_row.get_subtitle())
-
-    # ---- 热插拔：设备组实时增删，服务信息组保持在页尾 ----
-    @step(200)
-    def hotplug_add():
-        poke(BUS, "hotplug-add", "sdb")
-
-    @step(600)
-    def hotplug_added():
-        check("热插拔后 4 个设备组且页尾仍为服务信息",
-              group_titles(win.io_page)
-              == [_("Status"), _("Global IO Policy"), _("Batch Operations"),
-                  "sda", "nvme0n1", "nvme1n1", "sdb", _("Service Info")],
-              group_titles(win.io_page))
-        check("汇总行计数跟随", win.io_summary_row.get_subtitle()
-              == _("%d block devices · %d using scx_io") % (4, 2),
-              win.io_summary_row.get_subtitle())
-
-    @step(100)
-    def hotplug_remove():
-        poke(BUS, "hotplug-remove", "sdb")
-
-    @step(600)
-    def hotplug_removed():
-        check("拔出后设备组移除",
-              group_titles(win.io_page)
-              == [_("Status"), _("Global IO Policy"), _("Batch Operations"),
-                  "sda", "nvme0n1", "nvme1n1", _("Service Info")],
-              group_titles(win.io_page))
-        check("汇总行计数回落", win.io_summary_row.get_subtitle()
-              == _("%d block devices · %d using scx_io") % (3, 2),
-              win.io_summary_row.get_subtitle())
-
-    # ---- 批量操作（需确认）----
-    @step(200)
-    def batch_scx_io():
-        win.btn_all_scx_io.emit("clicked")
-        dlg = win._last_dialog
-        check("批量切换弹确认", dlg is not None
-              and dlg.get_heading() == _("Switch All to scx_io"),
-              dlg.get_heading() if dlg else None)
-        dlg.emit("response", "ok")
-
-    @step(800)
-    def batch_scx_io_done():
-        check("批量切换 Toast",
-              win.toast_log[-1] == _("Switched all %d devices to scx_io") % 3,
-              win.toast_log[-1:])
-        check("全部设备使用 scx_io 且汇总正确",
-              win.io_summary_row.get_subtitle()
-              == _("%d block devices · %d using scx_io") % (3, 3),
-              win.io_summary_row.get_subtitle())
-        check("批量按钮恢复可用",
-              win.btn_all_scx_io.get_sensitive()
-              and win.btn_all_default.get_sensitive())
-        sda = dev_panel(win, "sda")
-        check("设备描述全部为 scx_io",
-              (_("Current: %s") % "scx_io") in sda.group.get_description())
-
-    @step(100)
-    def batch_restore():
-        win.btn_all_default.emit("clicked")
-        dlg = win._last_dialog
-        check("批量恢复默认弹确认", dlg is not None
-              and dlg.get_heading() == _("Restore All Defaults"))
-        dlg.emit("response", "ok")
-
-    @step(800)
-    def batch_restore_done():
-        check("批量恢复 Toast + 汇总归零",
-              win.toast_log[-1]
-              == _("Restored all %d devices to their defaults") % 3
-              and win.io_summary_row.get_subtitle()
-              == _("%d block devices · %d using scx_io") % (3, 0),
-              (win.toast_log[-1:], win.io_summary_row.get_subtitle()))
-        sda = dev_panel(win, "sda")
-        check("设备恢复各自默认",
-              (_("Current: %s") % "mq-deadline") in sda.group.get_description(),
-              sda.group.get_description())
-
-    # ---- 没有任何设备默认值：批量恢复不可用并说明原因 ----
-    @step(200)
-    def devices_defaults_clear():
-        poke(BUS, "defaults-clear-devices", "")
-
-    @step(600)
-    def devices_defaults_cleared():
-        check("无任何设备默认值时批量恢复不可用",
-              not win.btn_all_default.get_sensitive())
-        check("批量行副标题给出原因",
-              win.io_batch_row.get_subtitle()
-              == _("No device has a default scheduler configured"),
-              win.io_batch_row.get_subtitle())
-        global TOAST_MARK
-        TOAST_MARK = len(win.toast_log)
-        win.btn_all_default.emit("clicked")   # 程序化触发（按钮已置灰）
-
-    @step(400)
-    def devices_defaults_batch_blocked():
-        check("置灰按钮的程序化触发不弹确认框、以 Toast 说明原因",
-              len(win.toast_log) == TOAST_MARK + 1
-              and win.toast_log[-1]
-              == _("No device has a default scheduler configured"),
-              win.toast_log[TOAST_MARK:])
-
-    @step(100)
-    def devices_defaults_restore():
-        for dev in ("sda", "nvme0n1", "nvme1n1"):
-            poke(BUS, "default",
-                 "%s/Io/%s mq-deadline" % (ROOT_PATH, dev))
-
-    @step(600)
-    def devices_defaults_restored():
-        check("默认值恢复后批量恢复重新可用、副标题回默认",
-              win.btn_all_default.get_sensitive()
-              and win.io_batch_row.get_subtitle()
-              == _("Apply one operation to all block devices"),
-              (win.btn_all_default.get_sensitive(),
-               win.io_batch_row.get_subtitle()))
-
-    # ---- 域 DefaultStrategy 为空：恢复按钮不可用并说明原因 ----
-    @step(200)
-    def cpu_default_clear():
-        poke(BUS, "default", "%s/Cpu -" % ROOT_PATH)
-
-    @step(500)
-    def cpu_default_cleared():
-        st = win.cpu_panel.status
-        ops = win.cpu_panel.ops
-        check("无默认值时域恢复按钮不可用",
-              not ops.restore_button.get_sensitive())
-        check("默认策略行说明未配置默认",
-              st.default_row.get_title() == _("Default Policy")
-              and st.default_row.get_subtitle() == _("No default configured"),
-              (st.default_row.get_title(), st.default_row.get_subtitle()))
-
-    @step(200)
-    def cpu_default_reset():
-        poke(BUS, "default", "%s/Cpu none" % ROOT_PATH)
-
-    @step(500)
-    def cpu_default_reset_done():
-        st = win.cpu_panel.status
-        ops = win.cpu_panel.ops
-        check("默认值恢复后按钮可用、默认策略行回到 EEVDF",
-              ops.restore_button.get_sensitive()
-              and st.default_row.get_subtitle()
-              == _("None (EEVDF · kernel default)"),
-              st.default_row.get_subtitle())
-
-    # ---- 错误契约：授权被拒 / 操作在途 / 超时后界面恢复 ----
-    @step(200)
-    def deny_next_apply():
-        poke(BUS, "deny-next",
-             "%s/Cpu the polkit test refused this request" % ROOT_PATH)
-        ops = win.cpu_panel.ops
-        combo_select(ops.combo, "scx_agent")
-        ops.apply_button.emit("clicked")
-        check("被拒调用期间面板 busy",
-              not ops.apply_button.get_sensitive())
-
-    @step(500)
-    def deny_next_state():
-        ops = win.cpu_panel.ops
-        st = win.cpu_panel.status
-        check("授权被拒 → 未授权专文案（含 daemon 原因）",
-              win._banner.get_revealed()
-              and win._banner.get_title().startswith(
-                  _("This action was not authorized.")),
-              win._banner.get_title())
-        check("授权被拒后界面恢复（busy 解除、状态不变）",
-              ops.apply_button.get_sensitive()
-              and ops.combo.row.get_sensitive()
-              and st.state_row.get_title() == _("None (EEVDF · kernel default)"),
-              (ops.apply_button.get_sensitive(), st.state_row.get_title()))
-
-    @step(200)
-    def busy_next_apply():
-        poke(BUS, "busy-next", "%s/Cpu" % ROOT_PATH)
-        ops = win.cpu_panel.ops
-        combo_select(ops.combo, "scx_simple")
-        ops.apply_button.emit("clicked")
-        check("在途调用期间面板 busy",
-              not ops.apply_button.get_sensitive())
-
-    @step(500)
-    def busy_next_state():
-        ops = win.cpu_panel.ops
-        check("操作在途 → 专文案横幅",
-              win._banner.get_revealed()
-              and win._banner.get_title()
-              == _("Another strategy operation is in progress — wait for it "
-                   "to finish and try again."),
-              win._banner.get_title())
-        check("操作在途报错后界面恢复",
-              ops.apply_button.get_sensitive()
-              and ops.combo.row.get_sensitive())
-
-    # ---- 超时按错误域与错误码识别：GLib 的错误消息正文会被系统翻译目录
-    # 本地化，不能按正文匹配分类；反之正文恰好是英文超时短语而错误码不同
-    # 的错误也不得误判为超时 ----
-    @step(100)
-    def timeout_error_code_classification():
-        timeout_text = _("The operation timed out — the daemon may still "
-                         "complete it in the background.")
-        localized = GLib.Error("已到超时限制", Gio.io_error_quark(),
-                               int(Gio.IOErrorEnum.TIMED_OUT))
-        got = window_mod._schedmgr_client.friendly_dbus_error(localized)
-        check("TIMED_OUT 错误码（本地化正文）→ 超时专文案",
-              got == timeout_text, got)
-        misleading = GLib.Error("Timeout was reached", Gio.io_error_quark(),
-                                int(Gio.IOErrorEnum.FAILED))
-        got = window_mod._schedmgr_client.friendly_dbus_error(misleading)
-        check("非 TIMED_OUT 错误码（英文超时正文）→ 不误判为超时",
-              got != timeout_text, got)
-
-    @step(600)
-    def timeout_apply():
-        # 把客户端变更类超时钳制到 300ms（仅本测试进程），并注入 900ms
-        # 的服务端延迟：300ms 时客户端应报超时并恢复界面，900ms 时 daemon
-        # 迟到的完成仍把状态推进
-        window_mod._schedmgr_client.TIMEOUT_MUTATING_MS = 300
-        poke(BUS, "delay-next", "%s/Cpu 900" % ROOT_PATH)
-        ops = win.cpu_panel.ops
-        combo_select(ops.combo, "scx_simple")
-        ops.apply_button.emit("clicked")
-        check("延迟调用期间面板 busy",
-              not ops.apply_button.get_sensitive()
-              and not ops.combo.row.get_sensitive())
-
-    @step(800)
-    def timeout_state():
-        ops = win.cpu_panel.ops
-        st = win.cpu_panel.status
-        check("客户端超时 → 超时专文案横幅",
-              win._banner.get_revealed()
-              and win._banner.get_title()
-              == _("The operation timed out — the daemon may still complete "
-                   "it in the background."),
-              win._banner.get_title())
-        check("超时后界面立即恢复（busy 解除）",
-              ops.apply_button.get_sensitive()
-              and ops.combo.row.get_sensitive()
-              and st.state_row.get_title() == _("None (EEVDF · kernel default)"),
-              st.state_row.get_title())
-
-    @step(1000)
-    def timeout_late_done():
-        st = win.cpu_panel.status
-        check("daemon 迟到的完成仍驱动状态行（scx_simple 运行中）",
-              st.state_row.get_title() == "scx_simple"
-              and _("Running") in st.state_row.get_subtitle(),
-              st.state_row.get_title())
-        window_mod._schedmgr_client.TIMEOUT_MUTATING_MS = 330000
-        dbus_apply(BUS, CPU_PATH, "none")    # 拉回空闲，供后续步骤使用
-
-    # ---- 失败路径：fail-next 注入（Banner+Toast 带 reason，按钮恢复）----
-    @step(200)
-    def fail_next():
-        poke(BUS, "fail-next", "scx_central")
-        ops = win.cpu_panel.ops
-        combo_select(ops.combo, "scx_central")
-        ops.apply_button.emit("clicked")
-
-    @step(600)
-    def fail_next_state():
-        st = win.cpu_panel.status
-        ops = win.cpu_panel.ops
-        failure = _("The policy manager daemon reported a failure.")
-        check("失败 → Banner+Toast 带 reason",
-              win._banner.get_revealed()
-              and (failure in win._banner.get_title()
-                   or failure in win.toast_log[-1]),
-              (win._banner.get_title(), win.toast_log[-1:]))
-        check("失败后状态不变（仍为默认 none）",
-              st.state_row.get_title() == _("None (EEVDF · kernel default)"))
-        check("失败后按钮恢复可用", ops.apply_button.get_sensitive())
-
-    # ---- 回滚显示：切换失败后原策略恢复运行，失败提示与恢复状态并存 ----
-    @step(100)
-    def rollback_setup():
-        ops = win.cpu_panel.ops
-        combo_select(ops.combo, "scx_simple")
-        ops.apply_button.emit("clicked")
-
-    @step(500)
-    def rollback_setup_done():
-        st = win.cpu_panel.status
-        check("回滚场景准备：scx_simple 运行中",
-              st.state_row.get_title() == "scx_simple"
-              and _("Running") in st.state_row.get_subtitle(),
-              st.state_row.get_title())
-
-    @step(100)
-    def rollback_fail_switch():
-        poke(BUS, "fail-switch", "%s/Cpu *" % ROOT_PATH)
-        ops = win.cpu_panel.ops
-        combo_select(ops.combo, "scx_central")
-        ops.apply_button.emit("clicked")
-        check("回滚操作期间面板 busy（整个操作含回滚才解除）",
-              not ops.apply_button.get_sensitive())
-
-    @step(600)
-    def rollback_fail_switch_state():
-        ops = win.cpu_panel.ops
-        st = win.cpu_panel.status
-        failure = _("The policy manager daemon reported a failure.")
-        check("回滚后错误横幅给出合并原因（含原策略恢复说明）",
-              win._banner.get_revealed()
-              and win._banner.get_title().startswith(failure)
-              and "previous strategy 'scx_simple' was restored"
-              in win._banner.get_title(),
-              win._banner.get_title())
-        check("回滚后状态行显示原策略（恢复运行）",
-              st.state_row.get_title() == "scx_simple"
-              and _("Running") in st.state_row.get_subtitle(),
-              st.state_row.get_title())
-        check("回滚后 busy 解除（组合框恢复；Apply 因选中==恢复的策略置灰）",
-              ops.combo.row.get_sensitive()
-              and not ops.apply_button.get_sensitive())
-        props = win.client.domain_props("cpu")
-        check("StatusMessage 数据面携带恢复说明",
-              "running again" in (props.get("status_message") or ""),
-              props.get("status_message"))
-
-    # ---- 别处变更跟随（信号驱动，不弹成功 Toast）----
-    @step(200)
-    def external_change():
-        global TOAST_MARK
-        TOAST_MARK = len(win.toast_log)
-        dbus_apply(BUS, CPU_PATH, "scx_simple")
-
-    @step(700)
-    def external_changed():
-        st = win.cpu_panel.status
-        check("别处变更：状态行跟随刷新",
-              st.state_row.get_title() == "scx_simple",
-              st.state_row.get_title())
-        check("别处变更不弹成功 Toast",
-              len(win.toast_log) == TOAST_MARK, win.toast_log[TOAST_MARK:])
-        check("别处变更后组合框跟随选中",
-              win.cpu_panel.ops.combo.selected_name() == "scx_simple")
-
-    # ---- daemon 掉线 ----
-    @step(200)
-    def kill_mock():
-        MOCK.terminate()
-
-    @step(1200)
-    def offline():
-        gp = win.io_global_panel
-        check("掉线 → StatusPage 服务未运行",
-              win._stack.get_visible_child_name() == "status"
-              and win._status_page.get_title() == _("Service Not Running"),
-              win._status_page.get_title() if win._status_page else None)
-        rows = win.service_group_sets[0]
-        check("掉线后服务信息行为 —", rows[0].get_subtitle() == "—")
-        check("掉线后设备组清空（全局组保留、副标题回 —）",
-              group_titles(win.io_page)
-              == [_("Status"), _("Global IO Policy"), _("Batch Operations"),
-                  _("Service Info")]
-              and gp.combo.row.get_subtitle() == "—",
-              (group_titles(win.io_page), gp.combo.row.get_subtitle()))
-        check("掉线后批量按钮禁用",
-              not win.btn_all_scx_io.get_sensitive()
-              and not win.btn_all_default.get_sensitive())
-        check("掉线后全局组按钮禁用",
-              not gp.apply_button.get_sensitive()
-              and not gp.stop_button.get_sensitive())
+        check("「恢复默认」→ 当前策略回到系统默认",
+              domain("cpu").current in ("", "none"), domain("cpu").current)
+        check("「恢复默认」→ Toast 说换成系统默认",
+              _("%s switched to “%s”") % (daemon_("CPU"),
+                                          daemon_("System default"))
+              in toast_titles(), toast_titles()[-1:])
+        dismiss_toasts()
+        WIN.apply_policy(CPU_PATH, "scx_agent")
+
+    def open_params():
+        check("准备：启动参数前策略在运行", domain("cpu").current == "scx_agent",
+              domain("cpu").current)
+        content = visible_content()
+        more = [button for button in widgets(content, Gtk.Button)
+                if button.get_icon_name() == "view-more-symbolic"][0]
+        more.activate_action("res.params", None)
+
+    def params_dialog():
+        check("启动参数对话框已打开（AdwDialog）",
+              DIALOGS and isinstance(DIALOGS[-1], Adw.Dialog), len(DIALOGS))
+        dialog = DIALOGS[-1] if DIALOGS else None
+        check("启动参数对话框标题", dialog is not None
+              and dialog.get_title() == _("Launch parameters"),
+              dialog.get_title() if dialog is not None else None)
+        rows = widgets(dialog, Adw.EntryRow) if dialog is not None else []
+        check("启动参数对话框里有 AdwEntryRow",
+              len(rows) == 1 and rows[0].get_title() == _("Parameters"),
+              rows and rows[0].get_title())
+        gaps = accessibility_gaps(dialog) if dialog is not None else [("none",)]
+        detail = []
+        if gaps and dialog is not None:
+            for widget in walk(dialog):
+                if isinstance(widget, A11Y_TYPES) and widget.get_mapped() \
+                        and not accessible_name(widget).strip():
+                    parent = widget.get_parent()
+                    detail.append((GObject.type_name(widget.__gtype__),
+                                   list(widget.get_css_classes()),
+                                   GObject.type_name(parent.__gtype__)
+                                   if parent is not None else None,
+                                   widget.get_width(), widget.get_height()))
+        check("启动参数对话框控件都有无障碍角色与名称", not gaps,
+              detail or gaps)
+        if rows:
+            rows[0].set_text("-v")
+        save = buttons_with_label(dialog, _("Save")) if dialog is not None else []
+        check("启动参数对话框有「保存」（suggested-action）",
+              len(save) == 1 and save[0].has_css_class("suggested-action"),
+              save and save[0].get_label())
+        if save:
+            save[0].emit("clicked")
+        INTERACT["params_dialog"] = dialog
+
+    def params_saved():
+        entry = domain("cpu")
+        check("保存 → ApplyStrategyWithParams（mock 的当前参数变化）",
+              entry.params == ("-v",), entry.params)
+        dumped = mock_state()
+        check("mock 侧记录到当前参数",
+              dumped.get(CPU_PATH, {}).get("CurrentParams") == ["-v"],
+              dumped.get(CPU_PATH, {}).get("CurrentParams"))
+        check("保存 → Toast「已保存并重新启动」",
+              _("Saved and restarted") in toast_titles(), toast_titles()[-1:])
+        dismiss_toasts()
+        refresh_page("cpu")
+
+    def copy_command():
+        content = visible_content()
+        more = [button for button in widgets(content, Gtk.Button)
+                if button.get_icon_name() == "view-more-symbolic"][0]
+        more.activate_action("res.copy", None)
+
+    def copied():
+        check("复制等效命令 → Toast 带命令",
+              _("Copied %s") % "schedmgr cpu apply scx_agent"
+              in toast_titles(), toast_titles()[-1:])
+        read_clipboard()
+
+    def clipboard_text():
+        check("剪贴板内容 = schedmgr cpu apply <id>",
+              CLIPBOARD.get("text") == "schedmgr cpu apply scx_agent",
+              CLIPBOARD.get("text"))
+        dismiss_toasts()
+
+    step(0, pick_card)
+    wait_for("卡片点按后策略切换", lambda: domain("cpu").current == "scx_bpfland")
+    wait_for("卡片点按后的 Toast",
+             lambda: _("%s switched to “%s”")
+             % (daemon_("CPU"), daemon_("Interactive first")) in toast_titles())
+    step(100, card_applied)
+    wait_for("撤销后回到 previous", lambda: domain("cpu").current == "scx_agent")
+    wait_for("撤销后页面选中项跟随",
+             lambda: [accessible_name(card) for card in
+                      widgets(body(visible_content()), Gtk.CheckButton)
+                      if card.get_active()]
+             == [accessible_name(card) for card in
+                 widgets(body(visible_content()), Gtk.CheckButton)
+                 if accessible_name(card).startswith(
+                     daemon_("System agents first"))])
+    step(100, apply_finished_page)
+    wait_for("撤销后资源页恢复",
+             lambda: buttons_with_label(body(visible_content()), _("Stop")),
+             detail=lambda: ([button.get_label() for button in
+                              widgets(visible_content(), Gtk.Button)],
+                             WIN.client.pending))
+    step(100, undone)
+    wait_for("回到概览", lambda: visible_page() is WIN._root)
+    def overview_rows_detail():
+        rows = widgets(body(WIN._overview), Gtk.ListBoxRow)
+        return (WIN.client.pending,
+                [[label.get_text() for label in widgets(row, Gtk.Label)][:1]
+                 for row in rows],
+                [len(buttons_with_label(row, _("Change"))) for row in rows],
+                [len(widgets(row, Adw.Spinner)) for row in rows])
+
+    wait_for("切换完成后概览行恢复",
+             lambda: all(buttons_with_label(row, _("Change"))
+                         for row in widgets(body(WIN._overview), Gtk.ListBoxRow)),
+             timeout_ms=2000)
+    step(0, lambda: refresh_page("cpu"))
+    wait_for("概览行全部给出「更换」按钮",
+             lambda: not WIN.client.pending
+             and len([button for row in widgets(body(WIN._overview),
+                                                Gtk.ListBoxRow)
+                      for button in buttons_with_label(row, _("Change"))])
+             == len(widgets(body(WIN._overview), Gtk.ListBoxRow)),
+             detail=overview_rows_detail)
+    wait_settle("概览（交互前）")
+    step(0, change_menu)
+    wait_for("「更换」菜单弹出",
+             lambda: popover_of(INTERACT["change"]).get_mapped())
+    step(100, change_menu_state)
+    wait_for("菜单里选中的策略生效", lambda: domain("cpu").current == "scx_lavd")
+    wait_for("菜单切换的 Toast",
+             lambda: _("%s switched to “%s”")
+             % (daemon_("CPU"), daemon_("Fewer stalls")) in toast_titles())
+    step(100, menu_applied)
+    wait_for("回到 CPU 页", lambda: visible_page().get_title() == daemon_("CPU"))
+    wait_settle("CPU 页（交互前）")
+    wait_for("停用按钮出现",
+             lambda: buttons_with_label(visible_content(), _("Stop")),
+             detail=lambda: (visible_content().get_visible_child_name(),
+                             domain("cpu").current, WIN.client.pending,
+                             [button.get_label() for button in
+                              widgets(visible_content(), Gtk.Button)]))
+    step(0, stop_strategy)
+    wait_for("停用后回到系统默认",
+             lambda: domain("cpu").current in ("", "none"))
+    wait_for("停用的 Toast",
+             lambda: _("%s switched to “%s”")
+             % (daemon_("CPU"), daemon_("System default")) in toast_titles())
+    step(100, stopped)
+    wait_for("重新应用 scx_agent", lambda: domain("cpu").current == "scx_agent")
+    step(200, lambda: refresh_page("cpu"))
+    wait_for("再次运行后页面恢复",
+             lambda: buttons_with_label(body(visible_content()), _("Stop")))
+    wait_settle("CPU 页（运行中）")
+    step(100, running_again)
+    wait_for("重新启动的 Toast",
+             lambda: _("Restarted “%s”") % daemon_("System agents first")
+             in toast_titles())
+    step(100, restarted)
+    wait_for("恢复默认生效", lambda: domain("cpu").current in ("", "none"))
+    wait_for("恢复默认的 Toast",
+             lambda: _("%s switched to “%s”")
+             % (daemon_("CPU"), daemon_("System default")) in toast_titles())
+    step(100, restored)
+    wait_for("准备：再次运行 scx_agent",
+             lambda: domain("cpu").current == "scx_agent")
+    step(200, lambda: refresh_page("cpu"))
+    wait_for("参数前页面恢复",
+             lambda: buttons_with_label(body(visible_content()), _("Stop")))
+    wait_settle("CPU 页（参数前）")
+    step(100, open_params)
+    wait_for("启动参数对话框打开", lambda: len(DIALOGS) >= 1)
+    step(100, params_dialog)
+    wait_for("参数写入客户端", lambda: domain("cpu").params == ("-v",))
+    wait_for("保存参数的 Toast",
+             lambda: _("Saved and restarted") in toast_titles())
+    step(100, params_saved)
+    step(400, copy_command)
+    wait_for("复制命令的 Toast",
+             lambda: _("Copied %s") % "schedmgr cpu apply scx_agent"
+             in toast_titles())
+    step(100, copied)
+    wait_for("剪贴板读回", lambda: CLIPBOARD.get("text") is not None,
+             detail=lambda: (CLIPBOARD, toast_titles()[-2:]))
+    step(100, clipboard_text)
+
+
+INTERACT = {}
 
 
 # ---------------------------------------------------------------------------
-# 进程入口
+# 步骤：磁盘页设备行
 # ---------------------------------------------------------------------------
-APP = None
-WIN = None
-BUS = None
-MOCK = None
-BROKER = None
-SERVER = None
-TOAST_MARK = 0
+def steps_devices():
+    def open_io():
+        WIN.navigate_to("io")
+
+    def io_structure():
+        content = visible_content()
+        entry = domain("io")
+        check("磁盘页：「应用到哪些磁盘」节标题",
+              _("Applies to which disks")
+              in label_texts(content, "heading"))
+        check("磁盘页：节说明「关闭后，这个磁盘改用自己的调度器」",
+              _("Turn one off to give that disk its own scheduler")
+              in [label.get_text() for label in widgets(content, Gtk.Label)])
+        rows = device_rows(content)
+        check("磁盘页：设备行数 = 客户端设备数",
+              len(rows) == len(WIN.client.devices),
+              (len(rows), len(WIN.client.devices)))
+        check("磁盘页：设备行显示型号",
+              [label for _row, label in rows] == ["NVMe SSD", "SATA HDD"],
+              [label for _row, label in rows])
+        sda = row_of_device(content, "SATA HDD")
+        nvme = row_of_device(content, "NVMe SSD")
+        check("磁盘页：统一的磁盘开关为 ON、自己的调度器为 OFF",
+              row_switch(nvme) is not None and row_switch(nvme).get_active()
+              and row_switch(sda) is not None
+              and not row_switch(sda).get_active(),
+              (row_switch(nvme) and row_switch(nvme).get_active(),
+               row_switch(sda) and row_switch(sda).get_active()))
+        dropdown = row_dropdown(sda)
+        check("磁盘页：自己的调度器给出电梯下拉并能读回当前项",
+              dropdown is not None
+              and dropdown.get_selected_item() is not None
+              and dropdown.get_selected_item().get_string() == "mq-deadline",
+              dropdown and dropdown.get_selected_item()
+              and dropdown.get_selected_item().get_string())
+        check("磁盘页：统一策略的磁盘没有电梯下拉",
+              row_dropdown(nvme) is None)
+        check("磁盘页：开关的无障碍名称",
+              accessible_name(row_switch(nvme))
+              == _("%s uses the unified policy") % "NVMe SSD",
+              accessible_name(row_switch(nvme)))
+
+    def sda_on():
+        row = row_of_device(visible_content(), "SATA HDD")
+        row_switch(row).emit("state-set", True)
+
+    def sda_on_done():
+        state = device_state("sda")
+        check("sda 开关 ON → 设备改用统一策略",
+              state is not None and (state.current == "scx_io"
+                                     or state.current.startswith("iox_")),
+              state and state.current)
+        check("sda 开关 ON → Toast「已使用统一策略」",
+              _("%s now uses the unified policy") % "SATA HDD"
+              in toast_titles(), toast_titles()[-1:])
+        check("mock 侧 sda 写的是 scx_io",
+              mock_state().get(IO_PATH + "/sda", {}).get("RawStrategy")
+              == "scx_io",
+              mock_state().get(IO_PATH + "/sda", {}).get("RawStrategy"))
+        dismiss_toasts()
+
+    def sda_off():
+        row = row_of_device(visible_content(), "SATA HDD")
+        switch = row_switch(row)
+        check("统一策略下 sda 的开关为 ON", switch.get_active())
+        switch.emit("state-set", False)
+
+    def sda_off_done():
+        state = device_state("sda")
+        check("sda 开关 OFF → 改用自己的调度器（默认 mq-deadline）",
+              state is not None and state.current == "mq-deadline",
+              state and state.current)
+        check("sda 开关 OFF → Toast「已改用自己的调度器」",
+              _("%s uses its own scheduler") % "SATA HDD"
+              in toast_titles(), toast_titles()[-1:])
+        content = visible_content()
+        row = row_of_device(content, "SATA HDD")
+        dropdown = row_dropdown(row)
+        check("sda 改用自己的调度器后出现电梯下拉",
+              dropdown is not None)
+        INTERACT["dropdown"] = dropdown
+        dismiss_toasts()
+
+    def sda_kyber():
+        dropdown = row_dropdown(row_of_device(visible_content(), "SATA HDD"))
+        model = dropdown.get_model()
+        for index in range(model.get_n_items()):
+            if model.get_item(index).get_string() == "kyber":
+                dropdown.set_selected(index)
+                return
+        check("电梯下拉里有 kyber", False, [model.get_item(i).get_string()
+                                            for i in range(model.get_n_items())])
+
+    def sda_kyber_done():
+        state = device_state("sda")
+        check("下拉选 kyber → 设备改用 kyber",
+              state is not None and state.current == "kyber",
+              state and state.current)
+        check("下拉选 kyber → Toast「已改用 kyber」",
+              _("%s now uses %s") % ("SATA HDD", "kyber") in toast_titles(),
+              toast_titles()[-1:])
+        check("mock 侧 sda 写的是 kyber",
+              mock_state().get(IO_PATH + "/sda", {}).get("RawStrategy")
+              == "kyber", mock_state().get(IO_PATH + "/sda", {}).get("RawStrategy"))
+        toast = last_toast()
+        if toast is not None:
+            toast.emit("button-clicked")
+
+    def sda_undone():
+        state = device_state("sda")
+        check("设备切换的撤销恢复原调度器",
+              state is not None and state.current == "mq-deadline",
+              state and state.current)
+        dismiss_toasts()
+
+    def remove_all():
+        poke("hotplug-remove", "sda")
+        poke("hotplug-remove", "nvme0n1")
+
+    def no_disks():
+        content = visible_content()
+        pages = [page for page in widgets(content, Adw.StatusPage)
+                 if page.get_title() == _("No disks found")]
+        check("io 无设备：「未发现磁盘」",
+              pages and pages[0].get_title() == _("No disks found"),
+              pages and pages[0].get_title())
+        check("io 无设备：说明磁盘接入后会出现在这里",
+              pages and pages[0].get_description()
+              == _("Disks appear here once they are plugged in."),
+              pages and pages[0].get_description())
+
+    def restore_devices():
+        poke("set-devices",
+             "nvme0n1|NVMe SSD|1000000000000|scx_io,"
+             "sda|SATA HDD|500000000000|mq-deadline")
+
+    def devices_back():
+        check("设备恢复后行数回到两台",
+              len(device_rows(visible_content())) == 2,
+              len(device_rows(visible_content())))
+        WIN.navigate_overview()
+
+    step(0, open_io)
+    wait_for("打开磁盘页", lambda: visible_page().get_title() == daemon_("Disk"))
+    wait_settle("磁盘页")
+    step(0, io_structure)
+    step(0, sda_on)
+    wait_for("sda 切到统一策略",
+             lambda: device_state("sda") is not None
+             and (device_state("sda").current == "scx_io"
+                  or device_state("sda").current.startswith("iox_")))
+    wait_for("sda 统一策略的 Toast",
+             lambda: _("%s now uses the unified policy") % "SATA HDD"
+             in toast_titles())
+    step(100, sda_on_done)
+    wait_settle("磁盘页（统一策略）")
+    step(100, sda_off)
+    wait_for("sda 改用自己的调度器",
+             lambda: device_state("sda") is not None
+             and device_state("sda").current == "mq-deadline")
+    wait_for("sda 自定义调度器的 Toast",
+             lambda: _("%s uses its own scheduler") % "SATA HDD"
+             in toast_titles())
+    step(100, sda_off_done)
+    wait_settle("磁盘页（自己的调度器）")
+    step(100, sda_kyber)
+    wait_for("sda 改用 kyber",
+             lambda: device_state("sda") is not None
+             and device_state("sda").current == "kyber")
+    wait_for("sda 改用 kyber 的 Toast",
+             lambda: _("%s now uses %s") % ("SATA HDD", "kyber")
+             in toast_titles())
+    step(100, sda_kyber_done)
+    wait_for("撤销恢复 mq-deadline",
+             lambda: device_state("sda") is not None
+             and device_state("sda").current == "mq-deadline")
+    step(100, sda_undone)
+    wait_settle("磁盘页（撤销后）")
+    step(0, remove_all)
+    wait_for("设备全部移除", lambda: not WIN.client.devices)
+    wait_settle("磁盘页（无设备）")
+    step(100, no_disks)
+    step(0, restore_devices)
+    wait_for("设备重新出现", lambda: len(WIN.client.devices) == 2)
+    wait_settle("磁盘页（设备恢复）")
+    step(100, devices_back)
+
+
+# ---------------------------------------------------------------------------
+# 步骤：连接状态（曾连上后断开）
+# ---------------------------------------------------------------------------
+def connection_banner():
+    box = visible_page().get_child()
+    child = box.get_first_child()
+    while child is not None:
+        if isinstance(child, Adw.Banner):
+            return child
+        child = child.get_next_sibling()
+    return None
+
+
+def steps_connection_states():
+    def vanish():
+        poke("vanish")
+
+    def reconnecting():
+        check("ready 后断开：客户端进入 reconnecting",
+              WIN.client.connection
+              == schedmgr_client.CONNECTION_RECONNECTING,
+              WIN.client.connection)
+        banner = connection_banner()
+        check("ready 后断开：横幅「正在重新连接…」",
+              banner is not None and banner.get_revealed()
+              and banner.get_title().startswith(_("Reconnecting…")),
+              banner and banner.get_title())
+        insensitive = [content.get_sensitive()
+                       for content in WIN._page_content.values()]
+        check("ready 后断开：内容区灰显（横幅保持可用）",
+              insensitive and not any(insensitive), insensitive)
+
+    def timed_out():
+        banner = connection_banner()
+        check("8 s 后横幅改成「已断开」",
+              banner is not None and banner.get_revealed()
+              and banner.get_title() == _("Disconnected"),
+              banner and banner.get_title())
+        check("「已断开」横幅给出「重试」按钮",
+              banner is not None and banner.get_button_label() == _("Retry"),
+              banner and banner.get_button_label())
+        if banner is not None:
+            banner.emit("button-clicked")
+        poke_owner("revive")
+
+    def revived():
+        check("重试 + revive 后恢复连接",
+              WIN.client.connection == schedmgr_client.CONNECTION_CONNECTED
+              and WIN.client.ever_connected, WIN.client.connection)
+        banner = connection_banner()
+        check("恢复后横幅清空", banner is None or not banner.get_revealed(),
+              banner and banner.get_title())
+        check("恢复后保留原有数据（CPU 仍是 scx_agent）",
+              domain("cpu").current == "scx_agent", domain("cpu").current)
+        check("恢复后侧栏仍有四项", len(sidebar_titles()) == 4,
+              sidebar_titles())
+        check("恢复后内容区重新可用",
+              all(content.get_sensitive()
+                  for content in WIN._page_content.values()))
+
+    step(0, vanish)
+    wait_for("vanish 后客户端报告 reconnecting",
+             lambda: WIN.client.connection
+             == schedmgr_client.CONNECTION_RECONNECTING or
+             WIN.client.connection == schedmgr_client.CONNECTION_DISCONNECTED,
+             timeout_ms=10000)
+    wait_settle("断开横幅")
+    step(100, reconnecting)
+    # 客户端在 8 s 后把横幅改成“已断开”
+    step(9000, timed_out)
+    wait_for("revive 后重新连上",
+             lambda: WIN.client.connection
+             == schedmgr_client.CONNECTION_CONNECTED
+             and WIN.client.ever_connected, timeout_ms=15000)
+    wait_settle("重连后")
+    step(100, revived)
+
+
+# ---------------------------------------------------------------------------
+# 步骤：CPU 不可用
+# ---------------------------------------------------------------------------
+def steps_unavailable():
+    def disable_cpu():
+        poke("set-available", "cpu false")
+
+    def cpu_unavailable():
+        check("CPU 不可用：客户端标记 available=False",
+              domain("cpu").available is False, domain("cpu").available)
+        WIN.navigate_to("cpu")
+
+    def cpu_status_page():
+        content = visible_content()
+        pages = widgets(content, Adw.StatusPage)
+        check("CPU 不可用：资源页换成状态页",
+              pages and content.get_visible_child_name() == "status",
+              content.get_visible_child_name())
+        check("CPU 不可用：标题「此内核不能更换 CPU 策略」",
+              pages and pages[0].get_title()
+              == _("This kernel can't change the %s policy") % daemon_("CPU"),
+              pages and pages[0].get_title())
+        check("CPU 不可用：说明取守护进程的 StatusMessage",
+              pages and pages[0].get_description()
+              and daemon_("simulated unavailability")
+              in pages[0].get_description(),
+              pages and pages[0].get_description())
+        WIN.navigate_overview()
+
+    def overview_without_cpu():
+        content = body(WIN._overview)
+        rows = widgets(content, Gtk.ListBoxRow)
+        check("CPU 不可用：概览里 CPU 行消失", len(rows) == 2, len(rows))
+        subtitle = first_label(content, "body")
+        expected = _("%s use the system default.") % daemon_("CPU")
+        check("CPU 不可用：概览副标题列出 CPU 使用系统默认",
+              subtitle is not None and subtitle.get_text() == expected,
+              (subtitle and subtitle.get_text(), expected))
+        headline = first_label(content, "title-1")
+        expected_headline = _n("%d resource class switched policy",
+                               "%d resource classes switched policy", 2) % 2
+        check("CPU 不可用：概览大标题计两资源类",
+              headline is not None and headline.get_text() == expected_headline,
+              headline and headline.get_text())
+
+    def enable_cpu():
+        poke("set-available", "cpu true")
+
+    def cpu_back():
+        check("CPU 恢复可用", domain("cpu").available is True)
+        check("CPU 恢复后概览行回到三行",
+              len(widgets(WIN._overview, Gtk.ListBoxRow)) == 3,
+              len(widgets(WIN._overview, Gtk.ListBoxRow)))
+
+    step(0, disable_cpu)
+    wait_for("CPU 变为不可用", lambda: domain("cpu").available is False)
+    step(100, cpu_unavailable)
+    wait_for("CPU 资源页显示状态页",
+             lambda: widgets(visible_content(), Adw.StatusPage))
+    wait_settle("CPU 不可用状态页")
+    step(100, cpu_status_page)
+    wait_for("回到概览", lambda: visible_page() is WIN._root)
+    wait_settle("概览（CPU 不可用）")
+    step(100, overview_without_cpu)
+    step(0, enable_cpu)
+    wait_for("CPU 恢复可用", lambda: domain("cpu").available is True)
+    wait_settle("概览（CPU 恢复）")
+    step(100, cpu_back)
+
+
+# ---------------------------------------------------------------------------
+# 步骤：切换失败
+# ---------------------------------------------------------------------------
+def steps_failure():
+    def fail_apply():
+        poke("fail-next", "scx_lavd")
+        WIN.apply_policy(CPU_PATH, "scx_lavd")
+
+    def failed():
+        check("切换失败：失败横幅出现",
+              WIN.failure_banner.visible, WIN.failure_banner.title)
+        expected = _("Couldn't switch to “%s”, restored “%s”") % (
+            daemon_("Fewer stalls"), daemon_("System agents first"))
+        check("失败横幅文案带目标策略与已恢复的策略",
+              WIN.failure_banner.title == expected,
+              (WIN.failure_banner.title, expected))
+        check("失败横幅的按钮是「详情」",
+              WIN.failure_banner.detail_label == _("Details"),
+              WIN.failure_banner.detail_label)
+        check("失败横幅在页面上可见",
+              any(banner.get_revealed()
+                  for banner in widgets(visible_page(), Adw.Banner)))
+        check("失败后策略保持原样", domain("cpu").current == "scx_agent",
+              domain("cpu").current)
+        banner = [banner for banner in widgets(visible_page(), Adw.Banner)
+                  if banner.get_revealed() and banner.get_button_label()
+                  == _("Details")]
+        check("失败横幅挂上了「详情」按钮", len(banner) == 1)
+        if banner:
+            banner[0].emit("button-clicked")
+
+    def failure_dialog():
+        dialog = DIALOGS[-1] if DIALOGS else None
+        check("「详情」→ 对话框「切换失败」",
+              dialog is not None and dialog.get_title() == _("Switch Failed"),
+              dialog and dialog.get_title())
+        texts = [label.get_text() for label in widgets(dialog, Gtk.Label)] \
+            if dialog is not None else []
+        check("失败对话框说明系统已恢复原策略",
+              _("The new policy didn't start, so the system restored the "
+                "previous one.") in texts, texts[:3])
+        check("失败对话框给出守护进程原因",
+              any("simulated confirmation failure" in text for text in texts),
+              texts)
+        copy = buttons_with_label(dialog, _("Copy Log")) if dialog else []
+        check("失败对话框有「复制日志」（suggested-action）",
+              len(copy) == 1 and copy[0].has_css_class("suggested-action"))
+        if dialog is not None:
+            dialog.close()
+        WIN.failure_banner.clear()
+
+    def cleared():
+        check("关闭对话框并清除失败横幅后横幅消失",
+              not WIN.failure_banner.visible)
+        dismiss_toasts()
+
+    step(0, fail_apply)
+    wait_for("失败横幅出现", lambda: WIN.failure_banner.visible, timeout_ms=12000)
+    wait_settle("失败横幅")
+    step(100, failed)
+    wait_for("切换失败对话框打开", lambda: len(DIALOGS) >= 2)
+    step(100, failure_dialog)
+    step(100, cleared)
+
+
+# ---------------------------------------------------------------------------
+# 步骤：策略少于 7 种时不给搜索与用途筛选
+# ---------------------------------------------------------------------------
+def steps_small_catalog():
+    def add_domain():
+        poke("add-domain", "gpu|GPU|gpx_share,nex_fq")
+        WIN.client.reconnect()
+
+    def added():
+        entry = domain("gpu")
+        check("新增的资源类型出现在侧栏与客户端里",
+              entry is not None and len(entry.strategies) == 2
+              and len(sidebar_titles()) == 5,
+              (entry is not None and len(entry.strategies),
+               sidebar_titles()))
+        WIN.navigate_to("gpu")
+
+    def small_page():
+        content = visible_content()
+        check("策略数 ≤ 6 时没有搜索框",
+              not content._search.get_visible(),
+              content._search.get_visible())
+        check("策略数 ≤ 6 时没有用途下拉",
+              not content._purpose_dd.get_visible(),
+              content._purpose_dd.get_visible())
+        check("策略数 ≤ 6 时卡片数 = 策略数",
+              len(widgets(content, Gtk.CheckButton)) == 2,
+              len(widgets(content, Gtk.CheckButton)))
+        check("小目录页的页头标题是域标题",
+              header_title(visible_page()) == daemon_("GPU"),
+              header_title(visible_page()))
+        WIN.navigate_overview()
+
+    step(0, add_domain)
+    wait_for("新增资源类型后客户端就绪",
+             lambda: domain("gpu") is not None
+             and WIN.client.ever_connected
+             and not any(entry.loading for entry in WIN.client.domains),
+             timeout_ms=15000)
+    wait_settle("新增资源类型后")
+    step(100, added)
+    wait_for("打开小目录页",
+             lambda: visible_page().get_title() == daemon_("GPU"))
+    wait_settle("小目录页")
+    step(100, small_page)
+    wait_for("回到概览（小目录之后）",
+             lambda: visible_page() is WIN._root)
+
+
+# ---------------------------------------------------------------------------
+# 步骤：无障碍与示意图
+# ---------------------------------------------------------------------------
+def steps_accessibility():
+    def page_a11y(kind):
+        def run():
+            content = visible_content() if kind != "overview" else WIN._overview
+            gaps = accessibility_gaps(content)
+            check("%s 页：交互控件都有无障碍角色与名称" % kind, not gaps,
+                  gaps[:5])
+
+        return run
+
+    def diagrams(kind):
+        def run():
+            content = visible_content() if kind != "overview" else WIN._overview
+            found = diagram_widgets(content)
+            check("%s 页：有示意图控件" % kind, bool(found), len(found))
+            prefix = _("Diagram: %s") % ""
+            wrong = []
+            for widget in found:
+                role = widget.get_accessible_role().value_nick
+                intended = ACCESSIBLE_ROLES.get(widget)
+                name = accessible_name(widget)
+                if widget.caption:
+                    if intended != Gtk.AccessibleRole.IMG \
+                            or not name.startswith(prefix) or role not in ("img",
+                                                                         "label"):
+                        wrong.append((widget.key, role, intended, name[:20]))
+                elif not name:
+                    wrong.append((widget.key, role, intended, name[:20]))
+            check("%s 页：有图的示意图角色 IMG、名称以「%s」开头" % (kind, prefix),
+                  bool(found) and not wrong, wrong[:3])
+
+        return run
+
+    def open_page(kind):
+        def run():
+            if kind == "overview":
+                WIN.navigate_overview()
+            else:
+                WIN.navigate_to(kind)
+
+        return run
+
+    for kind in ("overview",) + KINDS:
+        step(0, open_page(kind))
+        if kind == "overview":
+            wait_for("回到概览（无障碍）", lambda: visible_page() is WIN._root)
+        else:
+            wait_for("打开 %s 页（无障碍）" % kind,
+                     lambda kind=kind: domain(kind) is not None
+                     and visible_page().get_title() == daemon_(PAGE_TITLES[kind]))
+        wait_settle("无障碍检查 %s" % kind)
+        step(0, page_a11y(kind))
+        step(0, diagrams(kind))
+
+
+# ---------------------------------------------------------------------------
+# 步骤：布局矩阵（两种尺寸 × 两种主题 × 四个页面）
+# ---------------------------------------------------------------------------
+SIZES = ((1000, 700), (640, 480))
+THEMES = ((Adw.ColorScheme.FORCE_LIGHT, "light"),
+          (Adw.ColorScheme.FORCE_DARK, "dark"))
+
+
+def resize_step(width, height):
+    def run():
+        WIN.set_default_size(width, height)
+
+    return run
+
+
+def expect_size(width, height):
+    def predicate():
+        # 无窗口管理器时 GTK 把 CSD 阴影从请求尺寸里扣掉（实测差 10），
+        # 内容的自然尺寸也可能让窗口略大：允许一点余量，超出说明缩不到目标
+        return (width - 30 <= WIN.get_width() <= width
+                and height - 30 <= WIN.get_height() <= height)
+
+    return predicate
+
+
+def layout_page(width, height, theme, kind):
+    def run():
+        content = visible_content() if kind != "overview" else WIN._overview
+        label = "%d×%d %s %s（实测 %d×%d）" % (
+            width, height, theme, kind, WIN.get_width(), WIN.get_height())
+        overflow = label_overflow()
+        check("布局 %s：没有标签溢出" % label, not overflow, overflow[:4])
+        suggested = [widget for widget in walk(content)
+                     if widget.has_css_class("suggested-action")
+                     and widget.get_mapped()]
+        check("布局 %s：最多一个 suggested-action" % label,
+              len(suggested) <= 1,
+              [getattr(widget, "get_label", lambda: None)()
+               for widget in suggested])
+
+    return run
+
+
+def steps_layout():
+    def open_page(kind):
+        def run():
+            if kind == "overview":
+                WIN.navigate_overview()
+            else:
+                WIN.navigate_to(kind)
+
+        return run
+
+    for width, height in SIZES:
+        for scheme, theme in THEMES:
+            def apply_theme(scheme=scheme, theme=theme):
+                Adw.StyleManager.get_default().set_color_scheme(scheme)
+                check("主题切换到 %s" % theme,
+                      Adw.StyleManager.get_default().get_dark()
+                      == (scheme == Adw.ColorScheme.FORCE_DARK),
+                      Adw.StyleManager.get_default().get_dark())
+
+            step(0, resize_step(width, height))
+            wait_for("窗口尺寸 %d×%d" % (width, height),
+                     expect_size(width, height), timeout_ms=6000)
+            step(50, apply_theme)
+            for kind in ("overview",) + KINDS:
+                step(0, open_page(kind))
+                if kind == "overview":
+                    wait_for("布局：回到概览", lambda: visible_page() is WIN._root)
+                else:
+                    wait_for("布局：打开 %s" % kind,
+                             lambda kind=kind: visible_page().get_title()
+                             == daemon_(PAGE_TITLES[kind]), timeout_ms=6000)
+                wait_settle("布局 %d×%d %s %s" % (width, height, theme, kind))
+                step(0, layout_page(width, height, theme, kind))
+
+
+    def restore():
+        WIN.set_default_size(1000, 700)
+        Adw.StyleManager.get_default().set_color_scheme(
+            Adw.ColorScheme.DEFAULT)
+        WIN.navigate_to("cpu")
+
+    step(0, restore)
+    wait_for("恢复默认尺寸", expect_size(1000, 700), timeout_ms=6000)
+
+
+# ---------------------------------------------------------------------------
+# 步骤：快捷键 <Control>f
+# ---------------------------------------------------------------------------
+def steps_shortcut():
+    def press():
+        controllers = WIN.observe_controllers()
+        trigger_strings = []
+        target = None
+        for index in range(controllers.get_n_items()):
+            controller = controllers.get_item(index)
+            if not isinstance(controller, Gtk.ShortcutController):
+                continue
+            for position in range(controller.get_n_items()):
+                shortcut = controller.get_item(position)
+                trigger = shortcut.get_trigger()
+                text = trigger.to_string() if trigger is not None else ""
+                trigger_strings.append(text)
+                if text == "<Control>f":
+                    target = shortcut
+        check("窗口装有 <Control>f 快捷键",
+              target is not None and "<Control>f" in trigger_strings,
+              trigger_strings)
+        if target is None:
+            return
+        activated = target.get_action().activate(
+            Gtk.ShortcutActionFlags.EXCLUSIVE, WIN, None)
+        check("合成 <Control>f 得到处理（返回 True）", activated is True,
+              activated)
+
+    def focused():
+        content = visible_content()
+        check("<Control>f 后焦点落到搜索框",
+              focus_within(content._search),
+              type(WIN.get_focus()).__name__ if WIN.get_focus() else None)
+
+    wait_for("快捷键前搜索框就位",
+             lambda: visible_content()._search.get_mapped()
+             and visible_content()._search.get_visible())
+    step(0, press)
+    step(300, focused)
+
+
+# ---------------------------------------------------------------------------
+# 组装
+# ---------------------------------------------------------------------------
+def build_steps():
+    steps_connecting()
+    steps_structure()
+    steps_navigation()
+    steps_resource_structure()
+    steps_interactions()
+    steps_devices()
+    steps_connection_states()
+    steps_unavailable()
+    steps_failure()
+    steps_small_catalog()
+    steps_accessibility()
+    steps_layout()
+    steps_shortcut()
+
+
+def install_accessible_recorder():
+    """记下应用给出的无障碍名称与示意图角色。
+
+    GTK 这一代从 PyGObject 读不回 AT-SPI 名称，角色读回也不稳定（重建过的
+    页面里示意图会读成 label），所以名称靠 ``update_property`` 的记录回退，
+    示意图角色在 ``Diagram`` 设完的那一刻记下来再比对。
+    """
+    import widgets.diagram as diagram_module
+
+    original_sync = diagram_module.Diagram._sync_accessible
+
+    def sync_accessible(self):
+        original_sync(self)
+        ACCESSIBLE_ROLES[self] = self.get_accessible_role()
+
+    diagram_module.Diagram._sync_accessible = sync_accessible
+
+    original = Gtk.Widget.update_property
+
+    def update_property(widget, properties, values):
+        for prop, value in zip(properties, values):
+            if prop == Gtk.AccessibleProperty.LABEL:
+                ACCESSIBLE_LABELS.setdefault(widget, value)
+        return original(widget, properties, values)
+
+    Gtk.Widget.update_property = update_property
 
 
 def main():
-    global APP, WIN, BUS, MOCK, BROKER, SERVER
-    tmpdir = tempfile.mkdtemp(prefix="schedmgr-uitest-")
-    # 无论正常结束、断言失败还是异常退出，都清理本进程创建的临时目录
+    global APP, CONN, BROKER, SERVER, TMPDIR
+    TMPDIR = tempfile.mkdtemp(prefix="schedmgr-uitest-")
     try:
-        if "--inner" in sys.argv:
-            # dbus-run-session 通路：总线由外层的 dbus-run-session 提供并经环境
-            # 注入，本进程不再自建
-            address = os.environ.get("DBUS_SESSION_BUS_ADDRESS", "").strip()
-            if not address:
-                print("uitest: FAIL: DBUS_SESSION_BUS_ADDRESS is not set in the "
-                      "dbus-run-session environment", flush=True)
-                return 1
-            BUS = Gio.DBusConnection.new_for_address_sync(
-                address,
-                Gio.DBusConnectionFlags.AUTHENTICATION_CLIENT
-                | Gio.DBusConnectionFlags.MESSAGE_BUS_CONNECTION,
-                None, None)
-            SERVER = None
-            BROKER = None
-        elif shutil.which("dbus-run-session"):
-            # dbus-run-session 自备整条 session 总线，通路选择与 tests/ 下的
-            # daemon-contract.py / system-idle.sh 一致：它优先；在没有它的环境
-            # （如无 dbus-run-session 的宿主机）落到套接字激活的 dbus-broker
-            print("uitest: transport = dbus-run-session", flush=True)
-            return subprocess.run(
-                ["dbus-run-session", "--", sys.executable, "-I",
-                 os.path.abspath(__file__), "--inner"]).returncode
-        else:
-            print("uitest: transport = socket-activated dbus-broker", flush=True)
-            address, BUS, SERVER, BROKER = start_private_bus(tmpdir)
-        os.environ["KLEINIA_SCHEDMGR_ADDRESS"] = address  # 测试钩子：直连私有总线
-
-        mock_log = open(os.path.join(tmpdir, "mock.log"), "w+")
-        MOCK = subprocess.Popen(
-            [sys.executable, os.path.join(HERE, "mock-schedmgrd.py")],
-            env=dict(os.environ, DBUS_SESSION_BUS_ADDRESS=address),
-            stdout=subprocess.DEVNULL, stderr=mock_log)
-        if not wait_name(BUS):
-            print("FAIL: mock-schedmgrd 未在私有总线上就绪", flush=True)
-            print("RESULT: PASS=0 FAIL=1", flush=True)
-            return 1
+        address, CONN, BROKER, SERVER = uisnap.start_private_bus(TMPDIR)
+        os.environ["KLEINIA_SCHEDMGR_ADDRESS"] = address
+        install_accessible_recorder()
 
         APP = Adw.Application(application_id="io.kleinia.SchedMgr.UITest",
                               flags=Gio.ApplicationFlags.NON_UNIQUE)
 
         def on_activate(app):
             global WIN
-            # 深色用例：创建窗口前强制深色；浅色对称用例改为 FORCE_LIGHT 并
-            # 断言后恢复 DEFAULT（跟随系统）
-            Adw.StyleManager.get_default().set_color_scheme(
-                Adw.ColorScheme.FORCE_DARK)
-            WIN = window_mod.SchedMgrWindow(APP, Gio.BusType.SESSION)
+            WIN = window_mod.SchedMgrWindow(app, Gio.BusType.SESSION)
+            CONNECT["created_at"] = time.monotonic()
+            spinners = widgets(WIN._overview, Adw.Spinner)
+            loading = [label for label in widgets(WIN._overview, Gtk.Label)
+                       if label.get_text() == _("Loading…")]
+            CONNECT["spinner_hidden_at_start"] = (
+                bool(spinners) and not spinners[0].get_visible()
+                and bool(loading) and not loading[0].get_visible())
+            CONNECT["spinner_start"] = [spinner.get_visible()
+                                        for spinner in spinners]
             app.add_window(WIN)
             WIN.present()
+            install_hooks()
             build_steps()
-            GLib.timeout_add(700, _run_next_step)
+            GLib.timeout_add(50, _run_next_step)
 
         APP.connect("activate", on_activate)
-        try:
-            APP.run([])
-        finally:
-            for proc in (MOCK, BROKER):
-                if proc is not None and proc.poll() is None:
-                    proc.kill()
-            try:
-                mock_log.flush()
-                mock_log.seek(0)
-                print("--- mock-schedmgrd 日志尾部 ---", flush=True)
-                print(mock_log.read()[-1200:], flush=True)
-            except Exception:
-                pass
-            try:
-                BUS.close()
-            except Exception:
-                pass
-            if SERVER is not None:
-                SERVER.close()
-            mock_log.close()
-        rc = 0 if FAIL == 0 else 1
-        print("uitest 退出码 rc=%d" % rc, flush=True)
-        return rc
+        APP.run([])
+    except uisnap.SnapError as error:
+        print("uitest: error: %s" % error, file=sys.stderr, flush=True)
+        print("RESULT: PASS=%d FAIL=%d" % (PASS, FAIL + 1), flush=True)
+        return 2
     finally:
-        shutil.rmtree(tmpdir)
+        stop_mock()
+        if MOCK_LOG is not None:
+            try:
+                MOCK_LOG.flush()
+                MOCK_LOG.seek(0)
+                tail = MOCK_LOG.read()[-1500:]
+                if tail.strip():
+                    print("--- mock-schedmgrd 日志尾部 ---", flush=True)
+                    print(tail, flush=True)
+            except Exception:
+                pass
+            MOCK_LOG.close()
+        if CONN is not None:
+            CONN.close()
+        if BROKER is not None and BROKER.poll() is None:
+            BROKER.kill()
+        if SERVER is not None:
+            SERVER.close()
+    print("uitest 退出码 rc=%d" % (0 if FAIL == 0 else 1), flush=True)
+    return 0 if FAIL == 0 else 1
 
+
+TMPDIR = None
 
 if __name__ == "__main__":
     sys.exit(main())
