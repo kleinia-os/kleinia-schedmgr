@@ -10,7 +10,8 @@
   1. **抽取**：按域从源码抽取翻译调用（等价 xgettext --keyword=_）：
        * io.kleinia.SchedMgr    —— app/ 的 Python 源码，``_("...")``，ast 解析；
        * kleinia-schedmgrd      —— daemon/ 的 C 源码，``_("...")``，先剥注释
-         再正则匹配（glib/gi18n.h 的 gettext 包装宏）；
+         再正则匹配（glib/gi18n.h 的 gettext 包装宏）；外加策略目录
+         daemon/strategies.ini 的元数据键（这些键的值本身就是 msgid）；
        * kleinia-schedmgr      —— extension/schedmgr@kleinia.io/ 的 JS 源码，
          ``_("...")`` 与复数 ``_n("...", "...", n)``，先剥注释再正则匹配
          （GNOME Shell 45+ 的 gettext / ngettext 导出）。
@@ -60,6 +61,11 @@ DOMAINS = [
         "root": os.path.join(REPO_DIR, "daemon"),
         "sources": ["schedmgrd.c", "schedmgr-core.c", "dbus-server.c",
                     "backend-sim.c", "backend-system.c"],
+        "gkey_files": [
+            ("strategies.ini",
+             ("Name", "Description", "SuitedFor", "Group",
+              "GroupDescription")),
+        ],
         "locale_dir": os.path.join(REPO_DIR, "daemon", "locale"),
     },
     {
@@ -245,11 +251,43 @@ def extract_js(src_root, sources):
     return entries, plurals
 
 
+def extract_gkey(src_root, files):
+    """GKeyFile：策略目录 daemon/strategies.ini 里列出的键，其值本身就是
+    守护进程域的 msgid（组名只决定分区与顺序，不参与翻译）。"""
+    entries = {}
+    for name, keys in files:
+        path = os.path.join(src_root, name)
+        if not os.path.isfile(path):
+            raise SystemExit("gen-translations: missing source file: %s"
+                             % path)
+        for lineno, raw in enumerate(open(path, encoding="utf-8"), 1):
+            line = raw.strip()
+            if not line or line[0] in "#;":
+                continue
+            if line.startswith("["):
+                if not line.endswith("]"):
+                    raise SystemExit("gen-translations: %s:%d — 组名缺少 ]"
+                                     % (name, lineno))
+                continue
+            key, sep, value = line.partition("=")
+            if not sep:
+                raise SystemExit("gen-translations: %s:%d — 不是 key=value"
+                                 % (name, lineno))
+            value = value.strip()
+            if key.strip() in keys and value:
+                entries.setdefault(value, []).append((name, lineno))
+    return entries
+
+
 EXTRACTORS = {"python": extract_python, "c": extract_c, "js": extract_js}
 
 
 def extract(spec):
     entries, plurals = EXTRACTORS[spec["kind"]](spec["root"], spec["sources"])
+    if spec.get("gkey_files"):
+        for msgid, places in extract_gkey(spec["root"],
+                                          spec["gkey_files"]).items():
+            entries.setdefault(msgid, []).extend(places)
     return entries, plurals
 
 

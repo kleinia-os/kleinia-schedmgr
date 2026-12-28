@@ -13,51 +13,343 @@ msgstr ""
 "Plural-Forms: nplurals=1; plural=0;\n"
 "X-Generator: locale/gen-translations.py\n"
 
-#: backend-sim.c:127 backend-system.c:1665
-msgid "%s (global eBPF policy)"
-msgstr "%s（全局 eBPF 策略）"
+#: strategies.ini:63
+msgid "A port of the kernel's default policy, with rules you can switch on and off one by one to compare."
+msgstr "内核默认策略的移植版，可以逐条开关规则来比较。"
 
-#: schedmgr-core.c:599 schedmgr-core.c:611
-msgid "BPF-threaded multi-domain scheduler (rusty)"
-msgstr "BPF 线程化多域调度器（rusty）"
+#: strategies.ini:64
+msgid "A/B testing"
+msgstr "对比测试"
 
-#: schedmgr-core.c:633
+#: strategies.ini:91
+msgid "Adjusts itself"
+msgstr "自动调节"
+
+#: strategies.ini:28
+msgid "Agents"
+msgstr "智能体"
+
+#: strategies.ini:52
+msgid "Audio and video"
+msgstr "音视频"
+
+#: strategies.ini:99 strategies.ini:106
+msgid "Audio, games, compiling"
+msgstr "音频、游戏、编译"
+
+#: strategies.ini:233
+msgid "BFQ"
+msgstr "BFQ"
+
+#: strategies.ini:79
+msgid "Balanced partitions"
+msgstr "分区均衡"
+
+#: strategies.ini:259
 msgid "Budget Fair Queueing scheduler"
 msgstr "预算公平队列调度器"
 
-#: dbus-server.c:428
+#: strategies.ini:182
+msgid "Bulk scans do not push the data you use out of the way. The scanning threads have to be registered first."
+msgstr "批量扫描不会挤走常用数据。需要先登记扫描线程。"
+
+#: dbus-server.c:444
 msgid "CPU scheduler"
 msgstr "CPU 调度器"
 
-#: schedmgr-core.c:589 backend-sim.c:23
-msgid "EEVDF (kernel default scheduling class)"
-msgstr "EEVDF（内核默认调度类）"
+#: strategies.ini:161
+msgid "Compares a sample of 20 pieces of data each time and moves out the ones used least."
+msgstr "每次抽 20 份比较，移出使用次数最少的。"
 
-#: dbus-server.c:440
+#: strategies.ini:74
+msgid "Compares two groups of cores each time and puts the task on the less busy one."
+msgstr "每次比较两组核心，把任务放到较闲的一组。"
+
+#: strategies.ini:238
+msgid "Counts which neighbouring requests could be merged. By default it only counts and merges nothing."
+msgstr "统计哪些相邻请求可以合并。默认只统计，不合并。"
+
+#: strategies.ini:146
+msgid "Data used only once leaves quickly; it stays for good once it is used again."
+msgstr "只用一次的数据很快移出，再次用到才长期保留。"
+
+#: strategies.ini:183
+msgid "Databases"
+msgstr "数据库"
+
+#: strategies.ini:104
+msgid "Delay score"
+msgstr "延迟评分"
+
+#: strategies.ini:29 strategies.ini:35 strategies.ini:41 strategies.ini:47 strategies.ini:53 strategies.ini:59 strategies.ini:65 strategies.ini:70
+msgid "Desktop"
+msgstr "桌面"
+
+#: strategies.ini:62
+msgid "EEVDF port"
+msgstr "EEVDF 移植版"
+
+#: strategies.ini:213
+msgid "Each disk on its own"
+msgstr "各磁盘自行安排"
+
+#: strategies.ini:243
+msgid "Empty policy"
+msgstr "空策略"
+
+#: strategies.ini:151
+msgid "Estimates how likely each piece of data is to be used again and moves out the least likely first."
+msgstr "估算每份数据再次用到的可能，先移出最低的。"
+
+#: strategies.ini:232
+msgid "Every application takes turns with a share of the read and write budget, and interactive ones go first."
+msgstr "每个应用轮流得到一份读写额度，交互应用优先。"
+
+#: strategies.ini:86
+msgid "Every core has its own queue and helps the others only when it cannot keep up."
+msgstr "每个核心有自己的队列，忙不过来时才互相帮忙。"
+
+#: strategies.ini:34
+msgid "Everyday desktop"
+msgstr "日常桌面"
+
+#: strategies.ini:100 strategies.ini:107
+msgid "Experimental"
+msgstr "实验性"
+
+#: strategies.ini:209
+msgid "Fast SSDs"
+msgstr "高速固态硬盘"
+
+#: strategies.ini:38
+msgid "Fewer stalls"
+msgstr "减少卡顿"
+
+#: strategies.ini:207
+msgid "First come, first served"
+msgstr "先到先处理"
+
+#: strategies.ini:165
+msgid "First in, first out"
+msgstr "先进先出"
+
+#: strategies.ini:50
+msgid "First to give way goes first"
+msgstr "先让出的先运行"
+
+#: strategies.ini:240
+msgid "For testing that loading and observation work; not meant for everyday use."
+msgstr "测试用（用来检查加载和观察请求，不适合日常使用）"
+
+#: strategies.ini:40 strategies.ini:46
+msgid "Gaming"
+msgstr "游戏"
+
+#: strategies.ini:147 strategies.ini:152 strategies.ini:157 strategies.ini:162 strategies.ini:167 strategies.ini:172
+msgid "General"
+msgstr "通用"
+
+#: strategies.ini:58
+msgid "General use"
+msgstr "通用"
+
+#: strategies.ini:155
+msgid "Generations by age"
+msgstr "按新旧分代"
+
+#: strategies.ini:226
+msgid "Gives reads and writes each a latency target and handles fewer requests at once when it slows down."
+msgstr "给读取和写入各设延迟目标，变慢时减少同时处理的请求。"
+
+#: strategies.ini:218
+msgid "Graded deadlines"
+msgstr "分级限时"
+
+#: strategies.ini:97
+msgid "Graded feedback"
+msgstr "分级反馈"
+
+#: strategies.ini:75
+msgid "High throughput"
+msgstr "高吞吐"
+
+#: dbus-server.c:456
 msgid "IO policy"
 msgstr "IO 策略"
 
-#: schedmgr-core.c:632
+#: strategies.ini:32
+msgid "Interactive first"
+msgstr "交互优先"
+
+#: strategies.ini:150
+msgid "Keep by estimate"
+msgstr "按估值保留"
+
+#: strategies.ini:92
+msgid "Keeps measuring waiting time and adjusts how long and where tasks run on its own."
+msgstr "持续测量等待时间，自动调整运行时长和位置。"
+
+#: strategies.ini:221 strategies.ini:228 strategies.ini:234
+msgid "Kernel-named policies"
+msgstr "与内核同名的策略"
+
+#: strategies.ini:192 strategies.ini:198 strategies.ini:204 strategies.ini:210 strategies.ini:215
+msgid "Kleinia policies"
+msgstr "Kleinia 策略"
+
+#: strategies.ini:227
+msgid "Kyber"
+msgstr "Kyber"
+
+#: strategies.ini:256
 msgid "Kyber I/O scheduler"
 msgstr "Kyber I/O 调度器"
 
-#: schedmgr-core.c:656
-msgid "Kyber-style iosched_ext policy"
-msgstr "Kyber 风格的 iosched_ext 策略"
+#: strategies.ini:145
+msgid "Look first, then keep"
+msgstr "先观察再保留"
 
-#: schedmgr-core.c:683
-msgid "LRU-heap-diff page-eviction policy"
-msgstr "LRU 堆差的页换出策略"
+#: strategies.ini:177
+msgid "Loop reads"
+msgstr "循环读取"
 
-#: dbus-server.c:434
+#: strategies.ini:81
+msgid "Many cache partitions"
+msgstr "多缓存分区"
+
+#: strategies.ini:87
+msgid "Many cores, cache hungry"
+msgstr "核心多、吃缓存"
+
+#: strategies.ini:191
+msgid "Mixed reads and writes"
+msgstr "读写混合"
+
+#: strategies.ini:203
+msgid "Mostly reading"
+msgstr "以读取为主"
+
+#: strategies.ini:160
+msgid "Move out the least used"
+msgstr "移出用得最少的"
+
+#: strategies.ini:175
+msgid "Move out what was just used"
+msgstr "先移出刚用过的"
+
+#: strategies.ini:44
+msgid "No core left idle"
+msgstr "不让核心空等"
+
+#: strategies.ini:214
+msgid "No shared policy; every disk's own scheduler decides."
+msgstr "不使用统一的策略，由每个磁盘自己的调度器决定。"
+
+#: strategies.ini:93
+msgid "No tuning wanted"
+msgstr "不想调参数"
+
+#: strategies.ini:208
+msgid "Nothing is reordered, so the cost is the lowest."
+msgstr "不重新排序，开销最小。"
+
+#: dbus-server.c:450
 msgid "Page cache policy"
 msgstr "页缓存策略"
 
-#: schedmgr-core.c:686
-msgid "S3-FIFO page-eviction policy"
-msgstr "S3-FIFO 页换出策略"
+#: strategies.ini:73
+msgid "Pick one of two groups"
+msgstr "两组选一组"
 
-#: dbus-server.c:325 backend-system.c:294
+#: strategies.ini:222
+msgid "Policies that carry the name of a kernel scheduler, reimplementing the same idea in a replaceable way."
+msgstr "与内核同名的策略（同样的思路，用可更换的方式重新实现）"
+
+#: strategies.ini:51
+msgid "Programs that hand the CPU back early go first, so the wait stays even."
+msgstr "经常提前让出 CPU 的任务优先，延迟更稳定。"
+
+#: strategies.ini:33
+msgid "Programs that only run for a short while go first, so the window in front stays smooth."
+msgstr "每次只运行一小会儿的程序先运行，前台操作更流畅。"
+
+#: strategies.ini:105
+msgid "Queues tasks by a delay score, so tasks that run for a long time pay more."
+msgstr "按延迟评分排队，长时间运行的任务代价更高。"
+
+#: strategies.ini:176
+msgid "Reading a large file from start to finish hits more often."
+msgstr "反复从头到尾读取大文件时，命中更多。"
+
+#: strategies.ini:202
+msgid "Reads and small requests go first. With many reads, large writes can wait a long time."
+msgstr "读取和小请求先走。读取很多时，大块写入可能一直等待。"
+
+#: strategies.ini:196
+msgid "Reads and writes up to 4 KB go first; big requests still get their turn after waiting long enough."
+msgstr "4 KB 以内的读写先走，大请求等久了也会轮到。"
+
+#: strategies.ini:201
+msgid "Reads first"
+msgstr "读取先处理"
+
+#: strategies.ini:190
+msgid "Reads get 50 ms and writes 500 ms to meet their deadline. Requests close to their deadline are handled by where they sit on the disk."
+msgstr "读取期限 50 毫秒，写入 500 毫秒。期限接近时按磁盘位置处理。"
+
+#: strategies.ini:85
+msgid "Run nearby"
+msgstr "就近运行"
+
+#: strategies.ini:45
+msgid "Runs a task on any free core at once, while keeping things fair."
+msgstr "有空闲核心就立刻运行任务，同时保持公平。"
+
+#: strategies.ini:181
+msgid "Scanned data leaves first"
+msgstr "扫描数据先移出"
+
+#: strategies.ini:189
+msgid "Serve what is due soonest"
+msgstr "快到期的先处理"
+
+#: strategies.ini:231
+msgid "Share by application"
+msgstr "按应用分配额度"
+
+#: strategies.ini:197
+msgid "Small reads and writes"
+msgstr "零碎读写"
+
+#: strategies.ini:195
+msgid "Small requests first"
+msgstr "小请求先处理"
+
+#: strategies.ini:219
+msgid "Sorts requests into real-time, normal and idle, then handles them in batches by deadline and disk position."
+msgstr "先分实时、普通、空闲三级，再按期限和位置成批处理。"
+
+#: strategies.ini:156
+msgid "Sorts the data into generations by recent use and starts moving out the oldest generation."
+msgstr "按最近使用分成几代，从最老的一代开始移出。"
+
+#: strategies.ini:76 strategies.ini:82 strategies.ini:88 strategies.ini:94
+msgid "Specific hardware and workloads"
+msgstr "特定硬件和负载"
+
+#: strategies.ini:178 strategies.ini:184
+msgid "Specific situations"
+msgstr "特定场景"
+
+#: strategies.ini:80
+msgid "Splits the cores into partitions by shared cache, then balances the load between them."
+msgstr "按共享缓存把核心分区，再在各区之间平衡负载。"
+
+#: strategies.ini:56
+msgid "Stay on the same core"
+msgstr "留在原核心"
+
+#: dbus-server.c:339 backend-system.c:294
 msgid "Strategy '%s' failed: %s"
 msgstr "策略“%s”失败：%s"
 
@@ -69,202 +361,150 @@ msgstr "切换到 %s 失败：%s；原策略 %s 已恢复运行"
 msgid "Switch to %s failed: %s; restoring %s also failed: %s; no strategy is running"
 msgstr "切换到 %s 失败：%s；恢复 %s 也失败：%s；当前没有策略在运行"
 
-#: schedmgr-core.c:594
-msgid "adaptive general-purpose scheduler (locality to deadline under load)"
-msgstr "自适应通用调度器（负载下兼顾局部性与时限）"
+#: strategies.ini:26
+msgid "System agents first"
+msgstr "系统智能体优先"
 
-#: schedmgr-core.c:591
+#: strategies.ini:27
+msgid "System agents get more CPU; app agents and ordinary programs compete fairly."
+msgstr "系统智能体分到更多 CPU，应用智能体和普通程序公平竞争。"
+
+#: strategies.ini:68 strategies.ini:170
+msgid "System default"
+msgstr "系统默认"
+
+#: strategies.ini:244
+msgid "Takes no requests at all; it is only there to test loading."
+msgstr "不接收任何请求，只用来测试加载。"
+
+#: strategies.ini:239 strategies.ini:245
+msgid "Test policies"
+msgstr "测试用"
+
+#: strategies.ini:166
+msgid "The data read in first moves out first, no matter how often it was used."
+msgstr "最早读入的先移出，不看用过几次。"
+
+#: strategies.ini:69
+msgid "The kernel's own EEVDF, which lets tasks take turns fairly."
+msgstr "内核自带的 EEVDF，让任务公平地轮流运行。"
+
+#: strategies.ini:171
+msgid "The kernel's own policy, which moves out what has not been used for a long time."
+msgstr "内核自带的策略，很久没用的先移出。"
+
+#: strategies.ini:98
+msgid "The longer a task keeps running the lower its level, and it starts at the top again when it wakes up."
+msgstr "连续运行越久级别越低，醒来后回到最高级。"
+
+#: strategies.ini:225
+msgid "Throttle by latency target"
+msgstr "按延迟目标限流"
+
+#: strategies.ini:237
+msgid "Watch merging"
+msgstr "合并观察"
+
+#: strategies.ini:57
+msgid "When things are quiet a task stays on its core; when it is busy, tasks queue by deadline."
+msgstr "不忙时让任务留在原来的核心，忙时改按期限排队。"
+
+#: strategies.ini:39
+msgid "Works out which programs mind waiting most and lets them run first."
+msgstr "判断哪些任务最怕延迟，让它们先运行。"
+
+#: strategies.ini:101
+msgid "Worth a try; after a CPU hotplug the policy has to be started again."
+msgstr "适合尝鲜，CPU 热插拔后需要重新启动策略"
+
+#: strategies.ini:110
 msgid "agent-aware sched_ext scheduler (acb build)"
 msgstr "智能体感知的 sched_ext 调度器（acb 构建）"
 
-#: schedmgr-core.c:590 backend-sim.c:24
-msgid "agent-aware sched_ext scheduler (acb)"
-msgstr "智能体感知的 sched_ext 调度器（acb）"
-
-#: schedmgr-core.c:657
-msgid "budget-fair-queueing iosched_ext policy"
-msgstr "预算公平队列的 iosched_ext 策略"
-
-#: backend-system.c:1633
-msgid "cache_ext policy (%s)"
-msgstr "cache_ext 策略（%s）"
-
-#: backend-system.c:1715
+#: backend-system.c:1709
 msgid "cannot read scheduler file"
 msgstr "无法读取调度器文件"
 
-#: schedmgr-core.c:605 backend-sim.c:26
+#: strategies.ini:116
 msgid "central-pool sched_ext scheduler"
 msgstr "中央池 sched_ext 调度器"
 
-#: schedmgr-core.c:603
-msgid "deadline scheduling with RED admission control (experimental)"
-msgstr "带 RED 准入控制的时限调度（实验性）"
-
-#: schedmgr-core.c:596
-msgid "earliest-deadline-first scheduler (multimedia / realtime audio)"
-msgstr "最早时限优先调度器（多媒体 / 实时音频）"
-
-#: schedmgr-core.c:653
-msgid "first-in-first-out iosched_ext policy"
-msgstr "先进先出的 iosched_ext 策略"
-
-#: schedmgr-core.c:680
-msgid "first-in-first-out page-eviction policy"
-msgstr "先进先出的页换出策略"
-
-#: schedmgr-core.c:606
+#: strategies.ini:119
 msgid "flat-cgroup hierarchical scheduler"
 msgstr "扁平 cgroup 层级调度器"
 
-#: schedmgr-core.c:597
-msgid "gaming-responsiveness-first scheduler (CAKE queueing)"
-msgstr "游戏响应优先的调度器（CAKE 队列）"
-
-#: schedmgr-core.c:685
-msgid "get_scan-rate page-eviction policy"
-msgstr "get_scan 比率的页换出策略"
-
-#: schedmgr-core.c:613
+#: strategies.ini:137
 msgid "hot-core (big-core) scheduler"
 msgstr "热核心（大核）调度器"
 
-#: schedmgr-core.c:592
-msgid "interactive-first vtime scheduler (balanced desktop default)"
-msgstr "交互优先的 vtime 调度器（均衡的桌面默认选择）"
-
-#: backend-system.c:1628
-msgid "iosched_ext policy (%s)"
-msgstr "iosched_ext 策略（%s）"
-
-#: backend-system.c:1937
+#: backend-system.c:1933
 msgid "kernel lacks iosched_ext (scx_io elevator)"
 msgstr "内核缺少 iosched_ext（scx_io 调度器）"
 
-#: backend-system.c:1902
+#: backend-system.c:1898
 msgid "kernel lacks sched_ext support (/sys/kernel/sched_ext/state not found)"
 msgstr "内核缺少 sched_ext 支持（未找到 /sys/kernel/sched_ext/state）"
 
-#: schedmgr-core.c:593
-msgid "latency-criticality aware virtual deadline scheduler"
-msgstr "时延关键度感知的虚拟时限调度器"
-
-#: schedmgr-core.c:612
+#: strategies.ini:134
 msgid "layered user-defined scheduling policy"
 msgstr "用户自定义的分层调度策略"
 
-#: schedmgr-core.c:614
+#: strategies.ini:140
 msgid "minimal sched_ext scheduler"
 msgstr "极简 sched_ext 调度器"
 
-#: schedmgr-core.c:681
-msgid "most-recently-used page-eviction policy"
-msgstr "最近使用的页换出策略"
+#: strategies.ini:220
+msgid "mq-deadline"
+msgstr "mq-deadline"
 
-#: schedmgr-core.c:682
-msgid "multi-gen LRU page-eviction policy"
-msgstr "多代 LRU 页换出策略"
-
-#: schedmgr-core.c:602
-msgid "multi-level feedback queues with burst prediction (experimental)"
-msgstr "带突发预测的多级反馈队列（实验性）"
-
-#: schedmgr-core.c:655
-msgid "multi-queue deadline iosched_ext policy"
-msgstr "多队列时限的 iosched_ext 策略"
-
-#: schedmgr-core.c:631
+#: strategies.ini:253
 msgid "multiqueue deadline scheduler"
 msgstr "多队列时限调度器"
 
-#: backend-system.c:1922
+#: backend-system.c:1918
 msgid "no cache policy loaders are installed"
 msgstr "未安装任何缓存策略加载器"
 
-#: schedmgr-core.c:652
-msgid "no global IO policy (kernel elevators only)"
-msgstr "无全局 IO 策略（仅内核调度器）"
-
-#: schedmgr-core.c:630
+#: strategies.ini:250
 msgid "no scheduler"
 msgstr "无调度器"
 
-#: schedmgr-core.c:607
+#: strategies.ini:122
 msgid "paired-core / CCX scheduler"
 msgstr "成对核心 / CCX 调度器"
 
-#: schedmgr-core.c:600
-msgid "per-CPU deadline queues for cache-heavy many-core systems"
-msgstr "面向缓存密集多核系统的每 CPU 时限队列"
-
-#: schedmgr-core.c:598
-msgid "pick-two dumb-queue load balancer (throughput / big.LITTLE)"
-msgstr "二选一简单队列负载均衡器（面向吞吐 / big.LITTLE）"
-
-#: schedmgr-core.c:654
-msgid "priority-ordered iosched_ext policy"
-msgstr "按优先级排序的 iosched_ext 策略"
-
-#: schedmgr-core.c:608
+#: strategies.ini:125
 msgid "queue-map demo scheduler"
 msgstr "queue-map 演示调度器"
 
-#: schedmgr-core.c:660
-msgid "request-merging iosched_ext policy"
-msgstr "请求合并的 iosched_ext 策略"
-
-#: schedmgr-core.c:684
-msgid "sampling-based page-eviction policy"
-msgstr "基于采样的页换出策略"
-
-#: schedmgr-core.c:634
+#: strategies.ini:262
 msgid "sched_ext IO scheduler"
 msgstr "sched_ext IO 调度器"
 
-#: backend-system.c:1274
-msgid "sched_ext scheduler (%s)"
-msgstr "sched_ext 调度器（%s）"
-
-#: dbus-server.c:424
+#: dbus-server.c:440
 msgid "schedmgr policy manager"
 msgstr "schedmgr 策略管理器"
 
-#: schedmgr-core.c:940
+#: schedmgr-core.c:1101
 msgid "scx_io scheduler selected but no iox policy is running"
 msgstr "已选择 scx_io 调度器，但没有正在运行的 iox 策略"
 
-#: schedmgr-core.c:601
-msgid "self-tuning scheduler with zero tuning knobs"
-msgstr "零调节项的自整定调度器"
-
-#: schedmgr-core.c:604 backend-sim.c:25
+#: strategies.ini:113
 msgid "simple sched_ext demo scheduler"
 msgstr "简单的 sched_ext 演示调度器"
 
-#: backend-sim.c:251
+#: backend-sim.c:243
 msgid "simulated block device (hotplug)"
 msgstr "模拟块设备（热插拔）"
 
-#: dbus-server.c:1380
+#: dbus-server.c:1454
 msgid "simulated unavailability"
 msgstr "模拟的不可用状态"
 
-#: schedmgr-core.c:609
+#: strategies.ini:128
 msgid "single-CPU demo scheduler"
 msgstr "单 CPU 演示调度器"
 
-#: schedmgr-core.c:659
-msgid "sporadic-EDF iosched_ext policy"
-msgstr "偶发 EDF 的 iosched_ext 策略"
-
-#: schedmgr-core.c:595
-msgid "user-space port of the kernel EEVDF fair scheduler"
-msgstr "内核 EEVDF 公平调度器的用户态移植"
-
-#: schedmgr-core.c:610
+#: strategies.ini:131
 msgid "user-space-driven scheduler"
 msgstr "用户态驱动调度器"
-
-#: schedmgr-core.c:658
-msgid "weighted-EDF iosched_ext policy"
-msgstr "加权 EDF 的 iosched_ext 策略"

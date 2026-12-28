@@ -13,51 +13,343 @@ msgstr ""
 "Plural-Forms: nplurals=1; plural=0;\n"
 "X-Generator: locale/gen-translations.py\n"
 
-#: backend-sim.c:127 backend-system.c:1665
-msgid "%s (global eBPF policy)"
+#: strategies.ini:63
+msgid "A port of the kernel's default policy, with rules you can switch on and off one by one to compare."
 msgstr ""
 
-#: schedmgr-core.c:599 schedmgr-core.c:611
-msgid "BPF-threaded multi-domain scheduler (rusty)"
+#: strategies.ini:64
+msgid "A/B testing"
 msgstr ""
 
-#: schedmgr-core.c:633
+#: strategies.ini:91
+msgid "Adjusts itself"
+msgstr ""
+
+#: strategies.ini:28
+msgid "Agents"
+msgstr ""
+
+#: strategies.ini:52
+msgid "Audio and video"
+msgstr ""
+
+#: strategies.ini:99 strategies.ini:106
+msgid "Audio, games, compiling"
+msgstr ""
+
+#: strategies.ini:233
+msgid "BFQ"
+msgstr ""
+
+#: strategies.ini:79
+msgid "Balanced partitions"
+msgstr ""
+
+#: strategies.ini:259
 msgid "Budget Fair Queueing scheduler"
 msgstr ""
 
-#: dbus-server.c:428
+#: strategies.ini:182
+msgid "Bulk scans do not push the data you use out of the way. The scanning threads have to be registered first."
+msgstr ""
+
+#: dbus-server.c:444
 msgid "CPU scheduler"
 msgstr ""
 
-#: schedmgr-core.c:589 backend-sim.c:23
-msgid "EEVDF (kernel default scheduling class)"
+#: strategies.ini:161
+msgid "Compares a sample of 20 pieces of data each time and moves out the ones used least."
 msgstr ""
 
-#: dbus-server.c:440
+#: strategies.ini:74
+msgid "Compares two groups of cores each time and puts the task on the less busy one."
+msgstr ""
+
+#: strategies.ini:238
+msgid "Counts which neighbouring requests could be merged. By default it only counts and merges nothing."
+msgstr ""
+
+#: strategies.ini:146
+msgid "Data used only once leaves quickly; it stays for good once it is used again."
+msgstr ""
+
+#: strategies.ini:183
+msgid "Databases"
+msgstr ""
+
+#: strategies.ini:104
+msgid "Delay score"
+msgstr ""
+
+#: strategies.ini:29 strategies.ini:35 strategies.ini:41 strategies.ini:47 strategies.ini:53 strategies.ini:59 strategies.ini:65 strategies.ini:70
+msgid "Desktop"
+msgstr ""
+
+#: strategies.ini:62
+msgid "EEVDF port"
+msgstr ""
+
+#: strategies.ini:213
+msgid "Each disk on its own"
+msgstr ""
+
+#: strategies.ini:243
+msgid "Empty policy"
+msgstr ""
+
+#: strategies.ini:151
+msgid "Estimates how likely each piece of data is to be used again and moves out the least likely first."
+msgstr ""
+
+#: strategies.ini:232
+msgid "Every application takes turns with a share of the read and write budget, and interactive ones go first."
+msgstr ""
+
+#: strategies.ini:86
+msgid "Every core has its own queue and helps the others only when it cannot keep up."
+msgstr ""
+
+#: strategies.ini:34
+msgid "Everyday desktop"
+msgstr ""
+
+#: strategies.ini:100 strategies.ini:107
+msgid "Experimental"
+msgstr ""
+
+#: strategies.ini:209
+msgid "Fast SSDs"
+msgstr ""
+
+#: strategies.ini:38
+msgid "Fewer stalls"
+msgstr ""
+
+#: strategies.ini:207
+msgid "First come, first served"
+msgstr ""
+
+#: strategies.ini:165
+msgid "First in, first out"
+msgstr ""
+
+#: strategies.ini:50
+msgid "First to give way goes first"
+msgstr ""
+
+#: strategies.ini:240
+msgid "For testing that loading and observation work; not meant for everyday use."
+msgstr ""
+
+#: strategies.ini:40 strategies.ini:46
+msgid "Gaming"
+msgstr ""
+
+#: strategies.ini:147 strategies.ini:152 strategies.ini:157 strategies.ini:162 strategies.ini:167 strategies.ini:172
+msgid "General"
+msgstr ""
+
+#: strategies.ini:58
+msgid "General use"
+msgstr ""
+
+#: strategies.ini:155
+msgid "Generations by age"
+msgstr ""
+
+#: strategies.ini:226
+msgid "Gives reads and writes each a latency target and handles fewer requests at once when it slows down."
+msgstr ""
+
+#: strategies.ini:218
+msgid "Graded deadlines"
+msgstr ""
+
+#: strategies.ini:97
+msgid "Graded feedback"
+msgstr ""
+
+#: strategies.ini:75
+msgid "High throughput"
+msgstr ""
+
+#: dbus-server.c:456
 msgid "IO policy"
 msgstr ""
 
-#: schedmgr-core.c:632
+#: strategies.ini:32
+msgid "Interactive first"
+msgstr ""
+
+#: strategies.ini:150
+msgid "Keep by estimate"
+msgstr ""
+
+#: strategies.ini:92
+msgid "Keeps measuring waiting time and adjusts how long and where tasks run on its own."
+msgstr ""
+
+#: strategies.ini:221 strategies.ini:228 strategies.ini:234
+msgid "Kernel-named policies"
+msgstr ""
+
+#: strategies.ini:192 strategies.ini:198 strategies.ini:204 strategies.ini:210 strategies.ini:215
+msgid "Kleinia policies"
+msgstr ""
+
+#: strategies.ini:227
+msgid "Kyber"
+msgstr ""
+
+#: strategies.ini:256
 msgid "Kyber I/O scheduler"
 msgstr ""
 
-#: schedmgr-core.c:656
-msgid "Kyber-style iosched_ext policy"
+#: strategies.ini:145
+msgid "Look first, then keep"
 msgstr ""
 
-#: schedmgr-core.c:683
-msgid "LRU-heap-diff page-eviction policy"
+#: strategies.ini:177
+msgid "Loop reads"
 msgstr ""
 
-#: dbus-server.c:434
+#: strategies.ini:81
+msgid "Many cache partitions"
+msgstr ""
+
+#: strategies.ini:87
+msgid "Many cores, cache hungry"
+msgstr ""
+
+#: strategies.ini:191
+msgid "Mixed reads and writes"
+msgstr ""
+
+#: strategies.ini:203
+msgid "Mostly reading"
+msgstr ""
+
+#: strategies.ini:160
+msgid "Move out the least used"
+msgstr ""
+
+#: strategies.ini:175
+msgid "Move out what was just used"
+msgstr ""
+
+#: strategies.ini:44
+msgid "No core left idle"
+msgstr ""
+
+#: strategies.ini:214
+msgid "No shared policy; every disk's own scheduler decides."
+msgstr ""
+
+#: strategies.ini:93
+msgid "No tuning wanted"
+msgstr ""
+
+#: strategies.ini:208
+msgid "Nothing is reordered, so the cost is the lowest."
+msgstr ""
+
+#: dbus-server.c:450
 msgid "Page cache policy"
 msgstr ""
 
-#: schedmgr-core.c:686
-msgid "S3-FIFO page-eviction policy"
+#: strategies.ini:73
+msgid "Pick one of two groups"
 msgstr ""
 
-#: dbus-server.c:325 backend-system.c:294
+#: strategies.ini:222
+msgid "Policies that carry the name of a kernel scheduler, reimplementing the same idea in a replaceable way."
+msgstr ""
+
+#: strategies.ini:51
+msgid "Programs that hand the CPU back early go first, so the wait stays even."
+msgstr ""
+
+#: strategies.ini:33
+msgid "Programs that only run for a short while go first, so the window in front stays smooth."
+msgstr ""
+
+#: strategies.ini:105
+msgid "Queues tasks by a delay score, so tasks that run for a long time pay more."
+msgstr ""
+
+#: strategies.ini:176
+msgid "Reading a large file from start to finish hits more often."
+msgstr ""
+
+#: strategies.ini:202
+msgid "Reads and small requests go first. With many reads, large writes can wait a long time."
+msgstr ""
+
+#: strategies.ini:196
+msgid "Reads and writes up to 4 KB go first; big requests still get their turn after waiting long enough."
+msgstr ""
+
+#: strategies.ini:201
+msgid "Reads first"
+msgstr ""
+
+#: strategies.ini:190
+msgid "Reads get 50 ms and writes 500 ms to meet their deadline. Requests close to their deadline are handled by where they sit on the disk."
+msgstr ""
+
+#: strategies.ini:85
+msgid "Run nearby"
+msgstr ""
+
+#: strategies.ini:45
+msgid "Runs a task on any free core at once, while keeping things fair."
+msgstr ""
+
+#: strategies.ini:181
+msgid "Scanned data leaves first"
+msgstr ""
+
+#: strategies.ini:189
+msgid "Serve what is due soonest"
+msgstr ""
+
+#: strategies.ini:231
+msgid "Share by application"
+msgstr ""
+
+#: strategies.ini:197
+msgid "Small reads and writes"
+msgstr ""
+
+#: strategies.ini:195
+msgid "Small requests first"
+msgstr ""
+
+#: strategies.ini:219
+msgid "Sorts requests into real-time, normal and idle, then handles them in batches by deadline and disk position."
+msgstr ""
+
+#: strategies.ini:156
+msgid "Sorts the data into generations by recent use and starts moving out the oldest generation."
+msgstr ""
+
+#: strategies.ini:76 strategies.ini:82 strategies.ini:88 strategies.ini:94
+msgid "Specific hardware and workloads"
+msgstr ""
+
+#: strategies.ini:178 strategies.ini:184
+msgid "Specific situations"
+msgstr ""
+
+#: strategies.ini:80
+msgid "Splits the cores into partitions by shared cache, then balances the load between them."
+msgstr ""
+
+#: strategies.ini:56
+msgid "Stay on the same core"
+msgstr ""
+
+#: dbus-server.c:339 backend-system.c:294
 msgid "Strategy '%s' failed: %s"
 msgstr ""
 
@@ -69,202 +361,150 @@ msgstr ""
 msgid "Switch to %s failed: %s; restoring %s also failed: %s; no strategy is running"
 msgstr ""
 
-#: schedmgr-core.c:594
-msgid "adaptive general-purpose scheduler (locality to deadline under load)"
+#: strategies.ini:26
+msgid "System agents first"
 msgstr ""
 
-#: schedmgr-core.c:591
+#: strategies.ini:27
+msgid "System agents get more CPU; app agents and ordinary programs compete fairly."
+msgstr ""
+
+#: strategies.ini:68 strategies.ini:170
+msgid "System default"
+msgstr ""
+
+#: strategies.ini:244
+msgid "Takes no requests at all; it is only there to test loading."
+msgstr ""
+
+#: strategies.ini:239 strategies.ini:245
+msgid "Test policies"
+msgstr ""
+
+#: strategies.ini:166
+msgid "The data read in first moves out first, no matter how often it was used."
+msgstr ""
+
+#: strategies.ini:69
+msgid "The kernel's own EEVDF, which lets tasks take turns fairly."
+msgstr ""
+
+#: strategies.ini:171
+msgid "The kernel's own policy, which moves out what has not been used for a long time."
+msgstr ""
+
+#: strategies.ini:98
+msgid "The longer a task keeps running the lower its level, and it starts at the top again when it wakes up."
+msgstr ""
+
+#: strategies.ini:225
+msgid "Throttle by latency target"
+msgstr ""
+
+#: strategies.ini:237
+msgid "Watch merging"
+msgstr ""
+
+#: strategies.ini:57
+msgid "When things are quiet a task stays on its core; when it is busy, tasks queue by deadline."
+msgstr ""
+
+#: strategies.ini:39
+msgid "Works out which programs mind waiting most and lets them run first."
+msgstr ""
+
+#: strategies.ini:101
+msgid "Worth a try; after a CPU hotplug the policy has to be started again."
+msgstr ""
+
+#: strategies.ini:110
 msgid "agent-aware sched_ext scheduler (acb build)"
 msgstr ""
 
-#: schedmgr-core.c:590 backend-sim.c:24
-msgid "agent-aware sched_ext scheduler (acb)"
-msgstr ""
-
-#: schedmgr-core.c:657
-msgid "budget-fair-queueing iosched_ext policy"
-msgstr ""
-
-#: backend-system.c:1633
-msgid "cache_ext policy (%s)"
-msgstr ""
-
-#: backend-system.c:1715
+#: backend-system.c:1709
 msgid "cannot read scheduler file"
 msgstr ""
 
-#: schedmgr-core.c:605 backend-sim.c:26
+#: strategies.ini:116
 msgid "central-pool sched_ext scheduler"
 msgstr ""
 
-#: schedmgr-core.c:603
-msgid "deadline scheduling with RED admission control (experimental)"
-msgstr ""
-
-#: schedmgr-core.c:596
-msgid "earliest-deadline-first scheduler (multimedia / realtime audio)"
-msgstr ""
-
-#: schedmgr-core.c:653
-msgid "first-in-first-out iosched_ext policy"
-msgstr ""
-
-#: schedmgr-core.c:680
-msgid "first-in-first-out page-eviction policy"
-msgstr ""
-
-#: schedmgr-core.c:606
+#: strategies.ini:119
 msgid "flat-cgroup hierarchical scheduler"
 msgstr ""
 
-#: schedmgr-core.c:597
-msgid "gaming-responsiveness-first scheduler (CAKE queueing)"
-msgstr ""
-
-#: schedmgr-core.c:685
-msgid "get_scan-rate page-eviction policy"
-msgstr ""
-
-#: schedmgr-core.c:613
+#: strategies.ini:137
 msgid "hot-core (big-core) scheduler"
 msgstr ""
 
-#: schedmgr-core.c:592
-msgid "interactive-first vtime scheduler (balanced desktop default)"
-msgstr ""
-
-#: backend-system.c:1628
-msgid "iosched_ext policy (%s)"
-msgstr ""
-
-#: backend-system.c:1937
+#: backend-system.c:1933
 msgid "kernel lacks iosched_ext (scx_io elevator)"
 msgstr ""
 
-#: backend-system.c:1902
+#: backend-system.c:1898
 msgid "kernel lacks sched_ext support (/sys/kernel/sched_ext/state not found)"
 msgstr ""
 
-#: schedmgr-core.c:593
-msgid "latency-criticality aware virtual deadline scheduler"
-msgstr ""
-
-#: schedmgr-core.c:612
+#: strategies.ini:134
 msgid "layered user-defined scheduling policy"
 msgstr ""
 
-#: schedmgr-core.c:614
+#: strategies.ini:140
 msgid "minimal sched_ext scheduler"
 msgstr ""
 
-#: schedmgr-core.c:681
-msgid "most-recently-used page-eviction policy"
+#: strategies.ini:220
+msgid "mq-deadline"
 msgstr ""
 
-#: schedmgr-core.c:682
-msgid "multi-gen LRU page-eviction policy"
-msgstr ""
-
-#: schedmgr-core.c:602
-msgid "multi-level feedback queues with burst prediction (experimental)"
-msgstr ""
-
-#: schedmgr-core.c:655
-msgid "multi-queue deadline iosched_ext policy"
-msgstr ""
-
-#: schedmgr-core.c:631
+#: strategies.ini:253
 msgid "multiqueue deadline scheduler"
 msgstr ""
 
-#: backend-system.c:1922
+#: backend-system.c:1918
 msgid "no cache policy loaders are installed"
 msgstr ""
 
-#: schedmgr-core.c:652
-msgid "no global IO policy (kernel elevators only)"
-msgstr ""
-
-#: schedmgr-core.c:630
+#: strategies.ini:250
 msgid "no scheduler"
 msgstr ""
 
-#: schedmgr-core.c:607
+#: strategies.ini:122
 msgid "paired-core / CCX scheduler"
 msgstr ""
 
-#: schedmgr-core.c:600
-msgid "per-CPU deadline queues for cache-heavy many-core systems"
-msgstr ""
-
-#: schedmgr-core.c:598
-msgid "pick-two dumb-queue load balancer (throughput / big.LITTLE)"
-msgstr ""
-
-#: schedmgr-core.c:654
-msgid "priority-ordered iosched_ext policy"
-msgstr ""
-
-#: schedmgr-core.c:608
+#: strategies.ini:125
 msgid "queue-map demo scheduler"
 msgstr ""
 
-#: schedmgr-core.c:660
-msgid "request-merging iosched_ext policy"
-msgstr ""
-
-#: schedmgr-core.c:684
-msgid "sampling-based page-eviction policy"
-msgstr ""
-
-#: schedmgr-core.c:634
+#: strategies.ini:262
 msgid "sched_ext IO scheduler"
 msgstr ""
 
-#: backend-system.c:1274
-msgid "sched_ext scheduler (%s)"
-msgstr ""
-
-#: dbus-server.c:424
+#: dbus-server.c:440
 msgid "schedmgr policy manager"
 msgstr ""
 
-#: schedmgr-core.c:940
+#: schedmgr-core.c:1101
 msgid "scx_io scheduler selected but no iox policy is running"
 msgstr ""
 
-#: schedmgr-core.c:601
-msgid "self-tuning scheduler with zero tuning knobs"
-msgstr ""
-
-#: schedmgr-core.c:604 backend-sim.c:25
+#: strategies.ini:113
 msgid "simple sched_ext demo scheduler"
 msgstr ""
 
-#: backend-sim.c:251
+#: backend-sim.c:243
 msgid "simulated block device (hotplug)"
 msgstr ""
 
-#: dbus-server.c:1380
+#: dbus-server.c:1454
 msgid "simulated unavailability"
 msgstr ""
 
-#: schedmgr-core.c:609
+#: strategies.ini:128
 msgid "single-CPU demo scheduler"
 msgstr ""
 
-#: schedmgr-core.c:659
-msgid "sporadic-EDF iosched_ext policy"
-msgstr ""
-
-#: schedmgr-core.c:595
-msgid "user-space port of the kernel EEVDF fair scheduler"
-msgstr ""
-
-#: schedmgr-core.c:610
+#: strategies.ini:131
 msgid "user-space-driven scheduler"
-msgstr ""
-
-#: schedmgr-core.c:658
-msgid "weighted-EDF iosched_ext policy"
 msgstr ""
