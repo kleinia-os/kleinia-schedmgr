@@ -225,7 +225,7 @@ static void loader_rollback_finish(PmObj *o, GError *rollback_error)
                     c->switch_error ? c->switch_error->message : "?",
                     old ? old : "?",
                     rollback_error->message);
-    pm_obj_set_status_message(o, _("Switch to %s failed: %s; restoring %s also failed: %s; no strategy is running"),
+    pm_obj_set_status_message(o, N_("Switch to %s failed: %s; restoring %s also failed: %s; no strategy is running"),
                               target ? target : "?",
                               c->switch_error ? c->switch_error->message : "?",
                               old ? old : "?",
@@ -291,7 +291,7 @@ static void loader_fail(PmObj *o, GError *error)
     c->pending = NULL;
     g_strfreev(c->pending_params);
     c->pending_params = NULL;
-    pm_obj_set_status_message(o, _("Strategy '%s' failed: %s"),
+    pm_obj_set_status_message(o, N_("Strategy '%s' failed: %s"),
                               c->switch_target ? c->switch_target : "?",
                               error->message);
     loader_op_clear(c);
@@ -799,7 +799,7 @@ static gboolean loader_confirm_cb(gpointer ud)
             o->last_ok_params = g_strdupv(params);
             pm_obj_set_current(o, strategy, params);   /* takes ownership */
             pm_app_persist_state(o->app);
-            pm_obj_set_status_message(o, _("Switch to %s failed: %s; previous strategy %s is running again"),
+            pm_obj_set_status_message(o, N_("Switch to %s failed: %s; previous strategy %s is running again"),
                                       target, old_msg, strategy);
             e = g_error_new(PM_ERROR, code,
                             "switch to '%s' failed: %s; previous strategy "
@@ -1916,7 +1916,7 @@ static void sys_startup(PmApp *app)
             app->cache->available = FALSE;
             g_free(app->cache->status_message);
             app->cache->status_message = g_strdup(
-                _("no cache policy loaders are installed"));
+                N_("no cache policy loaders are installed"));
         }
         g_ptr_array_free(cax, TRUE);
     }
@@ -1931,7 +1931,7 @@ static void sys_startup(PmApp *app)
         app->io->available = FALSE;
         g_free(app->io->status_message);
         app->io->status_message = g_strdup(
-            _("kernel lacks iosched_ext (scx_io elevator)"));
+            N_("kernel lacks iosched_ext (scx_io elevator)"));
     }
 
     /* devices */
