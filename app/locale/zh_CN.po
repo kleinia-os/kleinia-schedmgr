@@ -43,7 +43,7 @@ msgstr "%s已使用统一策略"
 msgid "%s scheduler"
 msgstr "%s的调度器"
 
-#: window.py:445
+#: window.py:446
 msgid "%s switched to “%s”"
 msgstr "%s 已换成“%s”"
 
@@ -59,7 +59,7 @@ msgstr "%s已改用自己的调度器"
 msgid "%s uses the unified policy"
 msgstr "%s使用统一策略"
 
-#: window.py:406
+#: window.py:407
 msgid "%s · Updated at %s"
 msgstr "%s · 更新于 %s"
 
@@ -139,7 +139,7 @@ msgstr "更换策略"
 msgid "Choose a policy to change how the system allocates resources."
 msgstr "选一种策略，改变系统分配资源的方式。"
 
-#: window.py:307
+#: window.py:308
 msgid "Choose how the system allocates CPU, cache and disks."
 msgstr "选择系统分配 CPU、缓存和磁盘的方式。"
 
@@ -155,7 +155,7 @@ msgstr "比较两组核心，放到较闲的一组"
 msgid "Concurrency limit"
 msgstr "同时处理上限"
 
-#: window.py:507
+#: window.py:508
 msgid "Copied"
 msgstr "已复制"
 
@@ -163,7 +163,7 @@ msgstr "已复制"
 msgid "Copied %s"
 msgstr "已复制 %s"
 
-#: window.py:496
+#: window.py:497
 msgid "Copy Log"
 msgstr "复制日志"
 
@@ -175,7 +175,7 @@ msgstr "复制等效命令"
 msgid "Cores are grouped into zones and balanced when busy"
 msgstr "核心分成几区，忙时跨区平衡"
 
-#: window.py:459
+#: window.py:460
 msgid "Couldn't switch to “%s”, restored “%s”"
 msgstr "没能换成“%s”，已恢复“%s”"
 
@@ -183,7 +183,7 @@ msgstr "没能换成“%s”，已恢复“%s”"
 msgid "Counts which neighbouring requests can be merged"
 msgstr "统计哪些相邻请求可以合并"
 
-#: window.py:462
+#: window.py:463
 msgid "Details"
 msgstr "详情"
 
@@ -191,7 +191,7 @@ msgstr "详情"
 msgid "Diagram: %s"
 msgstr "示意图：%s"
 
-#: window.py:416 window.py:388
+#: window.py:417 window.py:389
 msgid "Disconnected"
 msgstr "已断开"
 
@@ -275,7 +275,7 @@ msgstr "刚用过"
 msgid "Kept long"
 msgstr "长期保留"
 
-#: window.py:57 window.py:305
+#: window.py:57 window.py:306
 msgid "Kleinia Sched Manager"
 msgstr "调度管理器"
 
@@ -399,7 +399,7 @@ msgstr "读取和小请求走快道"
 msgid "Realtime"
 msgstr "实时"
 
-#: window.py:401
+#: window.py:402
 msgid "Reconnecting…"
 msgstr "正在重新连接…"
 
@@ -431,7 +431,7 @@ msgstr "已重新启动“%s”"
 msgid "Restore default (%s)"
 msgstr "恢复默认（%s）"
 
-#: window.py:416 window.py:388
+#: window.py:417 window.py:389
 msgid "Retry"
 msgstr "重试"
 
@@ -451,7 +451,7 @@ msgstr "已保存并重新启动"
 msgid "Sched Manager"
 msgstr "调度管理器"
 
-#: window.py:366 window.py:380
+#: window.py:367 window.py:381
 msgid "Scheduler service started"
 msgstr "调度服务已启动"
 
@@ -483,7 +483,7 @@ msgstr "停用"
 msgid "Suited for"
 msgstr "适合的用途"
 
-#: window.py:466 window.py:470
+#: window.py:467 window.py:471
 msgid "Switch Failed"
 msgstr "切换失败"
 
@@ -531,7 +531,7 @@ msgstr "提前让出 CPU 的任务先运行"
 msgid "That device is no longer present."
 msgstr "该设备已不存在。"
 
-#: window.py:308
+#: window.py:309
 msgid "The Kleinia Authors"
 msgstr "Kleinia 作者"
 
@@ -551,7 +551,7 @@ msgstr "连续运行越久，级别越低"
 msgid "The most recently used pages leave first"
 msgstr "刚用过的先移出，适合循环读取"
 
-#: window.py:480
+#: window.py:481
 msgid "The new policy didn't start, so the system restored the previous one."
 msgstr "新策略没有启动成功，系统已经恢复原来的策略。"
 
@@ -627,7 +627,7 @@ msgstr "停用任意一种，就会恢复系统默认。"
 msgid "Turn one off to give that disk its own scheduler"
 msgstr "关闭后，这个磁盘改用自己的调度器"
 
-#: window.py:447 pages/resource.py:184
+#: window.py:448 pages/resource.py:184
 msgid "Undo"
 msgstr "撤销"
 

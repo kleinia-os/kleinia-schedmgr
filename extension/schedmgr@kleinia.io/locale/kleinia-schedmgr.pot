@@ -37,7 +37,7 @@ msgstr ""
 msgid "Extension"
 msgstr ""
 
-#: extension.js:785 extension.js:824
+#: extension.js:781 extension.js:820
 msgid "Not available"
 msgstr ""
 
@@ -45,7 +45,7 @@ msgstr ""
 msgid "Sched Manager settings…"
 msgstr ""
 
-#: extension.js:778
+#: extension.js:774
 msgid "Service offline"
 msgstr ""
 
@@ -77,6 +77,6 @@ msgstr ""
 msgid "schedmgr@kleinia.io — Kleinia policy manager"
 msgstr ""
 
-#: extension.js:804
+#: extension.js:800
 msgid "strategy failed"
 msgstr ""

@@ -43,7 +43,7 @@ msgstr ""
 msgid "%s scheduler"
 msgstr ""
 
-#: window.py:445
+#: window.py:446
 msgid "%s switched to “%s”"
 msgstr ""
 
@@ -59,7 +59,7 @@ msgstr ""
 msgid "%s uses the unified policy"
 msgstr ""
 
-#: window.py:406
+#: window.py:407
 msgid "%s · Updated at %s"
 msgstr ""
 
@@ -139,7 +139,7 @@ msgstr ""
 msgid "Choose a policy to change how the system allocates resources."
 msgstr ""
 
-#: window.py:307
+#: window.py:308
 msgid "Choose how the system allocates CPU, cache and disks."
 msgstr ""
 
@@ -155,7 +155,7 @@ msgstr ""
 msgid "Concurrency limit"
 msgstr ""
 
-#: window.py:507
+#: window.py:508
 msgid "Copied"
 msgstr ""
 
@@ -163,7 +163,7 @@ msgstr ""
 msgid "Copied %s"
 msgstr ""
 
-#: window.py:496
+#: window.py:497
 msgid "Copy Log"
 msgstr ""
 
@@ -175,7 +175,7 @@ msgstr ""
 msgid "Cores are grouped into zones and balanced when busy"
 msgstr ""
 
-#: window.py:459
+#: window.py:460
 msgid "Couldn't switch to “%s”, restored “%s”"
 msgstr ""
 
@@ -183,7 +183,7 @@ msgstr ""
 msgid "Counts which neighbouring requests can be merged"
 msgstr ""
 
-#: window.py:462
+#: window.py:463
 msgid "Details"
 msgstr ""
 
@@ -191,7 +191,7 @@ msgstr ""
 msgid "Diagram: %s"
 msgstr ""
 
-#: window.py:416 window.py:388
+#: window.py:417 window.py:389
 msgid "Disconnected"
 msgstr ""
 
@@ -275,7 +275,7 @@ msgstr ""
 msgid "Kept long"
 msgstr ""
 
-#: window.py:57 window.py:305
+#: window.py:57 window.py:306
 msgid "Kleinia Sched Manager"
 msgstr ""
 
@@ -399,7 +399,7 @@ msgstr ""
 msgid "Realtime"
 msgstr ""
 
-#: window.py:401
+#: window.py:402
 msgid "Reconnecting…"
 msgstr ""
 
@@ -431,7 +431,7 @@ msgstr ""
 msgid "Restore default (%s)"
 msgstr ""
 
-#: window.py:416 window.py:388
+#: window.py:417 window.py:389
 msgid "Retry"
 msgstr ""
 
@@ -451,7 +451,7 @@ msgstr ""
 msgid "Sched Manager"
 msgstr ""
 
-#: window.py:366 window.py:380
+#: window.py:367 window.py:381
 msgid "Scheduler service started"
 msgstr ""
 
@@ -483,7 +483,7 @@ msgstr ""
 msgid "Suited for"
 msgstr ""
 
-#: window.py:466 window.py:470
+#: window.py:467 window.py:471
 msgid "Switch Failed"
 msgstr ""
 
@@ -531,7 +531,7 @@ msgstr ""
 msgid "That device is no longer present."
 msgstr ""
 
-#: window.py:308
+#: window.py:309
 msgid "The Kleinia Authors"
 msgstr ""
 
@@ -551,7 +551,7 @@ msgstr ""
 msgid "The most recently used pages leave first"
 msgstr ""
 
-#: window.py:480
+#: window.py:481
 msgid "The new policy didn't start, so the system restored the previous one."
 msgstr ""
 
@@ -627,7 +627,7 @@ msgstr ""
 msgid "Turn one off to give that disk its own scheduler"
 msgstr ""
 
-#: window.py:447 pages/resource.py:184
+#: window.py:448 pages/resource.py:184
 msgid "Undo"
 msgstr ""
 

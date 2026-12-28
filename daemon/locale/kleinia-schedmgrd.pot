@@ -53,7 +53,7 @@ msgstr ""
 msgid "Bulk scans do not push the data you use out of the way. The scanning threads have to be registered first."
 msgstr ""
 
-#: schedmgr-core.c:1127
+#: schedmgr-core.c:1130
 msgid "CPU"
 msgstr ""
 
@@ -89,7 +89,7 @@ msgstr ""
 msgid "Desktop"
 msgstr ""
 
-#: schedmgr-core.c:1129
+#: schedmgr-core.c:1132
 msgid "Disk"
 msgstr ""
 
@@ -265,7 +265,7 @@ msgstr ""
 msgid "Nothing is reordered, so the cost is the lowest."
 msgstr ""
 
-#: schedmgr-core.c:1128
+#: schedmgr-core.c:1131
 msgid "Page Cache"
 msgstr ""
 
@@ -501,7 +501,7 @@ msgstr ""
 msgid "schedmgr policy manager"
 msgstr ""
 
-#: schedmgr-core.c:1160
+#: schedmgr-core.c:1163
 msgid "scx_io scheduler selected but no iox policy is running"
 msgstr ""
 

@@ -53,7 +53,7 @@ msgstr "预算公平队列调度器"
 msgid "Bulk scans do not push the data you use out of the way. The scanning threads have to be registered first."
 msgstr "批量扫描不会挤走常用数据。需要先登记扫描线程。"
 
-#: schedmgr-core.c:1127
+#: schedmgr-core.c:1130
 msgid "CPU"
 msgstr "CPU"
 
@@ -89,7 +89,7 @@ msgstr "延迟评分"
 msgid "Desktop"
 msgstr "桌面"
 
-#: schedmgr-core.c:1129
+#: schedmgr-core.c:1132
 msgid "Disk"
 msgstr "磁盘"
 
@@ -265,7 +265,7 @@ msgstr "不想调参数"
 msgid "Nothing is reordered, so the cost is the lowest."
 msgstr "不重新排序，开销最小。"
 
-#: schedmgr-core.c:1128
+#: schedmgr-core.c:1131
 msgid "Page Cache"
 msgstr "页缓存"
 
@@ -501,7 +501,7 @@ msgstr "当前内核没有启用 sched_ext"
 msgid "schedmgr policy manager"
 msgstr "schedmgr 策略管理器"
 
-#: schedmgr-core.c:1160
+#: schedmgr-core.c:1163
 msgid "scx_io scheduler selected but no iox policy is running"
 msgstr "已选择 scx_io 调度器，但没有正在运行的 iox 策略"
 

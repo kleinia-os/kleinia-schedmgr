@@ -37,7 +37,7 @@ msgstr "守护进程"
 msgid "Extension"
 msgstr "扩展"
 
-#: extension.js:785 extension.js:824
+#: extension.js:781 extension.js:820
 msgid "Not available"
 msgstr "不可用"
 
@@ -45,7 +45,7 @@ msgstr "不可用"
 msgid "Sched Manager settings…"
 msgstr "调度管理器设置…"
 
-#: extension.js:778
+#: extension.js:774
 msgid "Service offline"
 msgstr "服务离线"
 
@@ -77,6 +77,6 @@ msgstr "所选总线上的 io.kleinia.SchedMgr"
 msgid "schedmgr@kleinia.io — Kleinia policy manager"
 msgstr "schedmgr@kleinia.io — Kleinia 策略管理器"
 
-#: extension.js:804
+#: extension.js:800
 msgid "strategy failed"
 msgstr "策略失败"
