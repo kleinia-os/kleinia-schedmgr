@@ -816,44 +816,296 @@ static void test_kernel_has_scx_io(void)
     g_free(root);
 }
 
-/* ---------------- description tables ---------------- */
+/* ---------------- strategy catalog ---------------- */
 
-static void test_descriptions(void)
+/* the catalog sits next to the test binary: `make -C daemon check` runs
+ * ./test-core with daemon/ as the working directory */
+static gchar *catalog_path(void)
 {
-    const gchar *d;
+    gchar *p = g_build_filename(g_get_current_dir(), "strategies.ini", NULL);
 
-    d = pm_cpu_strategy_description("scx_agent");
-    g_assert_nonnull(d);
-    g_assert_cmpstr(d, ==, "agent-aware sched_ext scheduler (acb)");
+    g_assert_true(g_file_test(p, G_FILE_TEST_IS_REGULAR));
+    return p;
+}
 
-    /* "none" is the kernel default class, never CFS */
-    d = pm_cpu_strategy_description("none");
-    g_assert_cmpstr(d, ==, "EEVDF (kernel default scheduling class)");
+static void test_catalog_load(void)
+{
+    gchar *path = catalog_path();
+    GError *e = NULL;
+    PmCatalog *c = pm_catalog_load(path, &e);
+    const PmStrategyInfo *i;
 
-    /* the alternate binary name keeps its own description */
-    d = pm_cpu_strategy_description("scx_acb");
-    g_assert_cmpstr(d, ==, "agent-aware sched_ext scheduler (acb build)");
+    g_assert_no_error(e);
+    g_assert_nonnull(c);
+    /* every strategy the daemon can list is registered once per section */
+    g_assert_cmpuint(c->sections[PM_SECTION_CPU]->len, ==, 25);
+    g_assert_cmpuint(c->sections[PM_SECTION_CACHE]->len, ==, 8);
+    g_assert_cmpuint(c->sections[PM_SECTION_IO]->len, ==, 10);
+    g_assert_cmpuint(c->sections[PM_SECTION_DEVICE]->len, ==, 5);
 
-    /* unknown strategies fall back to the file name at the caller */
-    g_assert_null(pm_cpu_strategy_description("scx_nosuchthing"));
+    /* entries are kept in file order */
+    i = g_ptr_array_index(c->sections[PM_SECTION_CPU], 0);
+    g_assert_cmpstr(i->id, ==, "scx_agent");
+    i = g_ptr_array_index(c->sections[PM_SECTION_CPU], 24);
+    g_assert_cmpstr(i->id, ==, "scx_tiny");
+    i = g_ptr_array_index(c->sections[PM_SECTION_CACHE], 0);
+    g_assert_cmpstr(i->id, ==, "cax_s3fifo");
+    i = g_ptr_array_index(c->sections[PM_SECTION_IO], 0);
+    g_assert_cmpstr(i->id, ==, "iox_wedf");
+    i = g_ptr_array_index(c->sections[PM_SECTION_DEVICE], 0);
+    g_assert_cmpstr(i->id, ==, "none");
 
-    d = pm_io_strategy_description("kyber");
-    g_assert_cmpstr(d, ==, "Kyber I/O scheduler");
-    g_assert_null(pm_io_strategy_description("bogus"));
+    /* full metadata of a prototype entry */
+    i = pm_catalog_find(c, PM_SECTION_CPU, "scx_agent");
+    g_assert_nonnull(i);
+    g_assert_cmpstr(i->name, ==, "System agents first");
+    g_assert_cmpstr(i->description, ==,
+                    "System agents get more CPU; app agents and ordinary "
+                    "programs compete fairly.");
+    g_assert_cmpstr(i->suited_for, ==, "Agents");
+    g_assert_cmpstr(i->group, ==, "Desktop");
 
-    /* iox (by full name and by suffix) and cax tables */
-    d = pm_iox_strategy_description("iox_wedf");
-    g_assert_nonnull(d);
-    g_assert_nonnull(strstr(d, "EDF"));
-    g_assert_nonnull(pm_iox_strategy_description("iox_merge"));
-    g_assert_nonnull(pm_iox_strategy_description("none"));
-    g_assert_null(pm_iox_strategy_description("iox_totallyunknown"));
+    /* strategies the prototype does not describe keep a description but
+     * no name, use case or group */
+    i = pm_catalog_find(c, PM_SECTION_CPU, "scx_layered");
+    g_assert_nonnull(i);
+    g_assert_cmpstr(i->name, ==, "");
+    g_assert_cmpstr(i->group, ==, "");
+    g_assert_nonnull(strstr(i->description, "layered"));
 
-    d = pm_cax_strategy_description("cax_mru");
-    g_assert_nonnull(d);
-    g_assert_nonnull(strstr(d, "recently"));
-    g_assert_nonnull(pm_cax_strategy_description("cax_s3fifo"));
-    g_assert_null(pm_cax_strategy_description("cax_nosuch"));
+    /* "none" is a separate entry per section and means something else */
+    g_assert_cmpstr(pm_catalog_find(c, PM_SECTION_CPU, "none")->name, ==,
+                    "System default");
+    g_assert_cmpstr(pm_catalog_find(c, PM_SECTION_IO, "none")->name, ==,
+                    "Each disk on its own");
+    g_assert_cmpstr(pm_catalog_find(c, PM_SECTION_DEVICE, "none")->description,
+                    ==, "no scheduler");
+    g_assert_cmpstr(pm_catalog_find(c, PM_SECTION_DEVICE, "none")->name, ==,
+                    "");
+
+    /* group descriptions are keyed by the group msgid */
+    g_assert_nonnull(strstr(pm_catalog_group_description(c, "Experimental"),
+                            "hotplug"));
+    g_assert_nonnull(pm_catalog_group_description(c, "Test policies"));
+    g_assert_nonnull(pm_catalog_group_description(c, "Kernel-named policies"));
+    g_assert_null(pm_catalog_group_description(c, "Desktop"));
+    g_assert_null(pm_catalog_group_description(c, ""));
+
+    g_assert_null(pm_catalog_find(c, PM_SECTION_CPU, "scx_nosuchthing"));
+    g_assert_null(pm_catalog_find(c, PM_SECTION_DEVICE, "scx_agent"));
+    pm_catalog_free(c);
+    g_free(path);
+}
+
+/* the strategy list of one object: registered strategies in catalog order,
+ * unregistered ones behind them with empty metadata */
+static void test_catalog_strategies(void)
+{
+    gchar *path = catalog_path();
+    PmCatalog *c = pm_catalog_load(path, NULL);
+    const gchar *ids[] = { "zz_unlisted", "scx_layered", "scx_agent", NULL };
+    GPtrArray *l = pm_catalog_strategies(c, PM_SECTION_CPU, ids);
+    PmStrategy *s;
+
+    g_assert_cmpuint(l->len, ==, 3);
+    s = g_ptr_array_index(l, 0);
+    g_assert_cmpstr(s->name, ==, "scx_agent");
+    g_assert_cmpstr(s->display_name, ==, "System agents first");
+    g_assert_cmpstr(s->group, ==, "Desktop");
+    g_assert_cmpstr(s->suited_for, ==, "Agents");
+    s = g_ptr_array_index(l, 1);
+    g_assert_cmpstr(s->name, ==, "scx_layered");
+    g_assert_cmpstr(s->display_name, ==, "");
+    s = g_ptr_array_index(l, 2);
+    g_assert_cmpstr(s->name, ==, "zz_unlisted");
+    g_assert_cmpstr(s->description, ==, "");
+    g_assert_cmpstr(s->group, ==, "");
+    g_ptr_array_free(l, TRUE);
+
+    /* a catalog entry the object does not offer is not listed */
+    {
+        const gchar *one[] = { "none", NULL };
+
+        l = pm_catalog_strategies(c, PM_SECTION_CPU, one);
+        g_assert_cmpuint(l->len, ==, 1);
+        g_assert_cmpstr(((PmStrategy *)g_ptr_array_index(l, 0))->name, ==,
+                        "none");
+        g_ptr_array_free(l, TRUE);
+    }
+    pm_catalog_free(c);
+    g_free(path);
+}
+
+static void test_catalog_load_errors(void)
+{
+    GError *e = NULL;
+    gchar *dir = g_dir_make_tmp("schedmgr-catalog-XXXXXX", NULL);
+    gchar *p = g_build_filename(dir, "broken.ini", NULL);
+    PmCatalog *c;
+
+    /* a missing catalog is an error naming the path */
+    c = pm_catalog_load("/nonexistent-strategies.ini", &e);
+    g_assert_null(c);
+    g_assert_nonnull(e);
+    g_assert_nonnull(strstr(e->message, "/nonexistent-strategies.ini"));
+    g_clear_error(&e);
+
+    /* unknown section */
+    g_file_set_contents(p, "[Gpu.foo]\nName=x\n", -1, NULL);
+    c = pm_catalog_load(p, &e);
+    g_assert_null(c);
+    g_assert_nonnull(strstr(e->message, "Gpu.foo"));
+    g_clear_error(&e);
+
+    /* group without a strategy id */
+    g_file_set_contents(p, "[Cpu]\nName=x\n", -1, NULL);
+    c = pm_catalog_load(p, &e);
+    g_assert_null(c);
+    g_assert_nonnull(strstr(e->message, "Cpu"));
+    g_clear_error(&e);
+
+    /* a GroupDescription without a Group */
+    g_file_set_contents(p, "[Cpu.a]\nGroupDescription=x\n", -1, NULL);
+    c = pm_catalog_load(p, &e);
+    g_assert_null(c);
+    g_assert_nonnull(strstr(e->message, "GroupDescription"));
+    g_clear_error(&e);
+
+    /* a well-formed fragment loads even though it holds a single entry */
+    g_file_set_contents(p, "[Cpu.a]\nName=x\n", -1, NULL);
+    c = pm_catalog_load(p, &e);
+    g_assert_no_error(e);
+    g_assert_nonnull(c);
+    g_assert_cmpuint(c->sections[PM_SECTION_CPU]->len, ==, 1);
+    g_assert_cmpstr(pm_catalog_find(c, PM_SECTION_CPU, "a")->name, ==, "x");
+    pm_catalog_free(c);
+
+    g_unlink(p);
+    g_free(p);
+    g_rmdir(dir);
+    g_free(dir);
+}
+
+/* ---------------- domain table / change history ---------------- */
+
+static void test_domains(void)
+{
+    gsize n = 0, i;
+    const PmDomainInfo *d = pm_domains(&n);
+
+    g_assert_cmpuint(n, ==, 3);
+    g_assert_cmpstr(d[0].path, ==, PM_ROOT_PATH "/Cpu");
+    g_assert_cmpstr(d[0].kind, ==, "cpu");
+    g_assert_cmpstr(d[0].title, ==, "CPU");
+    g_assert_cmpstr(d[1].path, ==, PM_ROOT_PATH "/Cache");
+    g_assert_cmpstr(d[1].kind, ==, "cache");
+    g_assert_cmpstr(d[1].title, ==, "Page Cache");
+    g_assert_cmpstr(d[2].path, ==, PM_ROOT_PATH "/Io");
+    g_assert_cmpstr(d[2].kind, ==, "io");
+    g_assert_cmpstr(d[2].title, ==, "Disk");
+    for (i = 0; i < n; i++)
+        g_assert_cmpstr(d[i].path, !=, PM_ROOT_PATH);
+}
+
+/* PreviousStrategy/LastChangedAt only move on a confirmed change; a
+ * failed apply, a failed switch rolled back to the running strategy, and
+ * an internal state update all leave them untouched */
+static void test_change_history(void)
+{
+    PmObj o = { 0 };
+
+    /* a freshly started object runs nothing and has no history */
+    o.current = g_strdup("");
+    g_assert_cmpint(o.last_changed, ==, 0);
+
+    /* first apply out of the stopped state: nothing was in effect */
+    g_assert_true(pm_obj_note_change(&o, TRUE, 1000));
+    g_assert_cmpstr(o.previous, ==, "");
+    g_assert_cmpint(o.last_changed, ==, 1000);
+    g_free(o.current);
+    o.current = g_strdup("scx_agent");
+
+    /* apply: previous becomes the strategy that ran before the change */
+    g_assert_true(pm_obj_note_change(&o, TRUE, 2000));
+    g_assert_cmpstr(o.previous, ==, "scx_agent");
+    g_assert_cmpint(o.last_changed, ==, 2000);
+    g_free(o.current);
+    o.current = g_strdup("scx_bpfland");
+
+    /* failed apply (no rollback): nothing moves */
+    g_assert_false(pm_obj_note_change(&o, FALSE, 3000));
+    g_assert_cmpstr(o.previous, ==, "scx_agent");
+    g_assert_cmpint(o.last_changed, ==, 2000);
+
+    /* failed apply rolled back: the backend restored scx_agent via
+     * pm_obj_set_current() before reporting the failure, which is not a
+     * change either */
+    g_free(o.current);
+    o.current = g_strdup("scx_agent");
+    g_assert_false(pm_obj_note_change(&o, FALSE, 4000));
+    g_assert_cmpstr(o.previous, ==, "scx_agent");
+    g_assert_cmpint(o.last_changed, ==, 2000);
+
+    /* stop: a confirmed stop changes the object from scx_agent to "" */
+    g_assert_true(pm_obj_note_change(&o, TRUE, 5000));
+    g_assert_cmpstr(o.previous, ==, "scx_agent");
+    g_assert_cmpint(o.last_changed, ==, 5000);
+    g_free(o.current);
+    o.current = g_strdup("");
+
+    /* restart from the stopped state: "" was in effect before the call */
+    g_assert_true(pm_obj_note_change(&o, TRUE, 6000));
+    g_assert_cmpstr(o.previous, ==, "");
+    g_assert_cmpint(o.last_changed, ==, 6000);
+
+    g_free(o.current);
+    g_free(o.previous);
+}
+
+/* BlockDevice1 metadata: Model is the trimmed sysfs string, SizeBytes the
+ * capacity derived from the 512-byte sector count */
+static void test_device_identity(void)
+{
+    gchar *root = g_dir_make_tmp("schedmgr-ident-XXXXXX", NULL);
+    gchar *dir, *p, *model = NULL;
+    guint64 size = 1;
+
+    dir = g_build_filename(root, "block", "sda", "device", NULL);
+    g_mkdir_with_parents(dir, 0755);
+    g_free(dir);
+    p = g_build_filename(root, "block", "sda", "size", NULL);
+    g_file_set_contents(p, "1000215216\n", -1, NULL);
+    g_free(p);
+    p = g_build_filename(root, "block", "sda", "device", "model", NULL);
+    g_file_set_contents(p, "  Fake SSD 9000 \n", -1, NULL);
+    g_free(p);
+
+    pm_device_identity(root, "sda", &model, &size);
+    g_assert_cmpstr(model, ==, "Fake SSD 9000");
+    g_assert_cmpuint(size, ==, 1000215216ULL * 512);
+    g_free(model);
+
+    /* a device with neither model nor size reports "" / 0 */
+    pm_device_identity(root, "no-such-dev", &model, &size);
+    g_assert_cmpstr(model, ==, "");
+    g_assert_cmpuint(size, ==, 0);
+    g_free(model);
+
+    dir = g_build_filename(root, "block", "sda", "device", NULL);
+    g_unlink(g_build_filename(dir, "model", NULL));
+    g_rmdir(dir);
+    g_free(dir);
+    p = g_build_filename(root, "block", "sda", "size", NULL);
+    g_unlink(p);
+    g_free(p);
+    p = g_build_filename(root, "block", "sda", NULL);
+    g_rmdir(p);
+    g_free(p);
+    p = g_build_filename(root, "block", NULL);
+    g_rmdir(p);
+    g_free(p);
+    g_rmdir(root);
+    g_free(root);
 }
 
 static void test_dev_name_valid(void)
@@ -1183,7 +1435,12 @@ int main(int argc, char **argv)
     g_test_add_func("/io/effective-name", test_effective_io_strategy);
     g_test_add_func("/cache/cgroup-name", test_cache_cgroup_valid);
     g_test_add_func("/io/kernel-scx-io", test_kernel_has_scx_io);
-    g_test_add_func("/desc/table", test_descriptions);
+    g_test_add_func("/catalog/load", test_catalog_load);
+    g_test_add_func("/catalog/strategies", test_catalog_strategies);
+    g_test_add_func("/catalog/errors", test_catalog_load_errors);
+    g_test_add_func("/domain/table", test_domains);
+    g_test_add_func("/domain/change-history", test_change_history);
+    g_test_add_func("/device/identity", test_device_identity);
     g_test_add_func("/misc/dev-name", test_dev_name_valid);
     g_test_add_func("/domain/none-apply", test_none_apply_domains);
     g_test_add_func("/domain/unknown-rejection", test_unknown_rejection);
