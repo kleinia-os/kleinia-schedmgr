@@ -53,11 +53,11 @@ msgstr "预算公平队列调度器"
 msgid "Bulk scans do not push the data you use out of the way. The scanning threads have to be registered first."
 msgstr "批量扫描不会挤走常用数据。需要先登记扫描线程。"
 
-#: schedmgr-core.c:1091
+#: schedmgr-core.c:1127
 msgid "CPU"
 msgstr "CPU"
 
-#: dbus-server.c:444
+#: dbus-server.c:447
 msgid "CPU scheduler"
 msgstr "CPU 调度器"
 
@@ -89,7 +89,7 @@ msgstr "延迟评分"
 msgid "Desktop"
 msgstr "桌面"
 
-#: schedmgr-core.c:1093
+#: schedmgr-core.c:1129
 msgid "Disk"
 msgstr "磁盘"
 
@@ -181,7 +181,7 @@ msgstr "分级反馈"
 msgid "High throughput"
 msgstr "高吞吐"
 
-#: dbus-server.c:456
+#: dbus-server.c:459
 msgid "IO policy"
 msgstr "IO 策略"
 
@@ -265,11 +265,11 @@ msgstr "不想调参数"
 msgid "Nothing is reordered, so the cost is the lowest."
 msgstr "不重新排序，开销最小。"
 
-#: schedmgr-core.c:1092
+#: schedmgr-core.c:1128
 msgid "Page Cache"
 msgstr "页缓存"
 
-#: dbus-server.c:450
+#: dbus-server.c:453
 msgid "Page cache policy"
 msgstr "页缓存策略"
 
@@ -365,7 +365,7 @@ msgstr "按共享缓存把核心分区，再在各区之间平衡负载。"
 msgid "Stay on the same core"
 msgstr "留在原核心"
 
-#: dbus-server.c:339 backend-system.c:294
+#: dbus-server.c:342 backend-system.c:294
 msgid "Strategy '%s' failed: %s"
 msgstr "策略“%s”失败：%s"
 
@@ -497,11 +497,11 @@ msgstr "sched_ext IO 调度器"
 msgid "sched_ext is not enabled in this kernel"
 msgstr "当前内核没有启用 sched_ext"
 
-#: dbus-server.c:440
+#: dbus-server.c:443
 msgid "schedmgr policy manager"
 msgstr "schedmgr 策略管理器"
 
-#: schedmgr-core.c:1124
+#: schedmgr-core.c:1160
 msgid "scx_io scheduler selected but no iox policy is running"
 msgstr "已选择 scx_io 调度器，但没有正在运行的 iox 策略"
 
@@ -513,7 +513,7 @@ msgstr "简单的 sched_ext 演示调度器"
 msgid "simulated block device (hotplug)"
 msgstr "模拟块设备（热插拔）"
 
-#: dbus-server.c:1454
+#: dbus-server.c:1475
 msgid "simulated unavailability"
 msgstr "模拟的不可用状态"
 

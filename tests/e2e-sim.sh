@@ -364,6 +364,18 @@ EOF
         "'scx_agent', 'System agents first'" \
         "${GDBUS[@]}" --object-path /io/kleinia/SchedMgr/Cpu \
         --method io.kleinia.Sched1.ListStrategies
+    check_grep "ListStrategyGroups keeps group order; an unregistered strategy follows with no description" \
+        "('Desktop', ''), ('', '')" \
+        "${GDBUS[@]}" --object-path /io/kleinia/SchedMgr/Cpu \
+        --method io.kleinia.Sched1.ListStrategyGroups
+    check_grep "ListStrategyGroups carries the catalog GroupDescription" \
+        "('Kleinia policies', ''), ('Test policies', 'For testing that loading and observation work; not meant for everyday use.')" \
+        "${GDBUS[@]}" --object-path /io/kleinia/SchedMgr/Io \
+        --method io.kleinia.Sched1.ListStrategyGroups
+    check_grep "a device reports its ungrouped strategies with no description" \
+        "('', ''), ('Kleinia policies', '')" \
+        "${GDBUS[@]}" --object-path /io/kleinia/SchedMgr/Io/nvme0n1 \
+        --method io.kleinia.Sched1.ListStrategyGroups
     check       "cpu apply scx_agent (history baseline)"                         "${CTL[@]}" cpu apply scx_agent
     check       "cpu apply scx_simple (history move)"                           "${CTL[@]}" cpu apply scx_simple
     check_grep "PreviousStrategy follows the change" "'scx_agent'" \

@@ -936,6 +936,58 @@ static void test_catalog_strategies(void)
     g_free(path);
 }
 
+static void test_catalog_groups(void)
+{
+    gchar *path = catalog_path();
+    PmCatalog *c = pm_catalog_load(path, NULL);
+    const gchar *ids[] = { "zz_unlisted", "scx_agent", "scx_mlfq",
+                           "scx_layered", NULL };
+    GPtrArray *l = pm_catalog_strategies(c, PM_SECTION_CPU, ids);
+    GPtrArray *g = pm_strategy_groups(c, l);
+    PmStrategyGroup *e;
+
+    /* one entry per group in order of first appearance: catalog order
+     * first, then the unregistered strategy's "" group */
+    g_assert_cmpuint(g->len, ==, 3);
+    e = g_ptr_array_index(g, 0);
+    g_assert_cmpstr(e->group, ==, "Desktop");
+    g_assert_cmpstr(e->description, ==, "");
+    e = g_ptr_array_index(g, 1);
+    g_assert_cmpstr(e->group, ==, "Experimental");
+    g_assert_nonnull(strstr(e->description, "hotplug"));
+    e = g_ptr_array_index(g, 2);
+    g_assert_cmpstr(e->group, ==, "");
+    g_assert_cmpstr(e->description, ==, "");
+
+    /* the same group listed twice appears once */
+    g_ptr_array_free(l, TRUE);
+    {
+        const gchar *two[] = { "scx_agent", "scx_bpfland", NULL };
+
+        l = pm_catalog_strategies(c, PM_SECTION_CPU, two);
+        g_ptr_array_free(g, TRUE);
+        g = pm_strategy_groups(c, l);
+        g_assert_cmpuint(g->len, ==, 1);
+        g_assert_cmpstr(((PmStrategyGroup *)g_ptr_array_index(g, 0))->group,
+                        ==, "Desktop");
+        g_ptr_array_free(l, TRUE);
+    }
+
+    /* no strategies, no groups */
+    g_ptr_array_free(g, TRUE);
+    {
+        const gchar *none_ids[] = { NULL };
+
+        l = pm_catalog_strategies(c, PM_SECTION_CPU, none_ids);
+        g = pm_strategy_groups(c, l);
+        g_assert_cmpuint(g->len, ==, 0);
+        g_ptr_array_free(l, TRUE);
+    }
+    g_ptr_array_free(g, TRUE);
+    pm_catalog_free(c);
+    g_free(path);
+}
+
 static void test_catalog_load_errors(void)
 {
     GError *e = NULL;
@@ -1464,6 +1516,7 @@ int main(int argc, char **argv)
     g_test_add_func("/io/kernel-scx-io", test_kernel_has_scx_io);
     g_test_add_func("/catalog/load", test_catalog_load);
     g_test_add_func("/catalog/strategies", test_catalog_strategies);
+    g_test_add_func("/catalog/groups", test_catalog_groups);
     g_test_add_func("/catalog/errors", test_catalog_load_errors);
     g_test_add_func("/catalog/device-fallback", test_catalog_device_fallback);
     g_test_add_func("/domain/table", test_domains);

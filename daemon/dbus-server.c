@@ -35,6 +35,9 @@
 "    <method name='ListStrategies'>\n" \
 "      <arg name='strategies' type='a(sssss)' direction='out'/>\n" \
 "    </method>\n" \
+"    <method name='ListStrategyGroups'>\n" \
+"      <arg name='groups' type='a(ss)' direction='out'/>\n" \
+"    </method>\n" \
 "    <method name='ApplyStrategy'>\n" \
 "      <arg name='strategy' type='s' direction='in'/>\n" \
 "    </method>\n" \
@@ -1076,6 +1079,24 @@ static void policy_method_call(PmObj *o, const gchar *method, GVariant *params,
         g_ptr_array_free(l, TRUE);
         g_dbus_method_invocation_return_value(inv,
                                               g_variant_new("(a(sssss))", &b));
+    } else if (g_strcmp0(method, "ListStrategyGroups") == 0) {
+        GPtrArray *l = g_ptr_array_new_with_free_func(pm_strategy_free);
+        GPtrArray *groups;
+        GVariantBuilder b;
+        guint i;
+
+        o->app->backend->list_strategies(o->app, o, l);
+        groups = pm_strategy_groups(o->app->catalog, l);
+        g_variant_builder_init(&b, G_VARIANT_TYPE("a(ss)"));
+        for (i = 0; i < groups->len; i++) {
+            PmStrategyGroup *g = g_ptr_array_index(groups, i);
+
+            g_variant_builder_add(&b, "(ss)", g->group, g->description);
+        }
+        g_ptr_array_free(groups, TRUE);
+        g_ptr_array_free(l, TRUE);
+        g_dbus_method_invocation_return_value(inv,
+                                              g_variant_new("(a(ss))", &b));
     } else if (g_strcmp0(method, "ApplyStrategy") == 0) {
         const gchar *s;
         g_variant_get(params, "(&s)", &s);

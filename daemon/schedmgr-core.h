@@ -260,6 +260,20 @@ GPtrArray *pm_catalog_strategies2(const PmCatalog *c, PmSection s,
                                   PmSection fallback,
                                   const gchar *const *ids);
 
+/* One entry of ListStrategyGroups() output.  Both fields are English
+ * msgids: a strategy the catalog does not register contributes the ""
+ * group (clients show it as "Other policies") with no description. */
+typedef struct {
+    gchar *group;
+    gchar *description;   /* "" when the catalog has no GroupDescription */
+} PmStrategyGroup;
+void pm_strategy_group_free(gpointer g);  /* GDestroyNotify compatible */
+
+/* Groups of @strategies in order of first appearance, each with the
+ * GroupDescription the catalog gives it ("" when there is none).  The
+ * returned array owns its entries (pm_strategy_group_free). */
+GPtrArray *pm_strategy_groups(const PmCatalog *c, const GPtrArray *strategies);
+
 guint64 pm_proc_starttime(pid_t pid);   /* 0 on failure (for polkit) */
 
 /* ---- misc ---- */

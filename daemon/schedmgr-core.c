@@ -869,6 +869,42 @@ void pm_strategy_free(gpointer p)
     g_free(s);
 }
 
+void pm_strategy_group_free(gpointer p)
+{
+    PmStrategyGroup *g = p;
+
+    if (!g)
+        return;
+    g_free(g->group);
+    g_free(g->description);
+    g_free(g);
+}
+
+GPtrArray *pm_strategy_groups(const PmCatalog *c, const GPtrArray *strategies)
+{
+    GPtrArray *out = g_ptr_array_new_with_free_func(pm_strategy_group_free);
+    GHashTable *seen = g_hash_table_new(g_str_hash, g_str_equal);
+    guint i;
+
+    for (i = 0; strategies && i < strategies->len; i++) {
+        const PmStrategy *s = g_ptr_array_index(strategies, i);
+        const gchar *group = (s->group && *s->group) ? s->group : "";
+        const gchar *desc;
+        PmStrategyGroup *g;
+
+        if (g_hash_table_contains(seen, group))
+            continue;
+        g_hash_table_add(seen, (gpointer)group);
+        desc = pm_catalog_group_description(c, group);
+        g = g_new0(PmStrategyGroup, 1);
+        g->group = g_strdup(group);
+        g->description = g_strdup(desc ? desc : "");
+        g_ptr_array_add(out, g);
+    }
+    g_hash_table_destroy(seen);
+    return out;
+}
+
 /* read the process start time (field 22 of /proc/<pid>/stat) */
 guint64 pm_proc_starttime(pid_t pid)
 {

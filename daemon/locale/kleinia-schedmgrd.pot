@@ -53,11 +53,11 @@ msgstr ""
 msgid "Bulk scans do not push the data you use out of the way. The scanning threads have to be registered first."
 msgstr ""
 
-#: schedmgr-core.c:1091
+#: schedmgr-core.c:1127
 msgid "CPU"
 msgstr ""
 
-#: dbus-server.c:444
+#: dbus-server.c:447
 msgid "CPU scheduler"
 msgstr ""
 
@@ -89,7 +89,7 @@ msgstr ""
 msgid "Desktop"
 msgstr ""
 
-#: schedmgr-core.c:1093
+#: schedmgr-core.c:1129
 msgid "Disk"
 msgstr ""
 
@@ -181,7 +181,7 @@ msgstr ""
 msgid "High throughput"
 msgstr ""
 
-#: dbus-server.c:456
+#: dbus-server.c:459
 msgid "IO policy"
 msgstr ""
 
@@ -265,11 +265,11 @@ msgstr ""
 msgid "Nothing is reordered, so the cost is the lowest."
 msgstr ""
 
-#: schedmgr-core.c:1092
+#: schedmgr-core.c:1128
 msgid "Page Cache"
 msgstr ""
 
-#: dbus-server.c:450
+#: dbus-server.c:453
 msgid "Page cache policy"
 msgstr ""
 
@@ -365,7 +365,7 @@ msgstr ""
 msgid "Stay on the same core"
 msgstr ""
 
-#: dbus-server.c:339 backend-system.c:294
+#: dbus-server.c:342 backend-system.c:294
 msgid "Strategy '%s' failed: %s"
 msgstr ""
 
@@ -497,11 +497,11 @@ msgstr ""
 msgid "sched_ext is not enabled in this kernel"
 msgstr ""
 
-#: dbus-server.c:440
+#: dbus-server.c:443
 msgid "schedmgr policy manager"
 msgstr ""
 
-#: schedmgr-core.c:1124
+#: schedmgr-core.c:1160
 msgid "scx_io scheduler selected but no iox policy is running"
 msgstr ""
 
@@ -513,7 +513,7 @@ msgstr ""
 msgid "simulated block device (hotplug)"
 msgstr ""
 
-#: dbus-server.c:1454
+#: dbus-server.c:1475
 msgid "simulated unavailability"
 msgstr ""
 
