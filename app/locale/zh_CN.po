@@ -20,13 +20,13 @@ msgstr "%-m月%-d日"
 #: kleinia_ui/format.py:55
 msgid "%d resource class switched policy"
 msgid_plural "%d resource classes switched policy"
-msgstr[0] ""
+msgstr[0] "%d 类资源换了策略"
 
-#: pages/overview.py:64 pages/overview.py:67
+#: pages/overview.py:65 pages/overview.py:68
 msgid "%s details"
 msgstr "%s详情"
 
-#: window.py:441
+#: window.py:442
 msgid "%s switched to “%s”"
 msgstr "%s 已换成“%s”"
 
@@ -78,11 +78,11 @@ msgstr "蓝色是系统智能体，分到的时间更多"
 msgid "Bulk scan"
 msgstr "批量扫描"
 
-#: pages/overview.py:119
+#: pages/overview.py:120
 msgid "Change"
 msgstr "更换"
 
-#: pages/overview.py:121
+#: pages/overview.py:122
 msgid "Change %s policy"
 msgstr "更换%s策略"
 
@@ -102,11 +102,11 @@ msgstr "比较两组核心，放到较闲的一组"
 msgid "Concurrency limit"
 msgstr "同时处理上限"
 
-#: window.py:503
+#: window.py:504
 msgid "Copied"
 msgstr "已复制"
 
-#: window.py:492
+#: window.py:493
 msgid "Copy Log"
 msgstr "复制日志"
 
@@ -114,7 +114,7 @@ msgstr "复制日志"
 msgid "Cores are grouped into zones and balanced when busy"
 msgstr "核心分成几区，忙时跨区平衡"
 
-#: window.py:455
+#: window.py:456
 msgid "Couldn't switch to “%s”, restored “%s”"
 msgstr "没能换成“%s”，已恢复“%s”"
 
@@ -122,7 +122,7 @@ msgstr "没能换成“%s”，已恢复“%s”"
 msgid "Counts which neighbouring requests can be merged"
 msgstr "统计哪些相邻请求可以合并"
 
-#: window.py:458
+#: window.py:459
 msgid "Details"
 msgstr "详情"
 
@@ -130,7 +130,7 @@ msgstr "详情"
 msgid "Diagram: %s"
 msgstr "示意图：%s"
 
-#: window.py:412 window.py:385
+#: window.py:413 window.py:385
 msgid "Disconnected"
 msgstr "已断开"
 
@@ -310,7 +310,7 @@ msgstr "先到先处理"
 msgid "Requests that expire soonest are handled first"
 msgstr "快到期的请求先处理"
 
-#: window.py:412 window.py:385
+#: window.py:413 window.py:385
 msgid "Retry"
 msgstr "重试"
 
@@ -326,11 +326,11 @@ msgstr "调度服务已启动"
 msgid "Small requests go first, large ones still get a turn"
 msgstr "小请求先走，大请求也不会一直等"
 
-#: pages/overview.py:228
+#: pages/overview.py:231
 msgid "Start Service"
 msgstr "启动服务"
 
-#: window.py:462 window.py:466
+#: window.py:463 window.py:467
 msgid "Switch Failed"
 msgstr "切换失败"
 
@@ -350,7 +350,7 @@ msgstr "今天 %s 换上"
 msgid "Switched on yesterday at %s"
 msgstr "昨天 %s 换上"
 
-#: pages/overview.py:100
+#: pages/overview.py:101
 msgid "Switching…"
 msgstr "正在切换…"
 
@@ -398,7 +398,7 @@ msgstr "连续运行越久，级别越低"
 msgid "The most recently used pages leave first"
 msgstr "刚用过的先移出，适合循环读取"
 
-#: window.py:476
+#: window.py:477
 msgid "The new policy didn't start, so the system restored the previous one."
 msgstr "新策略没有启动成功，系统已经恢复原来的策略。"
 
@@ -426,11 +426,11 @@ msgstr "策略管理服务返回了无效的策略列表。"
 msgid "The policy manager service is not connected."
 msgstr "策略管理服务未连接。"
 
-#: pages/overview.py:225
+#: pages/overview.py:228
 msgid "The scheduler service isn't running"
 msgstr "调度服务没有运行"
 
-#: pages/overview.py:226
+#: pages/overview.py:229
 msgid "The system is using the default policy. Start the service to choose again."
 msgstr "系统正在使用默认策略。启动服务后可以重新选择。"
 
@@ -462,7 +462,7 @@ msgstr "还有时间"
 msgid "Turn any of them off to go back to the system default."
 msgstr "停用任意一种，就会恢复系统默认。"
 
-#: window.py:443
+#: window.py:444
 msgid "Undo"
 msgstr "撤销"
 

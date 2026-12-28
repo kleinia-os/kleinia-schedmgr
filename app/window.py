@@ -366,7 +366,7 @@ class SchedMgrWindow(Adw.ApplicationWindow):
             self.navigate_to(kind)
 
     def _on_connection_changed(self, client, connection):
-        if connection == "connected":
+        if connection == schedmgr_client.CONNECTION_CONNECTED:
             self._clear_reconnect_timeout()
             self.connection_banner.clear()
             self._set_content_sensitive(True)
@@ -375,10 +375,10 @@ class SchedMgrWindow(Adw.ApplicationWindow):
             if self._starting:
                 self._starting = False
                 self.show_toast(_("Scheduler service started"))
-        elif connection == "reconnecting":
+        elif connection == schedmgr_client.CONNECTION_RECONNECTING:
             self._set_content_sensitive(False)
             self._show_reconnecting()
-        elif connection == "disconnected":
+        elif connection == schedmgr_client.CONNECTION_DISCONNECTED:
             self._clear_reconnect_timeout()
             if client.ever_connected:
                 self._set_content_sensitive(False)
@@ -408,7 +408,8 @@ class SchedMgrWindow(Adw.ApplicationWindow):
 
     def _on_reconnect_timeout(self):
         self._reconnect_timeout = 0
-        if self.client.connection == "reconnecting":
+        if (self.client.connection
+                == schedmgr_client.CONNECTION_RECONNECTING):
             self.connection_banner.set(_("Disconnected"), _("Retry"),
                                        self.client.reconnect)
         return GLib.SOURCE_REMOVE

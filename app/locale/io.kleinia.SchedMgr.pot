@@ -22,11 +22,11 @@ msgid "%d resource class switched policy"
 msgid_plural "%d resource classes switched policy"
 msgstr[0] ""
 
-#: pages/overview.py:64 pages/overview.py:67
+#: pages/overview.py:65 pages/overview.py:68
 msgid "%s details"
 msgstr ""
 
-#: window.py:441
+#: window.py:442
 msgid "%s switched to “%s”"
 msgstr ""
 
@@ -78,11 +78,11 @@ msgstr ""
 msgid "Bulk scan"
 msgstr ""
 
-#: pages/overview.py:119
+#: pages/overview.py:120
 msgid "Change"
 msgstr ""
 
-#: pages/overview.py:121
+#: pages/overview.py:122
 msgid "Change %s policy"
 msgstr ""
 
@@ -102,11 +102,11 @@ msgstr ""
 msgid "Concurrency limit"
 msgstr ""
 
-#: window.py:503
+#: window.py:504
 msgid "Copied"
 msgstr ""
 
-#: window.py:492
+#: window.py:493
 msgid "Copy Log"
 msgstr ""
 
@@ -114,7 +114,7 @@ msgstr ""
 msgid "Cores are grouped into zones and balanced when busy"
 msgstr ""
 
-#: window.py:455
+#: window.py:456
 msgid "Couldn't switch to “%s”, restored “%s”"
 msgstr ""
 
@@ -122,7 +122,7 @@ msgstr ""
 msgid "Counts which neighbouring requests can be merged"
 msgstr ""
 
-#: window.py:458
+#: window.py:459
 msgid "Details"
 msgstr ""
 
@@ -130,7 +130,7 @@ msgstr ""
 msgid "Diagram: %s"
 msgstr ""
 
-#: window.py:412 window.py:385
+#: window.py:413 window.py:385
 msgid "Disconnected"
 msgstr ""
 
@@ -310,7 +310,7 @@ msgstr ""
 msgid "Requests that expire soonest are handled first"
 msgstr ""
 
-#: window.py:412 window.py:385
+#: window.py:413 window.py:385
 msgid "Retry"
 msgstr ""
 
@@ -326,11 +326,11 @@ msgstr ""
 msgid "Small requests go first, large ones still get a turn"
 msgstr ""
 
-#: pages/overview.py:228
+#: pages/overview.py:231
 msgid "Start Service"
 msgstr ""
 
-#: window.py:462 window.py:466
+#: window.py:463 window.py:467
 msgid "Switch Failed"
 msgstr ""
 
@@ -350,7 +350,7 @@ msgstr ""
 msgid "Switched on yesterday at %s"
 msgstr ""
 
-#: pages/overview.py:100
+#: pages/overview.py:101
 msgid "Switching…"
 msgstr ""
 
@@ -398,7 +398,7 @@ msgstr ""
 msgid "The most recently used pages leave first"
 msgstr ""
 
-#: window.py:476
+#: window.py:477
 msgid "The new policy didn't start, so the system restored the previous one."
 msgstr ""
 
@@ -426,11 +426,11 @@ msgstr ""
 msgid "The policy manager service is not connected."
 msgstr ""
 
-#: pages/overview.py:225
+#: pages/overview.py:228
 msgid "The scheduler service isn't running"
 msgstr ""
 
-#: pages/overview.py:226
+#: pages/overview.py:229
 msgid "The system is using the default policy. Start the service to choose again."
 msgstr ""
 
@@ -462,7 +462,7 @@ msgstr ""
 msgid "Turn any of them off to go back to the system default."
 msgstr ""
 
-#: window.py:443
+#: window.py:444
 msgid "Undo"
 msgstr ""
 

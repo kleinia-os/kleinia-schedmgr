@@ -31,6 +31,7 @@ from gi.repository import Adw, Gio, GLib, Gtk  # noqa: E402
 from i18n import _  # noqa: E402
 
 import present  # noqa: E402
+import schedmgr_client  # noqa: E402
 from kleinia_ui.state_view import StateView  # noqa: E402
 from widgets import Diagram  # noqa: E402
 
@@ -203,7 +204,8 @@ class OverviewView(StateView):
     def refresh(self):
         """按当前域状态重建标题与行（在途操作完成后由窗口调用）。"""
         self._rebuild()
-        if (self.client.connection == "disconnected"
+        if (self.client.connection
+                == schedmgr_client.CONNECTION_DISCONNECTED
                 and not self.client.ever_connected):
             return
         self.show_normal(self._page)
@@ -216,10 +218,11 @@ class OverviewView(StateView):
 
     def _sync_connection(self):
         connection = self.client.connection
-        if connection == "connecting":
+        if connection == schedmgr_client.CONNECTION_CONNECTING:
             self.show_loading()
             return
-        if connection == "disconnected" and not self.client.ever_connected:
+        if (connection == schedmgr_client.CONNECTION_DISCONNECTED
+                and not self.client.ever_connected):
             self.show_status(
                 "computer-fail-symbolic",
                 _("The scheduler service isn't running"),
