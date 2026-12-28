@@ -17,7 +17,7 @@ msgstr ""
 msgid "%b %-d"
 msgstr "%-m月%-d日"
 
-#: pages/resource.py:373
+#: pages/resource.py:377
 msgid "%d policy; click to switch, undo any time"
 msgid_plural "%d policies; click to switch, undo any time"
 msgstr[0] "共 %d 种，点按即可切换，随时可以撤销"
@@ -31,6 +31,18 @@ msgstr[0] "%d 类资源换了策略"
 msgid "%s details"
 msgstr "%s详情"
 
+#: pages/resource.py:594
+msgid "%s now uses %s"
+msgstr "%s已改用 %s"
+
+#: pages/resource.py:580
+msgid "%s now uses the unified policy"
+msgstr "%s已使用统一策略"
+
+#: pages/resource.py:556
+msgid "%s scheduler"
+msgstr "%s的调度器"
+
 #: window.py:445
 msgid "%s switched to “%s”"
 msgstr "%s 已换成“%s”"
@@ -38,6 +50,14 @@ msgstr "%s 已换成“%s”"
 #: present.py:97
 msgid "%s use the system default."
 msgstr "%s使用系统默认。"
+
+#: pages/resource.py:583
+msgid "%s uses its own scheduler"
+msgstr "%s已改用自己的调度器"
+
+#: pages/resource.py:566
+msgid "%s uses the unified policy"
+msgstr "%s使用统一策略"
 
 #: window.py:406
 msgid "%s · Updated at %s"
@@ -47,7 +67,7 @@ msgstr "%s · 更新于 %s"
 msgid "%s. %s"
 msgstr "%s。%s"
 
-#: pages/resource.py:197
+#: pages/resource.py:199
 msgid "%s. The fair default scheduler stays in use; page cache and disk policies are not affected."
 msgstr "%s，正在使用系统默认的公平调度。页缓存和磁盘不受影响。"
 
@@ -63,7 +83,7 @@ msgstr "被唤醒的任务接着用唤醒者的评分"
 msgid "About Sched Manager"
 msgstr "关于调度管理器"
 
-#: pages/resource.py:388
+#: pages/resource.py:392
 msgid "All purposes"
 msgstr "全部用途"
 
@@ -87,6 +107,10 @@ msgstr "应用 B"
 msgid "App C"
 msgstr "应用 C"
 
+#: pages/resource.py:502
+msgid "Applies to which disks"
+msgstr "应用到哪些磁盘"
+
 #: diagrams.py:534
 msgid "Blue is the system agent, which gets more time"
 msgstr "蓝色是系统智能体，分到的时间更多"
@@ -103,7 +127,7 @@ msgstr "更换"
 msgid "Change %s policy"
 msgstr "更换%s策略"
 
-#: pages/resource.py:350
+#: pages/resource.py:354
 msgid "Change policy"
 msgstr "更换策略"
 
@@ -131,7 +155,7 @@ msgstr "同时处理上限"
 msgid "Copied"
 msgstr "已复制"
 
-#: pages/resource.py:329
+#: pages/resource.py:333
 msgid "Copied %s"
 msgstr "已复制 %s"
 
@@ -139,7 +163,7 @@ msgstr "已复制 %s"
 msgid "Copy Log"
 msgstr "复制日志"
 
-#: pages/resource.py:299
+#: pages/resource.py:303
 msgid "Copy equivalent command"
 msgstr "复制等效命令"
 
@@ -166,6 +190,10 @@ msgstr "示意图：%s"
 #: window.py:416 window.py:388
 msgid "Disconnected"
 msgstr "已断开"
+
+#: pages/resource.py:513
+msgid "Disks appear here once they are plugged in."
+msgstr "磁盘接入后会出现在这里。"
 
 #: window.py:152 window.py:153
 msgid "Dismiss"
@@ -259,11 +287,11 @@ msgstr "很久没用"
 msgid "Main Menu"
 msgstr "主菜单"
 
-#: pages/resource.py:478
+#: pages/resource.py:482
 msgid "Managed by the Linux kernel"
 msgstr "由 Linux 内核管理"
 
-#: pages/resource.py:262
+#: pages/resource.py:266
 msgid "More options for %s"
 msgstr "%s的更多操作"
 
@@ -278,6 +306,10 @@ msgstr "最新"
 #: schedmgr_client.py:85
 msgid "No default strategy is configured."
 msgstr "未配置默认策略。"
+
+#: pages/resource.py:512
+msgid "No disks found"
+msgstr "未发现磁盘"
 
 #: pages/strategies.py:162
 msgid "No policies found"
@@ -347,11 +379,11 @@ msgstr "实时"
 msgid "Reconnecting…"
 msgstr "正在重新连接…"
 
-#: pages/resource.py:293
+#: pages/resource.py:297
 msgid "Remove from Quick Settings"
 msgstr "从快速设置中移除"
 
-#: pages/resource.py:323
+#: pages/resource.py:327
 msgid "Removed %s from Quick Settings"
 msgstr "已从快速设置中移除%s"
 
@@ -363,15 +395,15 @@ msgstr "先到先处理"
 msgid "Requests that expire soonest are handled first"
 msgstr "快到期的请求先处理"
 
-#: pages/resource.py:273
+#: pages/resource.py:277
 msgid "Restart"
 msgstr "重新启动"
 
-#: pages/resource.py:309
+#: pages/resource.py:313
 msgid "Restarted “%s”"
 msgstr "已重新启动“%s”"
 
-#: pages/resource.py:280
+#: pages/resource.py:284
 msgid "Restore default (%s)"
 msgstr "恢复默认（%s）"
 
@@ -391,15 +423,15 @@ msgstr "调度管理器"
 msgid "Scheduler service started"
 msgstr "调度服务已启动"
 
-#: pages/resource.py:362 pages/resource.py:365
+#: pages/resource.py:366 pages/resource.py:369
 msgid "Search policies"
 msgstr "搜索策略"
 
-#: pages/resource.py:291
+#: pages/resource.py:295
 msgid "Show in Quick Settings"
 msgstr "在快速设置中显示"
 
-#: pages/resource.py:319
+#: pages/resource.py:323
 msgid "Shown %s in Quick Settings"
 msgstr "已在快速设置中显示%s"
 
@@ -411,11 +443,11 @@ msgstr "小请求先走，大请求也不会一直等"
 msgid "Start Service"
 msgstr "启动服务"
 
-#: pages/resource.py:242
+#: pages/resource.py:246
 msgid "Stop"
 msgstr "停用"
 
-#: pages/resource.py:357
+#: pages/resource.py:361
 msgid "Suited for"
 msgstr "适合的用途"
 
@@ -527,11 +559,11 @@ msgstr "系统正在使用默认策略。启动服务后可以重新选择。"
 msgid "This action was not authorized."
 msgstr "此操作未获授权。"
 
-#: schedmgr_client.py:87 pages/resource.py:195
+#: schedmgr_client.py:87 pages/resource.py:197
 msgid "This feature is not available on this system."
 msgstr "该功能在当前系统上不可用。"
 
-#: pages/resource.py:201
+#: pages/resource.py:203
 msgid "This kernel can't change the %s policy"
 msgstr "此内核不能更换 %s 策略"
 
@@ -555,7 +587,11 @@ msgstr "还有时间"
 msgid "Turn any of them off to go back to the system default."
 msgstr "停用任意一种，就会恢复系统默认。"
 
-#: window.py:447 pages/resource.py:182
+#: pages/resource.py:505
+msgid "Turn one off to give that disk its own scheduler"
+msgstr "关闭后，这个磁盘改用自己的调度器"
+
+#: window.py:447 pages/resource.py:184
 msgid "Undo"
 msgstr "撤销"
 

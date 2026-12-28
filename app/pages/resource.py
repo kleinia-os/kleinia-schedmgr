@@ -13,6 +13,8 @@
   3. 按目录分组排列的策略卡片，点按即切换。筛选后没有结果时给“没有找到
      策略”与“清除条件”。
   4. 页脚：运行中显示加载器名与换上时间，未运行为“由 Linux 内核管理”。
+  5. 仅磁盘页：“应用到哪些磁盘”，每台磁盘一行，统一策略开关在关闭时额外
+     给出该磁盘自己的电梯下拉。
 
 域不可用时整页换成状态页（标题说明这个内核不能更换该资源的策略，说明取
 守护进程的 StatusMessage，CPU 追加一句它不影响页缓存与磁盘）；策略表还
@@ -213,6 +215,8 @@ class ResourceView(StateView):
         self._content.append(self._fbar)
         self._fill_groups(domain, pending)
         self._content.append(self._groups)
+        if domain.kind == "io":
+            self._content.append(self._build_devices(domain))
         self._content.append(self._build_footer(domain))
 
     def _clear_content(self):
@@ -487,6 +491,120 @@ class ResourceView(StateView):
                                     wrap=True,
                                     css_classes=["caption", "dimmed"]))
         return footer
+
+    # ------------------------------------------------------------------
+    # 磁盘
+    # ------------------------------------------------------------------
+    def _build_devices(self, domain):
+        section = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=12)
+
+        header = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        header.append(Gtk.Label(label=_("Applies to which disks"), xalign=0,
+                                wrap=True, css_classes=["heading"]))
+        header.append(Gtk.Label(
+            label=_("Turn one off to give that disk its own scheduler"),
+            xalign=0, wrap=True, css_classes=["caption", "dimmed"]))
+        section.append(header)
+
+        devices = [device for device in self.client.devices
+                   if device.path.startswith(self._path + "/")]
+        if not devices:
+            status = Adw.StatusPage(title=_("No disks found"),
+                                    description=_(
+                                        "Disks appear here once they are "
+                                        "plugged in."))
+            status.add_css_class("compact")
+            section.append(status)
+            return section
+
+        rows = Gtk.ListBox(css_classes=["boxed-list"],
+                           selection_mode=Gtk.SelectionMode.NONE)
+        for device in devices:
+            rows.append(self._build_device_row(device, domain))
+        section.append(rows)
+        return section
+
+    def _build_device_row(self, device, io_domain):
+        row = Adw.PreferencesRow(activatable=False)
+        content = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+        content.set_margin_top(6)
+        content.set_margin_bottom(6)
+        content.set_margin_start(12)
+        content.set_margin_end(12)
+
+        label = device.model or device.name
+        text = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2,
+                       hexpand=True, valign=Gtk.Align.CENTER)
+        text.append(Gtk.Label(label=label, xalign=0, wrap=True,
+                              css_classes=["heading"]))
+        text.append(Gtk.Label(label=device.name, xalign=0,
+                              css_classes=["caption", _MONO, "dimmed"]))
+        content.append(text)
+
+        current = device.current or "none"
+        unified = current == "scx_io" or current.startswith("iox_")
+        elevators = [strategy for strategy in device.strategies
+                     if strategy.id != "scx_io"
+                     and not strategy.id.startswith("iox_")]
+
+        if not unified and elevators:
+            names = [present.strategy_name(device, strategy.id)
+                     for strategy in elevators]
+            dropdown = Gtk.DropDown(model=Gtk.StringList.new(names),
+                                    valign=Gtk.Align.CENTER)
+            dropdown.update_property([Gtk.AccessibleProperty.LABEL],
+                                     [_("%s scheduler") % label])
+            ids = [strategy.id for strategy in elevators]
+            if current in ids:
+                dropdown.set_selected(ids.index(current))
+            dropdown.connect("notify::selected", self._on_elevator_selected,
+                             device, elevators)
+            content.append(dropdown)
+
+        switch = Gtk.Switch(active=unified, valign=Gtk.Align.CENTER)
+        switch.update_property([Gtk.AccessibleProperty.LABEL],
+                               [_("%s uses the unified policy") % label])
+        global_current = io_domain.current or ""
+        unified_target = (global_current
+                          if global_current.startswith("iox_") else "scx_io")
+        switch.connect("state-set", self._on_unified_set, device,
+                       unified_target, label)
+        content.append(switch)
+
+        row.set_child(content)
+        return row
+
+    def _on_unified_set(self, _switch, state, device, unified_target, label):
+        if state:
+            self._apply_device(device, unified_target,
+                               _("%s now uses the unified policy") % label)
+        else:
+            self._apply_device(device, device.default or "none",
+                               _("%s uses its own scheduler") % label)
+        return False
+
+    def _on_elevator_selected(self, dropdown, _pspec, device, elevators):
+        index = dropdown.get_selected()
+        if not 0 <= index < len(elevators):
+            return
+        strategy = elevators[index]
+        if strategy.id == (device.current or "none"):
+            return
+        self._apply_device(device, strategy.id,
+                           _("%s now uses %s") % (device.model or device.name,
+                                                  present.strategy_name(
+                                                      device, strategy.id)))
+
+    def _apply_device(self, device, target, title):
+        previous = device.current or ""
+        if target == previous:
+            self.refresh()
+            return
+        context = self.client.apply(device.path, target)
+        undo = None
+        if previous:
+            undo = lambda: self.client.apply(device.path, previous)
+        self._contexts[context] = (title, undo)
 
     # ------------------------------------------------------------------
     # 窄窗口

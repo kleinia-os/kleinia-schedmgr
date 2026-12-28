@@ -17,7 +17,7 @@ msgstr ""
 msgid "%b %-d"
 msgstr ""
 
-#: pages/resource.py:373
+#: pages/resource.py:377
 msgid "%d policy; click to switch, undo any time"
 msgid_plural "%d policies; click to switch, undo any time"
 msgstr[0] ""
@@ -31,12 +31,32 @@ msgstr[0] ""
 msgid "%s details"
 msgstr ""
 
+#: pages/resource.py:594
+msgid "%s now uses %s"
+msgstr ""
+
+#: pages/resource.py:580
+msgid "%s now uses the unified policy"
+msgstr ""
+
+#: pages/resource.py:556
+msgid "%s scheduler"
+msgstr ""
+
 #: window.py:445
 msgid "%s switched to “%s”"
 msgstr ""
 
 #: present.py:97
 msgid "%s use the system default."
+msgstr ""
+
+#: pages/resource.py:583
+msgid "%s uses its own scheduler"
+msgstr ""
+
+#: pages/resource.py:566
+msgid "%s uses the unified policy"
 msgstr ""
 
 #: window.py:406
@@ -47,7 +67,7 @@ msgstr ""
 msgid "%s. %s"
 msgstr ""
 
-#: pages/resource.py:197
+#: pages/resource.py:199
 msgid "%s. The fair default scheduler stays in use; page cache and disk policies are not affected."
 msgstr ""
 
@@ -63,7 +83,7 @@ msgstr ""
 msgid "About Sched Manager"
 msgstr ""
 
-#: pages/resource.py:388
+#: pages/resource.py:392
 msgid "All purposes"
 msgstr ""
 
@@ -87,6 +107,10 @@ msgstr ""
 msgid "App C"
 msgstr ""
 
+#: pages/resource.py:502
+msgid "Applies to which disks"
+msgstr ""
+
 #: diagrams.py:534
 msgid "Blue is the system agent, which gets more time"
 msgstr ""
@@ -103,7 +127,7 @@ msgstr ""
 msgid "Change %s policy"
 msgstr ""
 
-#: pages/resource.py:350
+#: pages/resource.py:354
 msgid "Change policy"
 msgstr ""
 
@@ -131,7 +155,7 @@ msgstr ""
 msgid "Copied"
 msgstr ""
 
-#: pages/resource.py:329
+#: pages/resource.py:333
 msgid "Copied %s"
 msgstr ""
 
@@ -139,7 +163,7 @@ msgstr ""
 msgid "Copy Log"
 msgstr ""
 
-#: pages/resource.py:299
+#: pages/resource.py:303
 msgid "Copy equivalent command"
 msgstr ""
 
@@ -165,6 +189,10 @@ msgstr ""
 
 #: window.py:416 window.py:388
 msgid "Disconnected"
+msgstr ""
+
+#: pages/resource.py:513
+msgid "Disks appear here once they are plugged in."
 msgstr ""
 
 #: window.py:152 window.py:153
@@ -259,11 +287,11 @@ msgstr ""
 msgid "Main Menu"
 msgstr ""
 
-#: pages/resource.py:478
+#: pages/resource.py:482
 msgid "Managed by the Linux kernel"
 msgstr ""
 
-#: pages/resource.py:262
+#: pages/resource.py:266
 msgid "More options for %s"
 msgstr ""
 
@@ -277,6 +305,10 @@ msgstr ""
 
 #: schedmgr_client.py:85
 msgid "No default strategy is configured."
+msgstr ""
+
+#: pages/resource.py:512
+msgid "No disks found"
 msgstr ""
 
 #: pages/strategies.py:162
@@ -347,11 +379,11 @@ msgstr ""
 msgid "Reconnecting…"
 msgstr ""
 
-#: pages/resource.py:293
+#: pages/resource.py:297
 msgid "Remove from Quick Settings"
 msgstr ""
 
-#: pages/resource.py:323
+#: pages/resource.py:327
 msgid "Removed %s from Quick Settings"
 msgstr ""
 
@@ -363,15 +395,15 @@ msgstr ""
 msgid "Requests that expire soonest are handled first"
 msgstr ""
 
-#: pages/resource.py:273
+#: pages/resource.py:277
 msgid "Restart"
 msgstr ""
 
-#: pages/resource.py:309
+#: pages/resource.py:313
 msgid "Restarted “%s”"
 msgstr ""
 
-#: pages/resource.py:280
+#: pages/resource.py:284
 msgid "Restore default (%s)"
 msgstr ""
 
@@ -391,15 +423,15 @@ msgstr ""
 msgid "Scheduler service started"
 msgstr ""
 
-#: pages/resource.py:362 pages/resource.py:365
+#: pages/resource.py:366 pages/resource.py:369
 msgid "Search policies"
 msgstr ""
 
-#: pages/resource.py:291
+#: pages/resource.py:295
 msgid "Show in Quick Settings"
 msgstr ""
 
-#: pages/resource.py:319
+#: pages/resource.py:323
 msgid "Shown %s in Quick Settings"
 msgstr ""
 
@@ -411,11 +443,11 @@ msgstr ""
 msgid "Start Service"
 msgstr ""
 
-#: pages/resource.py:242
+#: pages/resource.py:246
 msgid "Stop"
 msgstr ""
 
-#: pages/resource.py:357
+#: pages/resource.py:361
 msgid "Suited for"
 msgstr ""
 
@@ -527,11 +559,11 @@ msgstr ""
 msgid "This action was not authorized."
 msgstr ""
 
-#: schedmgr_client.py:87 pages/resource.py:195
+#: schedmgr_client.py:87 pages/resource.py:197
 msgid "This feature is not available on this system."
 msgstr ""
 
-#: pages/resource.py:201
+#: pages/resource.py:203
 msgid "This kernel can't change the %s policy"
 msgstr ""
 
@@ -555,7 +587,11 @@ msgstr ""
 msgid "Turn any of them off to go back to the system default."
 msgstr ""
 
-#: window.py:447 pages/resource.py:182
+#: pages/resource.py:505
+msgid "Turn one off to give that disk its own scheduler"
+msgstr ""
+
+#: window.py:447 pages/resource.py:184
 msgid "Undo"
 msgstr ""
 
