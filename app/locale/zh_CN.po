@@ -17,7 +17,7 @@ msgstr ""
 msgid "%b %-d"
 msgstr "%-m月%-d日"
 
-#: pages/resource.py:377
+#: pages/resource.py:393
 msgid "%d policy; click to switch, undo any time"
 msgid_plural "%d policies; click to switch, undo any time"
 msgstr[0] "共 %d 种，点按即可切换，随时可以撤销"
@@ -31,15 +31,15 @@ msgstr[0] "%d 类资源换了策略"
 msgid "%s details"
 msgstr "%s详情"
 
-#: pages/resource.py:594
+#: pages/resource.py:610
 msgid "%s now uses %s"
 msgstr "%s已改用 %s"
 
-#: pages/resource.py:580
+#: pages/resource.py:596
 msgid "%s now uses the unified policy"
 msgstr "%s已使用统一策略"
 
-#: pages/resource.py:556
+#: pages/resource.py:572
 msgid "%s scheduler"
 msgstr "%s的调度器"
 
@@ -51,11 +51,11 @@ msgstr "%s 已换成“%s”"
 msgid "%s use the system default."
 msgstr "%s使用系统默认。"
 
-#: pages/resource.py:583
+#: pages/resource.py:599
 msgid "%s uses its own scheduler"
 msgstr "%s已改用自己的调度器"
 
-#: pages/resource.py:566
+#: pages/resource.py:582
 msgid "%s uses the unified policy"
 msgstr "%s使用统一策略"
 
@@ -83,7 +83,7 @@ msgstr "被唤醒的任务接着用唤醒者的评分"
 msgid "About Sched Manager"
 msgstr "关于调度管理器"
 
-#: pages/resource.py:392
+#: pages/resource.py:408
 msgid "All purposes"
 msgstr "全部用途"
 
@@ -107,7 +107,7 @@ msgstr "应用 B"
 msgid "App C"
 msgstr "应用 C"
 
-#: pages/resource.py:502
+#: pages/resource.py:518
 msgid "Applies to which disks"
 msgstr "应用到哪些磁盘"
 
@@ -119,6 +119,10 @@ msgstr "蓝色是系统智能体，分到的时间更多"
 msgid "Bulk scan"
 msgstr "批量扫描"
 
+#: pages/dialogs.py:36
+msgid "Cancel"
+msgstr "取消"
+
 #: pages/overview.py:120
 msgid "Change"
 msgstr "更换"
@@ -127,7 +131,7 @@ msgstr "更换"
 msgid "Change %s policy"
 msgstr "更换%s策略"
 
-#: pages/resource.py:354
+#: pages/resource.py:370
 msgid "Change policy"
 msgstr "更换策略"
 
@@ -155,7 +159,7 @@ msgstr "同时处理上限"
 msgid "Copied"
 msgstr "已复制"
 
-#: pages/resource.py:333
+#: pages/resource.py:349
 msgid "Copied %s"
 msgstr "已复制 %s"
 
@@ -163,7 +167,7 @@ msgstr "已复制 %s"
 msgid "Copy Log"
 msgstr "复制日志"
 
-#: pages/resource.py:303
+#: pages/resource.py:309
 msgid "Copy equivalent command"
 msgstr "复制等效命令"
 
@@ -191,7 +195,7 @@ msgstr "示意图：%s"
 msgid "Disconnected"
 msgstr "已断开"
 
-#: pages/resource.py:513
+#: pages/resource.py:529
 msgid "Disks appear here once they are plugged in."
 msgstr "磁盘接入后会出现在这里。"
 
@@ -275,6 +279,14 @@ msgstr "调度管理器"
 msgid "Large writes"
 msgstr "大块写入"
 
+#: pages/dialogs.py:30
+msgid "Launch parameters"
+msgstr "启动参数"
+
+#: pages/resource.py:292
+msgid "Launch parameters…"
+msgstr "启动参数…"
+
 #: kleinia_ui/state_view.py:48
 msgid "Loading…"
 msgstr "正在加载…"
@@ -287,7 +299,7 @@ msgstr "很久没用"
 msgid "Main Menu"
 msgstr "主菜单"
 
-#: pages/resource.py:482
+#: pages/resource.py:498
 msgid "Managed by the Linux kernel"
 msgstr "由 Linux 内核管理"
 
@@ -307,7 +319,7 @@ msgstr "最新"
 msgid "No default strategy is configured."
 msgstr "未配置默认策略。"
 
-#: pages/resource.py:512
+#: pages/resource.py:528
 msgid "No disks found"
 msgstr "未发现磁盘"
 
@@ -359,6 +371,14 @@ msgstr "扫描读入的数据先移出"
 msgid "Pages unused for the longest time leave first"
 msgstr "很久没用的先移出"
 
+#: pages/dialogs.py:44
+msgid "Parameters"
+msgstr "参数"
+
+#: pages/dialogs.py:58
+msgid "Passed to %s. Saving restarts this policy."
+msgstr "传给 %s。保存后会重新启动这个策略。"
+
 #: diagrams.py:458
 msgid "Read earliest"
 msgstr "最早读入"
@@ -379,11 +399,11 @@ msgstr "实时"
 msgid "Reconnecting…"
 msgstr "正在重新连接…"
 
-#: pages/resource.py:297
+#: pages/resource.py:303
 msgid "Remove from Quick Settings"
 msgstr "从快速设置中移除"
 
-#: pages/resource.py:327
+#: pages/resource.py:343
 msgid "Removed %s from Quick Settings"
 msgstr "已从快速设置中移除%s"
 
@@ -399,7 +419,7 @@ msgstr "快到期的请求先处理"
 msgid "Restart"
 msgstr "重新启动"
 
-#: pages/resource.py:313
+#: pages/resource.py:319
 msgid "Restarted “%s”"
 msgstr "已重新启动“%s”"
 
@@ -415,6 +435,14 @@ msgstr "重试"
 msgid "Samples pages and evicts the least used"
 msgstr "抽出一些，移出用得最少的"
 
+#: pages/dialogs.py:39
+msgid "Save"
+msgstr "保存"
+
+#: pages/resource.py:332
+msgid "Saved and restarted"
+msgstr "已保存并重新启动"
+
 #: window.py:228 window.py:244
 msgid "Sched Manager"
 msgstr "调度管理器"
@@ -423,15 +451,15 @@ msgstr "调度管理器"
 msgid "Scheduler service started"
 msgstr "调度服务已启动"
 
-#: pages/resource.py:366 pages/resource.py:369
+#: pages/resource.py:382 pages/resource.py:385
 msgid "Search policies"
 msgstr "搜索策略"
 
-#: pages/resource.py:295
+#: pages/resource.py:301
 msgid "Show in Quick Settings"
 msgstr "在快速设置中显示"
 
-#: pages/resource.py:323
+#: pages/resource.py:339
 msgid "Shown %s in Quick Settings"
 msgstr "已在快速设置中显示%s"
 
@@ -447,7 +475,7 @@ msgstr "启动服务"
 msgid "Stop"
 msgstr "停用"
 
-#: pages/resource.py:361
+#: pages/resource.py:377
 msgid "Suited for"
 msgstr "适合的用途"
 
@@ -587,7 +615,7 @@ msgstr "还有时间"
 msgid "Turn any of them off to go back to the system default."
 msgstr "停用任意一种，就会恢复系统默认。"
 
-#: pages/resource.py:505
+#: pages/resource.py:521
 msgid "Turn one off to give that disk its own scheduler"
 msgstr "关闭后，这个磁盘改用自己的调度器"
 

@@ -17,7 +17,7 @@ msgstr ""
 msgid "%b %-d"
 msgstr ""
 
-#: pages/resource.py:377
+#: pages/resource.py:393
 msgid "%d policy; click to switch, undo any time"
 msgid_plural "%d policies; click to switch, undo any time"
 msgstr[0] ""
@@ -31,15 +31,15 @@ msgstr[0] ""
 msgid "%s details"
 msgstr ""
 
-#: pages/resource.py:594
+#: pages/resource.py:610
 msgid "%s now uses %s"
 msgstr ""
 
-#: pages/resource.py:580
+#: pages/resource.py:596
 msgid "%s now uses the unified policy"
 msgstr ""
 
-#: pages/resource.py:556
+#: pages/resource.py:572
 msgid "%s scheduler"
 msgstr ""
 
@@ -51,11 +51,11 @@ msgstr ""
 msgid "%s use the system default."
 msgstr ""
 
-#: pages/resource.py:583
+#: pages/resource.py:599
 msgid "%s uses its own scheduler"
 msgstr ""
 
-#: pages/resource.py:566
+#: pages/resource.py:582
 msgid "%s uses the unified policy"
 msgstr ""
 
@@ -83,7 +83,7 @@ msgstr ""
 msgid "About Sched Manager"
 msgstr ""
 
-#: pages/resource.py:392
+#: pages/resource.py:408
 msgid "All purposes"
 msgstr ""
 
@@ -107,7 +107,7 @@ msgstr ""
 msgid "App C"
 msgstr ""
 
-#: pages/resource.py:502
+#: pages/resource.py:518
 msgid "Applies to which disks"
 msgstr ""
 
@@ -119,6 +119,10 @@ msgstr ""
 msgid "Bulk scan"
 msgstr ""
 
+#: pages/dialogs.py:36
+msgid "Cancel"
+msgstr ""
+
 #: pages/overview.py:120
 msgid "Change"
 msgstr ""
@@ -127,7 +131,7 @@ msgstr ""
 msgid "Change %s policy"
 msgstr ""
 
-#: pages/resource.py:354
+#: pages/resource.py:370
 msgid "Change policy"
 msgstr ""
 
@@ -155,7 +159,7 @@ msgstr ""
 msgid "Copied"
 msgstr ""
 
-#: pages/resource.py:333
+#: pages/resource.py:349
 msgid "Copied %s"
 msgstr ""
 
@@ -163,7 +167,7 @@ msgstr ""
 msgid "Copy Log"
 msgstr ""
 
-#: pages/resource.py:303
+#: pages/resource.py:309
 msgid "Copy equivalent command"
 msgstr ""
 
@@ -191,7 +195,7 @@ msgstr ""
 msgid "Disconnected"
 msgstr ""
 
-#: pages/resource.py:513
+#: pages/resource.py:529
 msgid "Disks appear here once they are plugged in."
 msgstr ""
 
@@ -275,6 +279,14 @@ msgstr ""
 msgid "Large writes"
 msgstr ""
 
+#: pages/dialogs.py:30
+msgid "Launch parameters"
+msgstr ""
+
+#: pages/resource.py:292
+msgid "Launch parameters…"
+msgstr ""
+
 #: kleinia_ui/state_view.py:48
 msgid "Loading…"
 msgstr ""
@@ -287,7 +299,7 @@ msgstr ""
 msgid "Main Menu"
 msgstr ""
 
-#: pages/resource.py:482
+#: pages/resource.py:498
 msgid "Managed by the Linux kernel"
 msgstr ""
 
@@ -307,7 +319,7 @@ msgstr ""
 msgid "No default strategy is configured."
 msgstr ""
 
-#: pages/resource.py:512
+#: pages/resource.py:528
 msgid "No disks found"
 msgstr ""
 
@@ -359,6 +371,14 @@ msgstr ""
 msgid "Pages unused for the longest time leave first"
 msgstr ""
 
+#: pages/dialogs.py:44
+msgid "Parameters"
+msgstr ""
+
+#: pages/dialogs.py:58
+msgid "Passed to %s. Saving restarts this policy."
+msgstr ""
+
 #: diagrams.py:458
 msgid "Read earliest"
 msgstr ""
@@ -379,11 +399,11 @@ msgstr ""
 msgid "Reconnecting…"
 msgstr ""
 
-#: pages/resource.py:297
+#: pages/resource.py:303
 msgid "Remove from Quick Settings"
 msgstr ""
 
-#: pages/resource.py:327
+#: pages/resource.py:343
 msgid "Removed %s from Quick Settings"
 msgstr ""
 
@@ -399,7 +419,7 @@ msgstr ""
 msgid "Restart"
 msgstr ""
 
-#: pages/resource.py:313
+#: pages/resource.py:319
 msgid "Restarted “%s”"
 msgstr ""
 
@@ -415,6 +435,14 @@ msgstr ""
 msgid "Samples pages and evicts the least used"
 msgstr ""
 
+#: pages/dialogs.py:39
+msgid "Save"
+msgstr ""
+
+#: pages/resource.py:332
+msgid "Saved and restarted"
+msgstr ""
+
 #: window.py:228 window.py:244
 msgid "Sched Manager"
 msgstr ""
@@ -423,15 +451,15 @@ msgstr ""
 msgid "Scheduler service started"
 msgstr ""
 
-#: pages/resource.py:366 pages/resource.py:369
+#: pages/resource.py:382 pages/resource.py:385
 msgid "Search policies"
 msgstr ""
 
-#: pages/resource.py:295
+#: pages/resource.py:301
 msgid "Show in Quick Settings"
 msgstr ""
 
-#: pages/resource.py:323
+#: pages/resource.py:339
 msgid "Shown %s in Quick Settings"
 msgstr ""
 
@@ -447,7 +475,7 @@ msgstr ""
 msgid "Stop"
 msgstr ""
 
-#: pages/resource.py:361
+#: pages/resource.py:377
 msgid "Suited for"
 msgstr ""
 
@@ -587,7 +615,7 @@ msgstr ""
 msgid "Turn any of them off to go back to the system default."
 msgstr ""
 
-#: pages/resource.py:505
+#: pages/resource.py:521
 msgid "Turn one off to give that disk its own scheduler"
 msgstr ""
 

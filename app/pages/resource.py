@@ -35,7 +35,7 @@ import present  # noqa: E402
 from kleinia_ui.format import changed_phrase  # noqa: E402
 from kleinia_ui.state_view import StateView  # noqa: E402
 import diagrams  # noqa: E402
-from pages import strategies  # noqa: E402
+from pages import dialogs, strategies  # noqa: E402
 from widgets import Diagram  # noqa: E402
 
 _MONO = "monospace"
@@ -285,6 +285,12 @@ class ResourceView(StateView):
                         % present.strategy_name(domain, default),
                         "res.restore")
 
+        if domain.kind == "cpu" and running:
+            params = Gio.SimpleAction.new("params", None)
+            params.connect("activate", self._on_launch_params, domain)
+            actions.add_action(params)
+            menu.append(_("Launch parameters…"), "res.params")
+
         settings = _quick_settings()
         if settings is not None:
             hidden = settings.get_strv(QUICK_SETTINGS_KEY)
@@ -314,6 +320,16 @@ class ResourceView(StateView):
 
     def _on_restore(self, _action, _parameter):
         self._window.apply_policy(self._path, "none")
+
+    def _on_launch_params(self, _action, _parameter, domain):
+        dialogs.present_launch_params(self._window, domain, self._save_params)
+
+    def _save_params(self, params):
+        domain = self.client.domain(self._path)
+        if domain is None:
+            return
+        context = self.client.apply(self._path, domain.current, params)
+        self._contexts[context] = (_("Saved and restarted"), None)
 
     def _on_toggle_pin(self, _action, _parameter, domain, settings):
         hidden = settings.get_strv(QUICK_SETTINGS_KEY)
