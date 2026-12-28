@@ -63,7 +63,7 @@ class OverviewRow(Gtk.ListBoxRow):
         self._preview = Gtk.Button(css_classes=["flat"],
                                    valign=Gtk.Align.CENTER,
                                    tooltip_text=_("%s details") % domain.title)
-        self._preview.set_size_request(216, 84)
+        self._preview.set_size_request(216, 98)
         self._preview.update_property([Gtk.AccessibleProperty.LABEL],
                                       [_("%s details") % domain.title])
         self._preview.connect("clicked", self._on_preview)
