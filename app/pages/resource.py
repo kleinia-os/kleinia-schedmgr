@@ -6,10 +6,10 @@
 
 页面自上而下：
 
-  1. 当前策略区：显示名、说明、「停用」与「更多操作」菜单；右侧是示意图
-     框与图注，窗口窄于 720 时示意图收窄到 270。
-  2. 「更换策略」栏：策略数量与提示语，策略多于 6 种时给出用途筛选与搜索
-     框（用途多于两种才给筛选）。
+  1. 当前策略区：左列垂直居中排布显示名、说明与「停用」「更多操作」，右列
+     是 380×168 的示意图框与图注（窗口窄于 720 时收窄到 270）。
+  2. 一条分隔线，然后是「更换策略」栏：策略数量与提示语，策略多于 6 种时
+     给出用途筛选与搜索框（用途多于两种才给筛选）。
   3. 按目录分组排列的策略卡片，点按即切换。筛选后没有结果时给“没有找到
      策略”与“清除条件”。
   4. 页脚：运行中显示加载器名与换上时间，未运行为“由 Linux 内核管理”。
@@ -52,9 +52,9 @@ _DETAIL_CHARS = 20
 DIAGRAM_WIDTH = 380
 DIAGRAM_WIDTH_NARROW = 270
 
-# 示意图框的左右内边距（12）与上下内边距（18/12）
-_FRAME_SIDE = 12
-_FRAME_TOP = 18
+# 示意图框的绘制区内边距（原型 .cur .dbox 的 padding: 20px 14px 12px）
+_FRAME_SIDE = 14
+_FRAME_TOP = 20
 _FRAME_BOTTOM = 12
 
 
@@ -72,11 +72,14 @@ def _quick_settings():
     return Gio.Settings.new_full(schema, None, None)
 
 
-def _fit_diagram(diagram, width):
-    """把示意图固定成给定列宽下的实际尺寸（宽高比 320×124）。"""
+def _fit_frame(diagram, width):
+    """把示意图框固定成给定列宽，图按 320×124 等比画在内边距里。"""
     inner = width - 2 * _FRAME_SIDE
-    height = int(round(inner * diagrams.CANVAS_HEIGHT / diagrams.CANVAS_WIDTH))
-    diagram.set_size_request(inner, height)
+    inner_height = int(round(inner * diagrams.CANVAS_HEIGHT
+                              / diagrams.CANVAS_WIDTH))
+    diagram.set_fixed_size(width, inner_height + _FRAME_TOP + _FRAME_BOTTOM,
+                           inset=(_FRAME_SIDE, _FRAME_TOP, _FRAME_SIDE,
+                                  _FRAME_BOTTOM))
 
 
 def _clear_children(box):
@@ -108,18 +111,14 @@ class ResourceView(StateView):
         self._surface = None
 
         self._diagram = Diagram("none", show_labels=True, backdrop=True)
-        _fit_diagram(self._diagram, DIAGRAM_WIDTH)
+        _fit_frame(self._diagram, DIAGRAM_WIDTH)
         frame = Gtk.Box(css_classes=["card"])
-        frame.set_margin_top(_FRAME_TOP)
-        frame.set_margin_bottom(_FRAME_BOTTOM)
-        frame.set_margin_start(_FRAME_SIDE)
-        frame.set_margin_end(_FRAME_SIDE)
         frame.append(self._diagram)
         self._caption = Gtk.Label(xalign=0.5, wrap=True,
                                   justify=Gtk.Justification.CENTER,
                                   css_classes=["caption", "dimmed"])
         self._diagram_column = Gtk.Box(orientation=Gtk.Orientation.VERTICAL,
-                                       spacing=6)
+                                       spacing=12)
         self._diagram_column.set_size_request(DIAGRAM_WIDTH, -1)
         self._diagram_column.append(frame)
         self._diagram_column.append(self._caption)
@@ -130,7 +129,7 @@ class ResourceView(StateView):
         self._groups = Gtk.Box(orientation=Gtk.Orientation.VERTICAL,
                                spacing=36)
 
-        content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=36)
+        content = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=24)
         content.set_margin_top(18)
         content.set_margin_bottom(36)
         content.set_margin_start(24)
@@ -177,17 +176,20 @@ class ResourceView(StateView):
 
     def _on_action_done(self, _client, context):
         entry = self._contexts.pop(context, None)
-        if entry is None:
-            return
-        title, undo = entry
-        if undo is not None:
-            self._window.show_toast(title, _("Undo"), undo)
-        else:
-            self._window.show_toast(title)
+        if entry is not None:
+            title, undo = entry
+            if undo is not None:
+                self._window.show_toast(title, _("Undo"), undo)
+            else:
+                self._window.show_toast(title)
+        # 方法回复晚于 domain-changed，pending 到这里才清掉，必须重建一次
+        # 页面，否则会停在“进行中”的外观
+        self.refresh()
 
     def _on_action_error(self, _client, context, _message):
-        if self._contexts.pop(context, None) is not None:
-            self.refresh()
+        self._contexts.pop(context, None)
+        # 失败或取消后 pending 同样在方法回复时才清掉，页面要按新状态重建
+        self.refresh()
 
     # ------------------------------------------------------------------
     # 不可用
@@ -211,6 +213,7 @@ class ResourceView(StateView):
         pending = self.client.pending.get(self._path)
         self._clear_content()
         self._content.append(self._build_current(domain, pending))
+        self._content.append(Gtk.Separator())
         self._sync_catalog_bar(domain)
         self._content.append(self._fbar)
         self._fill_groups(domain, pending)
@@ -228,7 +231,7 @@ class ResourceView(StateView):
 
         row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=36)
         say = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6,
-                      hexpand=True)
+                      hexpand=True, valign=Gtk.Align.CENTER)
         title = Gtk.Label(label=present.current_name(domain), xalign=0,
                           wrap=True, css_classes=["title-1"])
         title.set_width_chars(_TITLE_CHARS)
@@ -240,10 +243,11 @@ class ResourceView(StateView):
         say.append(detail)
 
         buttons = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        buttons.set_margin_top(12)
         if pending is not None:
             buttons.append(Adw.Spinner(valign=Gtk.Align.CENTER))
         elif running:
-            stop = Gtk.Button(label=_("Stop"))
+            stop = Gtk.Button(label=_("Stop"), css_classes=["stop-pill"])
             stop.connect("clicked", self._on_stop)
             buttons.append(stop)
         buttons.append(self._build_more_button(domain, running))
@@ -365,12 +369,12 @@ class ResourceView(StateView):
     # ------------------------------------------------------------------
     def _build_catalog_bar(self):
         bar = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
-        bar.set_margin_top(24)
+        bar.set_margin_top(6)
 
         grow = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2,
-                       hexpand=True)
+                       hexpand=True, valign=Gtk.Align.CENTER)
         grow.append(Gtk.Label(label=_("Change policy"), xalign=0,
-                              css_classes=["heading"]))
+                              css_classes=["title-2"]))
         grow.append(self._count)
         bar.append(grow)
 
@@ -503,7 +507,8 @@ class ResourceView(StateView):
                                     css_classes=["caption", "dimmed"]))
             return footer
         footer.append(Gtk.Label(label=domain.current, xalign=0,
-                                css_classes=["caption", _MONO, "dimmed"]))
+                                css_classes=["caption", "dimmed",
+                                             "policy-id"]))
         phrase = changed_phrase(domain.last_changed_at)
         if phrase:
             footer.append(Gtk.Label(label="· %s" % phrase, xalign=0,
@@ -647,7 +652,7 @@ class ResourceView(StateView):
         self._narrow = narrow
         width = DIAGRAM_WIDTH_NARROW if narrow else DIAGRAM_WIDTH
         self._diagram_column.set_size_request(width, -1)
-        _fit_diagram(self._diagram, width)
+        _fit_frame(self._diagram, width)
         domain = self.client.domain(self._path)
         if domain is not None and domain.available:
             self._fill_groups(domain, self.client.pending.get(self._path))

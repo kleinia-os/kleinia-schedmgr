@@ -7,8 +7,9 @@
 ``StateView`` 是一个 ``Gtk.Stack``，在三种呈现之间交叉淡化：
 
   * 正常内容（:meth:`show_normal`）——整页滚动区或页面主体；
-  * 加载（:meth:`show_loading`）——先留白，300 ms 后才显示
-    ``Adw.Spinner`` 与“正在加载…”，避免一闪而过的指示；
+  * 加载（:meth:`show_loading`）——先留白，300 ms 后才显示 42×42 的
+    ``Adw.Spinner`` 与“正在加载…”，整块在面板内垂直居中，避免一闪而过的
+    指示；
   * 状态页（:meth:`show_status`）——``Adw.StatusPage``，用于空、错误与
     不可用，可选一个 pill 样式的建议操作按钮。
 
@@ -44,9 +45,10 @@ class StateView(Gtk.Stack):
                                 spacing=12,
                                 halign=Gtk.Align.CENTER,
                                 valign=Gtk.Align.CENTER)
-        self._spinner = Adw.Spinner(visible=False)
+        self._spinner = Adw.Spinner(visible=False, halign=Gtk.Align.CENTER)
+        self._spinner.set_size_request(42, 42)
         self._loading_label = Gtk.Label(label=_("Loading…"),
-                                        css_classes=["dimmed"],
+                                        css_classes=["body", "dimmed"],
                                         visible=False)
         self._loading.append(self._spinner)
         self._loading.append(self._loading_label)

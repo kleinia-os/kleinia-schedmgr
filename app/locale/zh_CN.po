@@ -17,7 +17,7 @@ msgstr ""
 msgid "%b %-d"
 msgstr "%-m月%-d日"
 
-#: pages/resource.py:395
+#: pages/resource.py:399
 msgid "%d policy; click to switch, undo any time"
 msgid_plural "%d policies; click to switch, undo any time"
 msgstr[0] "共 %d 种，点按即可切换，随时可以撤销"
@@ -27,23 +27,23 @@ msgid "%d resource class switched policy"
 msgid_plural "%d resource classes switched policy"
 msgstr[0] "%d 类资源换了策略"
 
-#: pages/overview.py:88 pages/overview.py:91
+#: pages/overview.py:95 pages/overview.py:98
 msgid "%s details"
 msgstr "%s详情"
 
-#: pages/resource.py:613
+#: pages/resource.py:618
 msgid "%s now uses %s"
 msgstr "%s已改用 %s"
 
-#: pages/resource.py:599
+#: pages/resource.py:604
 msgid "%s now uses the unified policy"
 msgstr "%s已使用统一策略"
 
-#: pages/resource.py:575
+#: pages/resource.py:580
 msgid "%s scheduler"
 msgstr "%s的调度器"
 
-#: window.py:446
+#: window.py:514
 msgid "%s switched to “%s”"
 msgstr "%s 已换成“%s”"
 
@@ -51,23 +51,19 @@ msgstr "%s 已换成“%s”"
 msgid "%s use the system default."
 msgstr "%s使用系统默认。"
 
-#: pages/resource.py:602
+#: pages/resource.py:607
 msgid "%s uses its own scheduler"
 msgstr "%s已改用自己的调度器"
 
-#: pages/resource.py:585
+#: pages/resource.py:590
 msgid "%s uses the unified policy"
 msgstr "%s使用统一策略"
 
-#: window.py:407
+#: window.py:479
 msgid "%s · Updated at %s"
 msgstr "%s · 更新于 %s"
 
-#: pages/strategies.py:56
-msgid "%s. %s"
-msgstr "%s。%s"
-
-#: pages/resource.py:199
+#: pages/resource.py:201
 msgid "%s. The fair default scheduler stays in use; page cache and disk policies are not affected."
 msgstr "%s，正在使用系统默认的公平调度。页缓存和磁盘不受影响。"
 
@@ -79,11 +75,11 @@ msgstr "、"
 msgid "A woken task keeps the score of its waker"
 msgstr "被唤醒的任务接着用唤醒者的评分"
 
-#: window.py:236
+#: window.py:308
 msgid "About Sched Manager"
 msgstr "关于调度管理器"
 
-#: pages/resource.py:410
+#: pages/resource.py:414
 msgid "All purposes"
 msgstr "全部用途"
 
@@ -107,7 +103,7 @@ msgstr "应用 B"
 msgid "App C"
 msgstr "应用 C"
 
-#: pages/resource.py:521
+#: pages/resource.py:526
 msgid "Applies to which disks"
 msgstr "应用到哪些磁盘"
 
@@ -123,15 +119,15 @@ msgstr "批量扫描"
 msgid "Cancel"
 msgstr "取消"
 
-#: pages/overview.py:154
+#: pages/overview.py:163
 msgid "Change"
 msgstr "更换"
 
-#: pages/overview.py:156
+#: pages/overview.py:165
 msgid "Change %s policy"
 msgstr "更换%s策略"
 
-#: pages/resource.py:372
+#: pages/resource.py:376
 msgid "Change policy"
 msgstr "更换策略"
 
@@ -139,11 +135,11 @@ msgstr "更换策略"
 msgid "Choose a policy to change how the system allocates resources."
 msgstr "选一种策略，改变系统分配资源的方式。"
 
-#: window.py:308
+#: window.py:380
 msgid "Choose how the system allocates CPU, cache and disks."
 msgstr "选择系统分配 CPU、缓存和磁盘的方式。"
 
-#: pages/strategies.py:171
+#: pages/strategies.py:201
 msgid "Clear Filters"
 msgstr "清除条件"
 
@@ -155,19 +151,19 @@ msgstr "比较两组核心，放到较闲的一组"
 msgid "Concurrency limit"
 msgstr "同时处理上限"
 
-#: window.py:508
+#: window.py:584
 msgid "Copied"
 msgstr "已复制"
 
-#: pages/resource.py:351
+#: pages/resource.py:355
 msgid "Copied %s"
 msgstr "已复制 %s"
 
-#: window.py:497
+#: window.py:573
 msgid "Copy Log"
 msgstr "复制日志"
 
-#: pages/resource.py:309
+#: pages/resource.py:313
 msgid "Copy equivalent command"
 msgstr "复制等效命令"
 
@@ -175,7 +171,7 @@ msgstr "复制等效命令"
 msgid "Cores are grouped into zones and balanced when busy"
 msgstr "核心分成几区，忙时跨区平衡"
 
-#: window.py:460
+#: window.py:536
 msgid "Couldn't switch to “%s”, restored “%s”"
 msgstr "没能换成“%s”，已恢复“%s”"
 
@@ -183,23 +179,23 @@ msgstr "没能换成“%s”，已恢复“%s”"
 msgid "Counts which neighbouring requests can be merged"
 msgstr "统计哪些相邻请求可以合并"
 
-#: window.py:463
+#: window.py:539
 msgid "Details"
 msgstr "详情"
 
-#: widgets/diagram.py:75
+#: widgets/diagram.py:92
 msgid "Diagram: %s"
 msgstr "示意图：%s"
 
-#: window.py:417 window.py:389
+#: window.py:489 window.py:461
 msgid "Disconnected"
 msgstr "已断开"
 
-#: pages/resource.py:532
+#: pages/resource.py:537
 msgid "Disks appear here once they are plugged in."
 msgstr "磁盘接入后会出现在这里。"
 
-#: window.py:152 window.py:153
+#: window.py:202 window.py:203
 msgid "Dismiss"
 msgstr "知道了"
 
@@ -275,7 +271,7 @@ msgstr "刚用过"
 msgid "Kept long"
 msgstr "长期保留"
 
-#: window.py:57 window.py:306
+#: window.py:94 window.py:378
 msgid "Kleinia Sched Manager"
 msgstr "调度管理器"
 
@@ -287,11 +283,11 @@ msgstr "大块写入"
 msgid "Launch parameters"
 msgstr "启动参数"
 
-#: pages/resource.py:292
+#: pages/resource.py:296
 msgid "Launch parameters…"
 msgstr "启动参数…"
 
-#: kleinia_ui/state_view.py:48
+#: kleinia_ui/state_view.py:50
 msgid "Loading…"
 msgstr "正在加载…"
 
@@ -299,15 +295,15 @@ msgstr "正在加载…"
 msgid "Long unused"
 msgstr "很久没用"
 
-#: window.py:232 window.py:234
+#: window.py:304 window.py:306
 msgid "Main Menu"
 msgstr "主菜单"
 
-#: pages/resource.py:501
+#: pages/resource.py:505
 msgid "Managed by the Linux kernel"
 msgstr "由 Linux 内核管理"
 
-#: pages/resource.py:266
+#: pages/resource.py:270
 msgid "More options for %s"
 msgstr "%s的更多操作"
 
@@ -323,11 +319,11 @@ msgstr "最新"
 msgid "No default strategy is configured."
 msgstr "未配置默认策略。"
 
-#: pages/resource.py:531
+#: pages/resource.py:536
 msgid "No disks found"
 msgstr "未发现磁盘"
 
-#: pages/strategies.py:169
+#: pages/strategies.py:199
 msgid "No policies found"
 msgstr "没有找到策略"
 
@@ -363,7 +359,7 @@ msgstr "最老"
 msgid "Other policies"
 msgstr "其他策略"
 
-#: window.py:94 window.py:251 window.py:96
+#: window.py:134 window.py:323 window.py:136
 msgid "Overview"
 msgstr "概览"
 
@@ -399,15 +395,15 @@ msgstr "读取和小请求走快道"
 msgid "Realtime"
 msgstr "实时"
 
-#: window.py:402
+#: window.py:474
 msgid "Reconnecting…"
 msgstr "正在重新连接…"
 
-#: pages/resource.py:303
+#: pages/resource.py:307
 msgid "Remove from Quick Settings"
 msgstr "从快速设置中移除"
 
-#: pages/resource.py:345
+#: pages/resource.py:349
 msgid "Removed %s from Quick Settings"
 msgstr "已从快速设置中移除%s"
 
@@ -419,19 +415,19 @@ msgstr "先到先处理"
 msgid "Requests that expire soonest are handled first"
 msgstr "快到期的请求先处理"
 
-#: pages/resource.py:277
+#: pages/resource.py:281
 msgid "Restart"
 msgstr "重新启动"
 
-#: pages/resource.py:321
+#: pages/resource.py:325
 msgid "Restarted “%s”"
 msgstr "已重新启动“%s”"
 
-#: pages/resource.py:284
+#: pages/resource.py:288
 msgid "Restore default (%s)"
 msgstr "恢复默认（%s）"
 
-#: window.py:417 window.py:389
+#: window.py:489 window.py:461
 msgid "Retry"
 msgstr "重试"
 
@@ -443,27 +439,27 @@ msgstr "抽出一些，移出用得最少的"
 msgid "Save"
 msgstr "保存"
 
-#: pages/resource.py:334
+#: pages/resource.py:338
 msgid "Saved and restarted"
 msgstr "已保存并重新启动"
 
-#: window.py:228 window.py:244
+#: window.py:299 window.py:316
 msgid "Sched Manager"
 msgstr "调度管理器"
 
-#: window.py:367 window.py:381
+#: window.py:439 window.py:453
 msgid "Scheduler service started"
 msgstr "调度服务已启动"
 
-#: pages/resource.py:384 pages/resource.py:387
+#: pages/resource.py:388 pages/resource.py:391
 msgid "Search policies"
 msgstr "搜索策略"
 
-#: pages/resource.py:301
+#: pages/resource.py:305
 msgid "Show in Quick Settings"
 msgstr "在快速设置中显示"
 
-#: pages/resource.py:341
+#: pages/resource.py:345
 msgid "Shown %s in Quick Settings"
 msgstr "已在快速设置中显示%s"
 
@@ -471,19 +467,19 @@ msgstr "已在快速设置中显示%s"
 msgid "Small requests go first, large ones still get a turn"
 msgstr "小请求先走，大请求也不会一直等"
 
-#: pages/overview.py:267
+#: pages/overview.py:276
 msgid "Start Service"
 msgstr "启动服务"
 
-#: pages/resource.py:246
+#: pages/resource.py:250
 msgid "Stop"
 msgstr "停用"
 
-#: pages/resource.py:379
+#: pages/resource.py:383
 msgid "Suited for"
 msgstr "适合的用途"
 
-#: window.py:467 window.py:471
+#: window.py:543 window.py:547
 msgid "Switch Failed"
 msgstr "切换失败"
 
@@ -503,7 +499,7 @@ msgstr "今天 %s 换上"
 msgid "Switched on yesterday at %s"
 msgstr "昨天 %s 换上"
 
-#: pages/overview.py:125
+#: pages/overview.py:134
 msgid "Switching…"
 msgstr "正在切换…"
 
@@ -531,7 +527,7 @@ msgstr "提前让出 CPU 的任务先运行"
 msgid "That device is no longer present."
 msgstr "该设备已不存在。"
 
-#: window.py:309
+#: window.py:381
 msgid "The Kleinia Authors"
 msgstr "Kleinia 作者"
 
@@ -551,7 +547,7 @@ msgstr "连续运行越久，级别越低"
 msgid "The most recently used pages leave first"
 msgstr "刚用过的先移出，适合循环读取"
 
-#: window.py:481
+#: window.py:557
 msgid "The new policy didn't start, so the system restored the previous one."
 msgstr "新策略没有启动成功，系统已经恢复原来的策略。"
 
@@ -583,11 +579,11 @@ msgstr "策略管理服务返回了无效的策略列表。"
 msgid "The policy manager service is not connected."
 msgstr "策略管理服务未连接。"
 
-#: pages/overview.py:264
+#: pages/overview.py:273
 msgid "The scheduler service isn't running"
 msgstr "调度服务没有运行"
 
-#: pages/overview.py:265
+#: pages/overview.py:274
 msgid "The system is using the default policy. Start the service to choose again."
 msgstr "系统正在使用默认策略。启动服务后可以重新选择。"
 
@@ -595,11 +591,11 @@ msgstr "系统正在使用默认策略。启动服务后可以重新选择。"
 msgid "This action was not authorized."
 msgstr "此操作未获授权。"
 
-#: schedmgr_client.py:87 pages/overview.py:148 pages/resource.py:197
+#: schedmgr_client.py:87 pages/overview.py:157 pages/resource.py:199
 msgid "This feature is not available on this system."
 msgstr "该功能在当前系统上不可用。"
 
-#: pages/resource.py:203
+#: pages/resource.py:205
 msgid "This kernel can't change the %s policy"
 msgstr "此内核不能更换 %s 策略"
 
@@ -623,11 +619,11 @@ msgstr "还有时间"
 msgid "Turn any of them off to go back to the system default."
 msgstr "停用任意一种，就会恢复系统默认。"
 
-#: pages/resource.py:524
+#: pages/resource.py:529
 msgid "Turn one off to give that disk its own scheduler"
 msgstr "关闭后，这个磁盘改用自己的调度器"
 
-#: window.py:448 pages/resource.py:184
+#: window.py:516 pages/resource.py:182
 msgid "Undo"
 msgstr "撤销"
 
@@ -647,6 +643,6 @@ msgstr "观察区"
 msgid "When it slows down, fewer requests run at once"
 msgstr "变慢时，减少同时处理的请求"
 
-#: pages/overview.py:146
+#: pages/overview.py:155
 msgid "sched_ext is not enabled on this kernel; policies cannot be changed yet."
 msgstr "当前内核没有启用 sched_ext，暂时不能更换。"
