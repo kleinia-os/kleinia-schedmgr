@@ -295,9 +295,10 @@ async function main() {
         gpuEntry?.toggle.iconName);
     await until(() => gpuEntry.controller.items.length === 2,
         'the new domain lists its installed strategies');
-    // 目录里没有这两个策略 → 没有显示名，唯一允许出现 id 的情况
+    // gpx_share 在模拟目录里有显示名；nex_fq 哪个目录都没有 → 回退到加载器 id，
+    // 这是唯一允许出现 id 的情况
     check(JSON.stringify(gpuEntry.controller.items.map(({item}) => item.label.text)) ===
-        JSON.stringify(['gpx_share', 'nex_fq']),
+        JSON.stringify(['Share by window', 'nex_fq']),
         'nameless strategies fall back to the loader id',
         JSON.stringify(gpuEntry.controller.items.map(({item}) => item.label.text)));
     check(menuEntries(gpuEntry) === 3,
