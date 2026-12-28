@@ -61,6 +61,8 @@ snapshots: build
 	rm -rf build-out/snapshots
 	cd app && GDK_BACKEND=x11 LANG=zh_CN.UTF-8 xvfb-run -a -s "-screen 0 1920x1080x24 -dpi 96" python3 -I uisnap.py --all --theme both --out ../build-out/snapshots/zh_CN
 	cd app && GDK_BACKEND=x11 LANG=C.UTF-8 xvfb-run -a -s "-screen 0 1920x1080x24 -dpi 96" python3 -I uisnap.py --all --out ../build-out/snapshots/C
+	cd app && GDK_BACKEND=x11 LANG=C.UTF-8 xvfb-run -a -s "-screen 0 1920x1080x24 -dpi 96" python3 -I uisnap.py --width 640 --height 480 --all --out ../build-out/snapshots/C/640x480
+	cd app && GDK_BACKEND=x11 LANG=zh_CN.UTF-8 xvfb-run -a -s "-screen 0 2200x1400x24 -dpi 96" python3 -I uisnap.py --width 1920 --height 1080 --states overview.default,cpu.default,cache.default,io.default --out ../build-out/snapshots/zh_CN/1920x1080
 
 # Package the daemon + GNOME app + shell extension into an RPM.
 # packaging/install-destdir.sh stages the full tree under ./build-out/stage/

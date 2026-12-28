@@ -102,6 +102,7 @@ def start_private_bus(tmpdir):
     os.set_inheritable(3, True)
     env = dict(os.environ)
     env["LISTEN_FDS"] = "1"
+    env["XDG_RUNTIME_DIR"] = tmpdir  # dbus-broker-launch 只认 $XDG_RUNTIME_DIR/bus
     broker = subprocess.Popen(
         ["bash", "-c",
          'export LISTEN_PID=$$; exec dbus-broker-launch --scope user'],

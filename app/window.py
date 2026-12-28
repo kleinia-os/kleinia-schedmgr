@@ -75,7 +75,7 @@ class SchedMgrWindow(Adw.ApplicationWindow):
         self.set_content(self._toasts)
 
         self._split = Adw.NavigationSplitView()
-        self._split.set_sidebar_width_fraction(0.22)
+        self._split.set_sidebar_width_fraction(0.26)
         self._split.set_min_sidebar_width(220)
         self._split.set_max_sidebar_width(280)
         self._split.set_sidebar_width_unit(Adw.LengthUnit.PX)
@@ -258,6 +258,7 @@ class SchedMgrWindow(Adw.ApplicationWindow):
                               css_classes=["caption", "dimmed"],
                               label=present.current_name(domain))
             item.set_suffix(value)
+            item.set_tooltip(present.current_name(domain))
             item.set_icon_name(present.domain_icon(domain.kind))
             section.append(item)
             self._sidebar_domains.append(domain.path)
