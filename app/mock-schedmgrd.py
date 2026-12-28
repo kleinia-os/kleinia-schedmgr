@@ -53,8 +53,11 @@
     独立 PropertiesChanged（PreviousStrategy 与 LastChangedAt 也分两条发）；
     设备对象另有 PropertiesChanged(StatusMessage)。
   * 策略目录：启动时从 GKeyFile 读取（组名 [<Section>.<id>]，Section 为
-    Cpu / Cache / Io / Device，键 Name / Description / SuitedFor / Group）。
-    守护进程返回的一切字符串都是未翻译的英文 msgid，mock 不翻译。
+    Cpu / Cache / Io / Device / Gpu / Net，键 Name / Description /
+    SuitedFor / Group）。Gpu 与 Net 是 mock 为 more 态新增的资源类型，
+    schedmgrd 会拒绝这两个 Section，因此它们只写在 mock 专用的
+    app/mock-strategies.ini 里，启动时并入主目录；两个文件里出现同名组
+    即报错。守护进程返回的一切字符串都是未翻译的英文 msgid，mock 不翻译。
     域的已安装策略清单 = 该 Section 在文件中的全部条目（按书写顺序）。
     设备清单 = Device Section 条目，其后并入 Io Section 的 iox_* 条目
     （仅当全局 Io 域 Available）。
@@ -118,11 +121,15 @@ PokeEvent(s type, s arg) 的全部 action：
   availability <cpu|cache|io> <on|off>
                                  同 set-available，参数用 on|off 且只接受三个
                                  加载器域
-  add-domain <kind>|<title>|<ids>
+  add-domain <kind>|<title>|<ids>[|current=<id|none>]
                                  新增资源类型，对象路径取 kind 首字母大写：
-                                 add-domain gpu|GPU|gpx_share,nex_fq 注册
-                                 /io/kleinia/SchedMgr/Gpu，<title> 为 ListDomains
-                                 的 title msgid，<ids> 为已安装策略清单
+                                 add-domain gpu|GPU|gpx_share,none|current=gpx_share
+                                 注册 /io/kleinia/SchedMgr/Gpu，<title> 为
+                                 ListDomains 的 title msgid，<ids> 为已安装策略
+                                 清单。可选第四段 current=<id> 把该策略置为当前
+                                 策略（LastChangedAt 取启动时刻减 14 分钟），
+                                 current=none 表示系统默认（默认行为）；
+                                 不在 <ids> 里的当前策略报错
   add-strategies <domain>|<ids>  往该对象的已安装清单末尾追加策略（目录里没有
                                  的按未登记策略处理）：
                                  add-strategies cpu|scx_layered,scx_mylab
@@ -165,7 +172,9 @@ DumpState() -> s 返回全部对象状态的 JSON（{"_devices": [...], "<path>"
   * KLEINIA_SCHEDMGR_STRATEGIES=<path> 指定策略目录文件；
   * 未设该变量时依次找 <mock 文件目录>/../daemon/strategies.ini 与
     /usr/share/kleinia/schedmgr/strategies.ini。两个都不存在、或文件无法解析时
-    打印错误并以状态 2 退出（不使用内置假数据）。
+    打印错误并以状态 2 退出（不使用内置假数据）；
+  * mock 专用的 Gpu / Net 条目固定取自 <mock 文件目录>/mock-strategies.ini
+    并并入上一步选中的主目录；该文件缺失即报错退出（不使用内置假数据）。
 
 sim 纪律：只改内存态 + 发信号，绝不触碰真实 sysfs/进程；跳过 polkit。
 """
@@ -201,7 +210,10 @@ ERROR_NS = "io.kleinia.Sched1."
 
 STRATEGIES_ENV = "KLEINIA_SCHEDMGR_STRATEGIES"
 STRATEGIES_INSTALLED = "/usr/share/kleinia/schedmgr/strategies.ini"
-CATALOGUE_SECTIONS = ("Cpu", "Cache", "Io", "Device")
+# mock 专用目录（与 mock-schedmgrd.py 同目录）：只登记 schedmgrd 的目录里
+# 没有的 Gpu / Net 资源类型，启动时并入主目录
+MOCK_CATALOGUE = "mock-strategies.ini"
+CATALOGUE_SECTIONS = ("Cpu", "Cache", "Io", "Device", "Gpu", "Net")
 CATALOGUE_KEYS = {"Name": "name", "Description": "description",
                   "SuitedFor": "suited_for", "Group": "group"}
 
@@ -382,18 +394,24 @@ class CatalogueError(Exception):
 
 
 class Catalogue(object):
-    """daemon/strategies.ini 的内存视图。
+    """策略目录文件的内存视图（主目录 + mock 专用的 Gpu / Net 目录）。
 
     只保留 mock 需要的东西：每个 Section 的条目 id 顺序与四个元数据键，
     以及按分组名索引的 GroupDescription。组名必须是 [<Section>.<id>]，
-    Section ∈ Cpu|Cache|Io|Device；其余组名、重复条目与读取失败都显式报错。
+    Section ∈ Cpu|Cache|Io|Device|Gpu|Net；其余组名、重复条目（含跨文件）
+    与读取失败都显式报错。
     """
 
-    def __init__(self, path):
+    def __init__(self, path, extra=None):
         self.path = path
         self.ids = {section: [] for section in CATALOGUE_SECTIONS}
         self.meta = {}                     # (section, id) -> {key: value}
         self.group_desc = {}               # Group msgid -> GroupDescription
+        self._load(path)
+        if extra is not None:
+            self._load(extra)
+
+    def _load(self, path):
         keyfile = GLib.KeyFile()
         try:
             keyfile.load_from_file(path, GLib.KeyFileFlags.NONE)
@@ -1394,10 +1412,11 @@ class MockDaemon(object):
 
     def _add_domain(self, arg):
         parts = arg.split("|")
-        if len(parts) != 3:
-            raise MockError("Failed",
-                            "usage: add-domain <kind>|<title>|<id1,id2,...>")
-        kind, title, id_list = [part.strip() for part in parts]
+        if len(parts) not in (3, 4):
+            raise MockError(
+                "Failed", "usage: add-domain <kind>|<title>|<id1,id2,...>"
+                "[|current=<id|none>]")
+        kind, title, id_list = [part.strip() for part in parts[:3]]
         if not KIND_RE.fullmatch(kind):
             raise MockError("Failed", "invalid domain kind: %s" % kind)
         segment = kind[0].upper() + kind[1:]
@@ -1405,15 +1424,30 @@ class MockDaemon(object):
         if path in self.domains:
             raise MockError("Failed", "object already exists: %s" % path)
         installed = [i.strip() for i in id_list.split(",") if i.strip()]
-        sections = tuple(s for s in CATALOGUE_SECTIONS
-                         if any((s, i) in self.catalogue.meta for i in installed))
-        domain = SimDomain(path, kind, title or kind, "", sections, installed)
+        current = ""
+        if len(parts) == 4:
+            key, sep, value = parts[3].strip().partition("=")
+            if not sep or key.strip() != "current":
+                raise MockError(
+                    "Failed", "usage: add-domain <kind>|<title>|<id1,id2,...>"
+                    "[|current=<id|none>]")
+            value = value.strip()
+            current = "" if value in ("", "none") else value
+            if current and current not in installed:
+                raise MockError("Failed", "current strategy is not installed: "
+                                "%s" % current)
+        sections = (segment,) if segment in CATALOGUE_SECTIONS else ()
+        domain = SimDomain(path, kind, title or kind, "", sections, installed,
+                           current=current)
         domain.app = self
+        if current:
+            domain.last = current
+            domain.changed_at = int(time.time()) - SEED_CHANGED_AGO_SECONDS
         self.domains[path] = domain
         self._domain_order.append(path)
         self._register_domain(path)
-        self._log("INJECT add-domain %s -> %s (%d strategies)"
-                  % (kind, path, len(installed)))
+        self._log("INJECT add-domain %s -> %s (%d strategies, current '%s')"
+                  % (kind, path, len(installed), current))
 
     def _add_strategies(self, arg):
         parts = arg.split("|", 1)
@@ -1513,7 +1547,12 @@ def _connect():
 def main():
     global _DAEMON, _OWNER
     try:
-        catalogue = Catalogue(locate_catalogue())
+        # Gpu / Net（mock 为 more 态新增的资源类型）只在 mock 专用目录里，
+        # 与主目录合并后 mock 才认识它们；schedmgrd 的目录不包含这两节
+        catalogue = Catalogue(
+            locate_catalogue(),
+            os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                         MOCK_CATALOGUE))
     except CatalogueError as err:
         print("mock-schedmgrd: %s" % err, file=sys.stderr, flush=True)
         return 2

@@ -81,6 +81,10 @@ msgstr ""
 msgid "Databases"
 msgstr ""
 
+#: ../app/mock-strategies.ini:27
+msgid "Decided by the graphics driver."
+msgstr ""
+
 #: strategies.ini:104
 msgid "Delay score"
 msgstr ""
@@ -117,7 +121,7 @@ msgstr ""
 msgid "Every core has its own queue and helps the others only when it cannot keep up."
 msgstr ""
 
-#: strategies.ini:34
+#: strategies.ini:34 ../app/mock-strategies.ini:22
 msgid "Everyday desktop"
 msgstr ""
 
@@ -149,11 +153,15 @@ msgstr ""
 msgid "For testing that loading and observation work; not meant for everyday use."
 msgstr ""
 
+#: app/uisnap.py
+msgid "GPU"
+msgstr ""
+
 #: strategies.ini:40 strategies.ini:46
 msgid "Gaming"
 msgstr ""
 
-#: strategies.ini:147 strategies.ini:152 strategies.ini:157 strategies.ini:162 strategies.ini:167 strategies.ini:172
+#: strategies.ini:147 strategies.ini:152 strategies.ini:157 strategies.ini:162 strategies.ini:167 strategies.ini:172 ../app/mock-strategies.ini:23 ../app/mock-strategies.ini:28
 msgid "General"
 msgstr ""
 
@@ -245,6 +253,10 @@ msgstr ""
 msgid "Move out what was just used"
 msgstr ""
 
+#: app/uisnap.py
+msgid "Network"
+msgstr ""
+
 #: strategies.ini:44
 msgid "No core left idle"
 msgstr ""
@@ -333,6 +345,10 @@ msgstr ""
 msgid "Share by application"
 msgstr ""
 
+#: ../app/mock-strategies.ini:20
+msgid "Share by window"
+msgstr ""
+
 #: strategies.ini:197
 msgid "Small reads and writes"
 msgstr ""
@@ -385,7 +401,7 @@ msgstr ""
 msgid "System agents get more CPU; app agents and ordinary programs compete fairly."
 msgstr ""
 
-#: strategies.ini:68 strategies.ini:170
+#: strategies.ini:68 strategies.ini:170 ../app/mock-strategies.ini:26 ../app/mock-strategies.ini:33
 msgid "System default"
 msgstr ""
 
@@ -401,6 +417,10 @@ msgstr ""
 msgid "The data read in first moves out first, no matter how often it was used."
 msgstr ""
 
+#: ../app/mock-strategies.ini:34
+msgid "The kernel decides the send order."
+msgstr ""
+
 #: strategies.ini:69
 msgid "The kernel's own EEVDF, which lets tasks take turns fairly."
 msgstr ""
@@ -411,6 +431,10 @@ msgstr ""
 
 #: strategies.ini:98
 msgid "The longer a task keeps running the lower its level, and it starts at the top again when it wakes up."
+msgstr ""
+
+#: ../app/mock-strategies.ini:21
+msgid "The window in front gets more GPU time."
 msgstr ""
 
 #: strategies.ini:225

@@ -81,6 +81,10 @@ msgstr "只用一次的数据很快移出，再次用到才长期保留。"
 msgid "Databases"
 msgstr "数据库"
 
+#: ../app/mock-strategies.ini:27
+msgid "Decided by the graphics driver."
+msgstr "由显卡驱动决定。"
+
 #: strategies.ini:104
 msgid "Delay score"
 msgstr "延迟评分"
@@ -117,7 +121,7 @@ msgstr "每个应用轮流得到一份读写额度，交互应用优先。"
 msgid "Every core has its own queue and helps the others only when it cannot keep up."
 msgstr "每个核心有自己的队列，忙不过来时才互相帮忙。"
 
-#: strategies.ini:34
+#: strategies.ini:34 ../app/mock-strategies.ini:22
 msgid "Everyday desktop"
 msgstr "日常桌面"
 
@@ -149,11 +153,15 @@ msgstr "先让出的先运行"
 msgid "For testing that loading and observation work; not meant for everyday use."
 msgstr "测试用（用来检查加载和观察请求，不适合日常使用）"
 
+#: app/uisnap.py
+msgid "GPU"
+msgstr "显卡"
+
 #: strategies.ini:40 strategies.ini:46
 msgid "Gaming"
 msgstr "游戏"
 
-#: strategies.ini:147 strategies.ini:152 strategies.ini:157 strategies.ini:162 strategies.ini:167 strategies.ini:172
+#: strategies.ini:147 strategies.ini:152 strategies.ini:157 strategies.ini:162 strategies.ini:167 strategies.ini:172 ../app/mock-strategies.ini:23 ../app/mock-strategies.ini:28
 msgid "General"
 msgstr "通用"
 
@@ -245,6 +253,10 @@ msgstr "移出用得最少的"
 msgid "Move out what was just used"
 msgstr "先移出刚用过的"
 
+#: app/uisnap.py
+msgid "Network"
+msgstr "网络"
+
 #: strategies.ini:44
 msgid "No core left idle"
 msgstr "不让核心空等"
@@ -333,6 +345,10 @@ msgstr "快到期的先处理"
 msgid "Share by application"
 msgstr "按应用分配额度"
 
+#: ../app/mock-strategies.ini:20
+msgid "Share by window"
+msgstr "按窗口分配"
+
 #: strategies.ini:197
 msgid "Small reads and writes"
 msgstr "零碎读写"
@@ -385,7 +401,7 @@ msgstr "系统智能体优先"
 msgid "System agents get more CPU; app agents and ordinary programs compete fairly."
 msgstr "系统智能体分到更多 CPU，应用智能体和普通程序公平竞争。"
 
-#: strategies.ini:68 strategies.ini:170
+#: strategies.ini:68 strategies.ini:170 ../app/mock-strategies.ini:26 ../app/mock-strategies.ini:33
 msgid "System default"
 msgstr "系统默认"
 
@@ -401,6 +417,10 @@ msgstr "测试用"
 msgid "The data read in first moves out first, no matter how often it was used."
 msgstr "最早读入的先移出，不看用过几次。"
 
+#: ../app/mock-strategies.ini:34
+msgid "The kernel decides the send order."
+msgstr "由内核决定发送顺序。"
+
 #: strategies.ini:69
 msgid "The kernel's own EEVDF, which lets tasks take turns fairly."
 msgstr "内核自带的 EEVDF，让任务公平地轮流运行。"
@@ -412,6 +432,10 @@ msgstr "内核自带的策略，很久没用的先移出。"
 #: strategies.ini:98
 msgid "The longer a task keeps running the lower its level, and it starts at the top again when it wakes up."
 msgstr "连续运行越久级别越低，醒来后回到最高级。"
+
+#: ../app/mock-strategies.ini:21
+msgid "The window in front gets more GPU time."
+msgstr "最前面的窗口分到更多显卡时间。"
 
 #: strategies.ini:225
 msgid "Throttle by latency target"

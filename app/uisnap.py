@@ -707,7 +707,10 @@ class SnapshotRun:
             raise SnapError("the client did not become ready after revive")
 
     def scenario_more(self):
-        self.poke("add-domain", "gpu|GPU|gpx_share,nex_fq")
+        # 原型 more 态的资源顺序：cpu、cache、io、gpu、net。显卡正在按窗口
+        # 分配，网络走系统默认（目录里的 [Net.none] 给出说明）
+        self.poke("add-domain", "gpu|GPU|gpx_share,none|current=gpx_share")
+        self.poke("add-domain", "net|Network|none,nex_fq")
         self.poke("add-strategies", "cpu|scx_layered,scx_mylab")
         self.ready = False
         self.window.client.reconnect()

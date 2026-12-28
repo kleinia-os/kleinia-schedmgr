@@ -13,7 +13,8 @@
          除外），``_("...")``、复数 ``_n("...", "...", n)``，ast 解析；
        * kleinia-schedmgrd      —— daemon/ 的 C 源码，``_("...")``，先剥注释
          再正则匹配（glib/gi18n.h 的 gettext 包装宏）；外加策略目录
-         daemon/strategies.ini 的元数据键（这些键的值本身就是 msgid）；
+         daemon/strategies.ini 与 mock 专用的 app/mock-strategies.ini 的
+         元数据键（这些键的值本身就是 msgid）；
        * kleinia-schedmgr      —— extension/schedmgr@kleinia.io/ 的 JS 源码，
          ``_("...")`` 与复数 ``_n("...", "...", n)``，先剥注释再正则匹配
          （GNOME Shell 45+ 的 gettext / ngettext 导出）。
@@ -71,6 +72,19 @@ DOMAINS = [
             ("strategies.ini",
              ("Name", "Description", "SuitedFor", "Group",
               "GroupDescription")),
+            # mock 为 more 态新增的 Gpu / Net 资源类型（schedmgrd 拒绝这两个
+            # Section，因此它们单独成文件、只由 mock-schedmgrd.py 合并读取）
+            ("../app/mock-strategies.ini",
+             ("Name", "Description", "SuitedFor", "Group",
+              "GroupDescription")),
+        ],
+        # mock 的 more 态新建显卡与网络两个资源域，它们的 ListDomains 标题
+        # msgid 是 PokeEvent add-domain 的运行参数（app/uisnap.py），源码里
+        # 没有相应的 gettext 调用，单独登记；译文与策略元数据同在
+        # daemon/locale/zh_CN.po
+        "literal_msgids": [
+            ("GPU", "app/uisnap.py"),
+            ("Network", "app/uisnap.py"),
         ],
         "locale_dir": os.path.join(REPO_DIR, "daemon", "locale"),
     },
@@ -336,6 +350,8 @@ def extract(spec):
         for msgid, places in extract_gkey(spec["root"],
                                           spec["gkey_files"]).items():
             entries.setdefault(msgid, []).extend(places)
+    for msgid, path in spec.get("literal_msgids", ()):
+        entries.setdefault(msgid, []).append((path, 0))
     return entries, plurals
 
 
@@ -461,7 +477,8 @@ def write_catalog(path, entries, plurals, header, translated, title_lines):
     out.extend(_format_str_block("msgstr", header))
     for msgid in sorted(entries):
         out.append("")
-        out.append("#: " + " ".join("%s:%d" % r for r in entries[msgid]))
+        out.append("#: " + " ".join(
+            "%s:%d" % r if r[1] else r[0] for r in entries[msgid]))
         out.append('msgid "%s"' % _escape(msgid))
         if msgid in plurals:
             out.append('msgid_plural "%s"' % _escape(plurals[msgid]))
