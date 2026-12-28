@@ -108,8 +108,10 @@ def _unescape(s, path, line):
 
 
 def extract_python(src_root, sources):
-    """Python：ast 遍历 ``_("...")``（首参必须为字符串常量）。"""
+    """Python：ast 遍历 ``_("...")`` 与复数 ``_n("...", "...", n)``
+    （串实参必须为字符串常量）。"""
     entries = {}   # msgid -> [(relpath, line), ...]
+    plurals = {}   # msgid -> msgid_plural
     for src in sources:
         path = os.path.join(src_root, src)
         if not os.path.isfile(path):
@@ -120,15 +122,24 @@ def extract_python(src_root, sources):
             if not isinstance(node, ast.Call):
                 continue
             func = node.func
-            if not (isinstance(func, ast.Name) and func.id == "_"):
+            if not (isinstance(func, ast.Name) and
+                    func.id in ("_", "_n")):
                 continue
-            if not node.args or not isinstance(node.args[0], ast.Constant) \
-                    or not isinstance(node.args[0].value, str):
-                raise SystemExit("gen-translations: %s:%d — _() 首参必须是"
-                                 "字符串常量" % (src, node.lineno))
-            entries.setdefault(node.args[0].value, []).append((src,
-                                                               node.lineno))
-    return entries, {}
+            args = node.args[:2] if func.id == "_n" else node.args[:1]
+            if len(args) < (2 if func.id == "_n" else 1) or \
+                    not all(isinstance(a, ast.Constant) and
+                            isinstance(a.value, str) for a in args):
+                raise SystemExit("gen-translations: %s:%d — %s() 的串实参必须"
+                                 "是字符串常量"
+                                 % (src, node.lineno, func.id))
+            msgid = args[0].value
+            entries.setdefault(msgid, []).append((src, node.lineno))
+            if func.id == "_n":
+                if msgid in plurals and plurals[msgid] != args[1].value:
+                    raise SystemExit("gen-translations: %s:%d — %r 的复数形"
+                                     "不一致" % (src, node.lineno, msgid))
+                plurals[msgid] = args[1].value
+    return entries, plurals
 
 
 def _strip_line_comments(text, line_comment, block_open, block_close,
