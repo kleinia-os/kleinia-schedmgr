@@ -107,7 +107,6 @@ class SchedMgrWindow(Adw.ApplicationWindow):
         self._initial_kind = None
         self._reconnect_timeout = 0
         self._mapped = False
-        self._pending_page = None
 
         self._install_css()
 
@@ -214,7 +213,6 @@ class SchedMgrWindow(Adw.ApplicationWindow):
 
         page = Adw.NavigationPage(title=title)
         page.set_child(box)
-        page.connect("unmap", self._on_page_unmap)
         self._page_content[page] = content
         return page
 
@@ -250,31 +248,12 @@ class SchedMgrWindow(Adw.ApplicationWindow):
     def _present(self, page):
         """把 ``page`` 换成内容区唯一的一页。
 
-        ``AdwNavigationView.replace()`` 用给定的页整栈替换，不能加入仍属于
-        视图的页：页正在播放移出动画时还是视图的一部分，此时记下目标页，
-        等它被移除、收到 ``unmap`` 后再切，快速连点不会抛错。
+        ``AdwNavigationView.replace()`` 接受任何页，包括刚被换下的页和正在
+        移出的页，所以内容栈永远只有一页、没有返回箭头，快速连点也安全。
         """
         if self._nav.get_visible_page() is page:
-            self._pending_page = None
             return
-        if page.get_ancestor(Adw.NavigationView) is not None:
-            self._pending_page = page
-            return
-        self._pending_page = None
         self._nav.replace([page])
-
-    def _on_page_unmap(self, page):
-        if self._pending_page is page:
-            GLib.idle_add(self._present_idle, page)
-
-    def _present_idle(self, page):
-        if self._pending_page is page:
-            self._pending_page = None
-        if (self._nav.get_visible_page() is not page
-                and page.get_ancestor(Adw.NavigationView) is None):
-            self._nav.replace([page])
-        self._sync_sidebar_selection()
-        return GLib.SOURCE_REMOVE
 
     def show_page(self, kind):
         """``--page KIND``：客户端就绪后打开该类型的资源页。"""
