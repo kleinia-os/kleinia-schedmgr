@@ -191,7 +191,7 @@ def wait_no_toast(window):
     deadline = time.monotonic() + 6.0
     while time.monotonic() < deadline:
         if not any(w.get_visible() for w in walk(window)
-                   if w.__gtype__.name == "AdwToast"):
+                   if w.__gtype__.name == "AdwToastWidget"):
             return
         pump(0.2)
 
