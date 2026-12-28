@@ -17,6 +17,11 @@ msgstr ""
 msgid "%b %-d"
 msgstr ""
 
+#: pages/resource.py:373
+msgid "%d policy; click to switch, undo any time"
+msgid_plural "%d policies; click to switch, undo any time"
+msgstr[0] ""
+
 #: kleinia_ui/format.py:55
 msgid "%d resource class switched policy"
 msgid_plural "%d resource classes switched policy"
@@ -26,7 +31,7 @@ msgstr[0] ""
 msgid "%s details"
 msgstr ""
 
-#: window.py:442
+#: window.py:445
 msgid "%s switched to “%s”"
 msgstr ""
 
@@ -34,8 +39,16 @@ msgstr ""
 msgid "%s use the system default."
 msgstr ""
 
-#: window.py:403
+#: window.py:406
 msgid "%s · Updated at %s"
+msgstr ""
+
+#: pages/strategies.py:53
+msgid "%s. %s"
+msgstr ""
+
+#: pages/resource.py:197
+msgid "%s. The fair default scheduler stays in use; page cache and disk policies are not affected."
 msgstr ""
 
 #: present.py:97
@@ -48,6 +61,10 @@ msgstr ""
 
 #: window.py:236
 msgid "About Sched Manager"
+msgstr ""
+
+#: pages/resource.py:388
+msgid "All purposes"
 msgstr ""
 
 #: diagrams.py:548
@@ -86,12 +103,20 @@ msgstr ""
 msgid "Change %s policy"
 msgstr ""
 
+#: pages/resource.py:350
+msgid "Change policy"
+msgstr ""
+
 #: present.py:92
 msgid "Choose a policy to change how the system allocates resources."
 msgstr ""
 
-#: window.py:304
+#: window.py:307
 msgid "Choose how the system allocates CPU, cache and disks."
+msgstr ""
+
+#: pages/strategies.py:164
+msgid "Clear Filters"
 msgstr ""
 
 #: diagrams.py:549
@@ -102,19 +127,27 @@ msgstr ""
 msgid "Concurrency limit"
 msgstr ""
 
-#: window.py:504
+#: window.py:507
 msgid "Copied"
 msgstr ""
 
-#: window.py:493
+#: pages/resource.py:329
+msgid "Copied %s"
+msgstr ""
+
+#: window.py:496
 msgid "Copy Log"
+msgstr ""
+
+#: pages/resource.py:299
+msgid "Copy equivalent command"
 msgstr ""
 
 #: diagrams.py:550
 msgid "Cores are grouped into zones and balanced when busy"
 msgstr ""
 
-#: window.py:456
+#: window.py:459
 msgid "Couldn't switch to “%s”, restored “%s”"
 msgstr ""
 
@@ -122,7 +155,7 @@ msgstr ""
 msgid "Counts which neighbouring requests can be merged"
 msgstr ""
 
-#: window.py:459
+#: window.py:462
 msgid "Details"
 msgstr ""
 
@@ -130,7 +163,7 @@ msgstr ""
 msgid "Diagram: %s"
 msgstr ""
 
-#: window.py:413 window.py:385
+#: window.py:416 window.py:388
 msgid "Disconnected"
 msgstr ""
 
@@ -206,7 +239,7 @@ msgstr ""
 msgid "Kept long"
 msgstr ""
 
-#: window.py:57 window.py:302
+#: window.py:57 window.py:305
 msgid "Kleinia Sched Manager"
 msgstr ""
 
@@ -226,6 +259,14 @@ msgstr ""
 msgid "Main Menu"
 msgstr ""
 
+#: pages/resource.py:478
+msgid "Managed by the Linux kernel"
+msgstr ""
+
+#: pages/resource.py:262
+msgid "More options for %s"
+msgstr ""
+
 #: diagrams.py:536
 msgid "New data is watched first and kept long once reused"
 msgstr ""
@@ -236,6 +277,10 @@ msgstr ""
 
 #: schedmgr_client.py:85
 msgid "No default strategy is configured."
+msgstr ""
+
+#: pages/strategies.py:162
+msgid "No policies found"
 msgstr ""
 
 #: diagrams.py:564
@@ -298,8 +343,16 @@ msgstr ""
 msgid "Realtime"
 msgstr ""
 
-#: window.py:398
+#: window.py:401
 msgid "Reconnecting…"
+msgstr ""
+
+#: pages/resource.py:293
+msgid "Remove from Quick Settings"
+msgstr ""
+
+#: pages/resource.py:323
+msgid "Removed %s from Quick Settings"
 msgstr ""
 
 #: diagrams.py:541
@@ -310,7 +363,19 @@ msgstr ""
 msgid "Requests that expire soonest are handled first"
 msgstr ""
 
-#: window.py:413 window.py:385
+#: pages/resource.py:273
+msgid "Restart"
+msgstr ""
+
+#: pages/resource.py:309
+msgid "Restarted “%s”"
+msgstr ""
+
+#: pages/resource.py:280
+msgid "Restore default (%s)"
+msgstr ""
+
+#: window.py:416 window.py:388
 msgid "Retry"
 msgstr ""
 
@@ -322,19 +387,39 @@ msgstr ""
 msgid "Sched Manager"
 msgstr ""
 
-#: window.py:363 window.py:377
+#: window.py:366 window.py:380
 msgid "Scheduler service started"
+msgstr ""
+
+#: pages/resource.py:362 pages/resource.py:365
+msgid "Search policies"
+msgstr ""
+
+#: pages/resource.py:291
+msgid "Show in Quick Settings"
+msgstr ""
+
+#: pages/resource.py:319
+msgid "Shown %s in Quick Settings"
 msgstr ""
 
 #: diagrams.py:559
 msgid "Small requests go first, large ones still get a turn"
 msgstr ""
 
-#: pages/overview.py:231
+#: pages/overview.py:233
 msgid "Start Service"
 msgstr ""
 
-#: window.py:463 window.py:467
+#: pages/resource.py:242
+msgid "Stop"
+msgstr ""
+
+#: pages/resource.py:357
+msgid "Suited for"
+msgstr ""
+
+#: window.py:466 window.py:470
 msgid "Switch Failed"
 msgstr ""
 
@@ -382,7 +467,7 @@ msgstr ""
 msgid "That device is no longer present."
 msgstr ""
 
-#: window.py:305
+#: window.py:308
 msgid "The Kleinia Authors"
 msgstr ""
 
@@ -402,7 +487,7 @@ msgstr ""
 msgid "The most recently used pages leave first"
 msgstr ""
 
-#: window.py:477
+#: window.py:480
 msgid "The new policy didn't start, so the system restored the previous one."
 msgstr ""
 
@@ -430,11 +515,11 @@ msgstr ""
 msgid "The policy manager service is not connected."
 msgstr ""
 
-#: pages/overview.py:228
+#: pages/overview.py:230
 msgid "The scheduler service isn't running"
 msgstr ""
 
-#: pages/overview.py:229
+#: pages/overview.py:231
 msgid "The system is using the default policy. Start the service to choose again."
 msgstr ""
 
@@ -442,8 +527,12 @@ msgstr ""
 msgid "This action was not authorized."
 msgstr ""
 
-#: schedmgr_client.py:87
+#: schedmgr_client.py:87 pages/resource.py:195
 msgid "This feature is not available on this system."
+msgstr ""
+
+#: pages/resource.py:201
+msgid "This kernel can't change the %s policy"
 msgstr ""
 
 #: schedmgr_client.py:80
@@ -466,7 +555,7 @@ msgstr ""
 msgid "Turn any of them off to go back to the system default."
 msgstr ""
 
-#: window.py:444
+#: window.py:447 pages/resource.py:182
 msgid "Undo"
 msgstr ""
 
