@@ -29,6 +29,10 @@ msgstr ""
 msgid "%s · Current: %s"
 msgstr ""
 
+#: diagrams.py:554
+msgid "A woken task keeps the score of its waker"
+msgstr ""
+
 #: pages.py:414
 msgid "Advanced Parameters"
 msgstr ""
@@ -45,8 +49,24 @@ msgstr ""
 msgid "All Devices"
 msgstr ""
 
+#: diagrams.py:548
+msgid "An idle core is filled at once"
+msgstr ""
+
 #: schedmgr-client.py:127
 msgid "Another strategy operation is in progress — wait for it to finish and try again."
+msgstr ""
+
+#: diagrams.py:510
+msgid "App A"
+msgstr ""
+
+#: diagrams.py:510
+msgid "App B"
+msgstr ""
+
+#: diagrams.py:510
+msgid "App C"
 msgstr ""
 
 #: pages.py:423 pages.py:583 pages.py:667
@@ -77,12 +97,36 @@ msgstr ""
 msgid "Block Devices"
 msgstr ""
 
+#: diagrams.py:534
+msgid "Blue is the system agent, which gets more time"
+msgstr ""
+
+#: diagrams.py:450
+msgid "Bulk scan"
+msgstr ""
+
 #: window.py:72 pages.py:755
 msgid "CPU Scheduler"
 msgstr ""
 
 #: window.py:246
 msgid "Cancel"
+msgstr ""
+
+#: diagrams.py:549
+msgid "Compares two core groups and picks the idler one"
+msgstr ""
+
+#: diagrams.py:505
+msgid "Concurrency limit"
+msgstr ""
+
+#: diagrams.py:550
+msgid "Cores are grouped into zones and balanced when busy"
+msgstr ""
+
+#: diagrams.py:542
+msgid "Counts which neighbouring requests can be merged"
 msgstr ""
 
 #: pages.py:611
@@ -105,12 +149,44 @@ msgstr ""
 msgid "Default: —"
 msgstr ""
 
+#: widgets/diagram.py:68
+msgid "Diagram: %s"
+msgstr ""
+
 #: pages.py:777
 msgid "Disk IO"
 msgstr ""
 
 #: window.py:170
 msgid "Dismiss"
+msgstr ""
+
+#: diagrams.py:563
+msgid "Each app takes its turn with one budget"
+msgstr ""
+
+#: diagrams.py:551
+msgid "Each core queues alone and helps only when idle"
+msgstr ""
+
+#: diagrams.py:565
+msgid "Each disk orders its own requests"
+msgstr ""
+
+#: diagrams.py:538
+msgid "Each page is scored and the lowest score leaves first"
+msgstr ""
+
+#: diagrams.py:535
+msgid "Every task gets a short turn in rotation"
+msgstr ""
+
+#: diagrams.py:555
+msgid "Eviction starts from the oldest generation"
+msgstr ""
+
+#: diagrams.py:282
+msgid "Expiring soon"
 msgstr ""
 
 #: window.py:580
@@ -125,12 +201,28 @@ msgstr ""
 msgid "Global IO Policy"
 msgstr ""
 
+#: diagrams.py:490
+msgid "Idle"
+msgstr ""
+
 #: pages.py:745
 msgid "Interface Version"
 msgstr ""
 
 #: window.py:329
 msgid "Invalid parameters: %s"
+msgstr ""
+
+#: diagrams.py:457
+msgid "Just read"
+msgstr ""
+
+#: diagrams.py:239 diagrams.py:264
+msgid "Just used"
+msgstr ""
+
+#: diagrams.py:233
+msgid "Kept long"
 msgstr ""
 
 #: pages.py:744
@@ -143,6 +235,22 @@ msgstr ""
 
 #: window.py:104
 msgid "Kleinia Sched Manager"
+msgstr ""
+
+#: diagrams.py:481
+msgid "Large writes"
+msgstr ""
+
+#: diagrams.py:240 diagrams.py:265
+msgid "Long unused"
+msgstr ""
+
+#: diagrams.py:536
+msgid "New data is watched first and kept long once reused"
+msgstr ""
+
+#: diagrams.py:428
+msgid "Newest"
 msgstr ""
 
 #: window.py:652
@@ -159,6 +267,10 @@ msgstr ""
 
 #: window.py:433 window.py:676
 msgid "No device has a default scheduler configured"
+msgstr ""
+
+#: diagrams.py:564
+msgid "No request is accepted"
 msgstr ""
 
 #: schedmgr-client.py:83
@@ -189,8 +301,20 @@ msgstr ""
 msgid "None (no global eBPF policy)"
 msgstr ""
 
+#: diagrams.py:490
+msgid "Normal"
+msgstr ""
+
+#: diagrams.py:446
+msgid "Normal use"
+msgstr ""
+
 #: pages.py:372 pages.py:702
 msgid "Not supported on this system"
+msgstr ""
+
+#: diagrams.py:429
+msgid "Oldest"
 msgstr ""
 
 #: pages.py:403
@@ -205,12 +329,44 @@ msgstr ""
 msgid "Page Cache Policy"
 msgstr ""
 
+#: diagrams.py:557
+msgid "Pages read by a scan are evicted first"
+msgstr ""
+
+#: diagrams.py:539
+msgid "Pages unused for the longest time leave first"
+msgstr ""
+
 #: pages.py:418
 msgid "Parameters"
 msgstr ""
 
 #: pages.py:388
 msgid "Params: %s"
+msgstr ""
+
+#: diagrams.py:458
+msgid "Read earliest"
+msgstr ""
+
+#: diagrams.py:480
+msgid "Reads and small requests"
+msgstr ""
+
+#: diagrams.py:560
+msgid "Reads and small requests take the fast lane"
+msgstr ""
+
+#: diagrams.py:490
+msgid "Realtime"
+msgstr ""
+
+#: diagrams.py:541
+msgid "Requests are handled in arrival order"
+msgstr ""
+
+#: diagrams.py:540
+msgid "Requests that expire soonest are handled first"
 msgstr ""
 
 #: pages.py:427
@@ -245,6 +401,10 @@ msgstr ""
 msgid "Running"
 msgstr ""
 
+#: diagrams.py:556
+msgid "Samples pages and evicts the least used"
+msgstr ""
+
 #: pages.py:582
 msgid "Scheduler"
 msgstr ""
@@ -267,6 +427,10 @@ msgstr ""
 
 #: window.py:88
 msgid "Simulation Mode — all operations only affect demo data; the real system is not modified"
+msgstr ""
+
+#: diagrams.py:559
+msgid "Small requests go first, large ones still get a turn"
 msgstr ""
 
 #: pages.py:415
@@ -309,8 +473,40 @@ msgstr ""
 msgid "Switched to %s"
 msgstr ""
 
+#: diagrams.py:544
+msgid "Tasks most sensitive to latency go first"
+msgstr ""
+
+#: diagrams.py:545
+msgid "Tasks stay on the core they ran on"
+msgstr ""
+
+#: diagrams.py:543
+msgid "Tasks that run only briefly go first"
+msgstr ""
+
+#: diagrams.py:547
+msgid "Tasks that yield early go first"
+msgstr ""
+
 #: schedmgr-client.py:430
 msgid "That device is no longer present."
+msgstr ""
+
+#: diagrams.py:558
+msgid "The earliest read page leaves first, whatever its use"
+msgstr ""
+
+#: diagrams.py:546
+msgid "The earliest virtual deadline runs first"
+msgstr ""
+
+#: diagrams.py:553
+msgid "The longer a task runs, the lower its level"
+msgstr ""
+
+#: diagrams.py:537
+msgid "The most recently used pages leave first"
 msgstr ""
 
 #: schedmgr-client.py:115
@@ -353,6 +549,30 @@ msgstr ""
 msgid "This will stop the running sched_ext policy on the CPU scheduler and fall back to EEVDF, the kernel's default scheduling class. Stop it?"
 msgstr ""
 
+#: diagrams.py:561
+msgid "Three classes first, then deadline and position"
+msgstr ""
+
+#: diagrams.py:283
+msgid "Time left"
+msgstr ""
+
 #: pages.py:341 pages.py:659
 msgid "Unavailable"
+msgstr ""
+
+#: diagrams.py:235
+msgid "Used once, evicted"
+msgstr ""
+
+#: diagrams.py:552
+msgid "Wait time is held under the target automatically"
+msgstr ""
+
+#: diagrams.py:225
+msgid "Watched"
+msgstr ""
+
+#: diagrams.py:562
+msgid "When it slows down, fewer requests run at once"
 msgstr ""

@@ -29,6 +29,10 @@ msgstr "%s 已切换到 %s"
 msgid "%s · Current: %s"
 msgstr "%s · 当前: %s"
 
+#: diagrams.py:554
+msgid "A woken task keeps the score of its waker"
+msgstr "被唤醒的任务接着用唤醒者的评分"
+
 #: pages.py:414
 msgid "Advanced Parameters"
 msgstr "高级参数"
@@ -45,9 +49,25 @@ msgstr "将把 %d 个块设备的 IO 调度器全部切换为 scx_io，切换期
 msgid "All Devices"
 msgstr "全部设备"
 
+#: diagrams.py:548
+msgid "An idle core is filled at once"
+msgstr "有空闲核心就立刻补上"
+
 #: schedmgr-client.py:127
 msgid "Another strategy operation is in progress — wait for it to finish and try again."
 msgstr "该域已有策略操作正在进行——请等它完成后再试。"
+
+#: diagrams.py:510
+msgid "App A"
+msgstr "应用 A"
+
+#: diagrams.py:510
+msgid "App B"
+msgstr "应用 B"
+
+#: diagrams.py:510
+msgid "App C"
+msgstr "应用 C"
 
 #: pages.py:423 pages.py:583 pages.py:667
 msgid "Apply"
@@ -77,6 +97,14 @@ msgstr "批量操作部分失败（%d/%d 个设备）"
 msgid "Block Devices"
 msgstr "块设备"
 
+#: diagrams.py:534
+msgid "Blue is the system agent, which gets more time"
+msgstr "蓝色是系统智能体，分到的时间更多"
+
+#: diagrams.py:450
+msgid "Bulk scan"
+msgstr "批量扫描"
+
 #: window.py:72 pages.py:755
 msgid "CPU Scheduler"
 msgstr "CPU 调度器"
@@ -84,6 +112,22 @@ msgstr "CPU 调度器"
 #: window.py:246
 msgid "Cancel"
 msgstr "取消"
+
+#: diagrams.py:549
+msgid "Compares two core groups and picks the idler one"
+msgstr "比较两组核心，放到较闲的一组"
+
+#: diagrams.py:505
+msgid "Concurrency limit"
+msgstr "同时处理上限"
+
+#: diagrams.py:550
+msgid "Cores are grouped into zones and balanced when busy"
+msgstr "核心分成几区，忙时跨区平衡"
+
+#: diagrams.py:542
+msgid "Counts which neighbouring requests can be merged"
+msgstr "统计哪些相邻请求可以合并"
 
 #: pages.py:611
 msgid "Current: %s"
@@ -105,6 +149,10 @@ msgstr "默认: %s"
 msgid "Default: —"
 msgstr "默认: —"
 
+#: widgets/diagram.py:68
+msgid "Diagram: %s"
+msgstr "示意图：%s"
+
 #: pages.py:777
 msgid "Disk IO"
 msgstr "磁盘 IO"
@@ -112,6 +160,34 @@ msgstr "磁盘 IO"
 #: window.py:170
 msgid "Dismiss"
 msgstr "知道了"
+
+#: diagrams.py:563
+msgid "Each app takes its turn with one budget"
+msgstr "每个应用轮流用一份额度"
+
+#: diagrams.py:551
+msgid "Each core queues alone and helps only when idle"
+msgstr "各核心各排各的，空闲时才帮忙"
+
+#: diagrams.py:565
+msgid "Each disk orders its own requests"
+msgstr "每个磁盘自己安排顺序"
+
+#: diagrams.py:538
+msgid "Each page is scored and the lowest score leaves first"
+msgstr "给每份数据估值，移出最低的"
+
+#: diagrams.py:535
+msgid "Every task gets a short turn in rotation"
+msgstr "每个任务轮流得到一小段时间"
+
+#: diagrams.py:555
+msgid "Eviction starts from the oldest generation"
+msgstr "从最老的一代开始移出"
+
+#: diagrams.py:282
+msgid "Expiring soon"
+msgstr "快到期"
 
 #: window.py:580
 msgid "Failed to apply policy “%s”: %s"
@@ -125,6 +201,10 @@ msgstr "为 %s (%s) 创建代理失败：%s"
 msgid "Global IO Policy"
 msgstr "全局 IO 策略"
 
+#: diagrams.py:490
+msgid "Idle"
+msgstr "空闲"
+
 #: pages.py:745
 msgid "Interface Version"
 msgstr "接口版本"
@@ -132,6 +212,18 @@ msgstr "接口版本"
 #: window.py:329
 msgid "Invalid parameters: %s"
 msgstr "参数无效：%s"
+
+#: diagrams.py:457
+msgid "Just read"
+msgstr "刚读入"
+
+#: diagrams.py:239 diagrams.py:264
+msgid "Just used"
+msgstr "刚用过"
+
+#: diagrams.py:233
+msgid "Kept long"
+msgstr "长期保留"
 
 #: pages.py:744
 msgid "Kernel Version"
@@ -144,6 +236,22 @@ msgstr "内核默认（不加载策略）"
 #: window.py:104
 msgid "Kleinia Sched Manager"
 msgstr "Kleinia 调度管理器"
+
+#: diagrams.py:481
+msgid "Large writes"
+msgstr "大块写入"
+
+#: diagrams.py:240 diagrams.py:265
+msgid "Long unused"
+msgstr "很久没用"
+
+#: diagrams.py:536
+msgid "New data is watched first and kept long once reused"
+msgstr "新数据先观察，再用到才长期保留"
+
+#: diagrams.py:428
+msgid "Newest"
+msgstr "最新"
 
 #: window.py:652
 msgid "No block devices found"
@@ -160,6 +268,10 @@ msgstr "未配置默认策略。"
 #: window.py:433 window.py:676
 msgid "No device has a default scheduler configured"
 msgstr "没有任何设备配置了默认调度器"
+
+#: diagrams.py:564
+msgid "No request is accepted"
+msgstr "不接收任何请求"
 
 #: schedmgr-client.py:83
 msgid "No strategy is currently running."
@@ -189,9 +301,21 @@ msgstr "无（内核默认）"
 msgid "None (no global eBPF policy)"
 msgstr "无（未运行全局 eBPF 策略）"
 
+#: diagrams.py:490
+msgid "Normal"
+msgstr "普通"
+
+#: diagrams.py:446
+msgid "Normal use"
+msgstr "平时使用"
+
 #: pages.py:372 pages.py:702
 msgid "Not supported on this system"
 msgstr "当前系统不支持该功能"
+
+#: diagrams.py:429
+msgid "Oldest"
+msgstr "最老"
 
 #: pages.py:403
 msgid "Operations"
@@ -205,6 +329,14 @@ msgstr "页缓存"
 msgid "Page Cache Policy"
 msgstr "页缓存策略"
 
+#: diagrams.py:557
+msgid "Pages read by a scan are evicted first"
+msgstr "扫描读入的数据先移出"
+
+#: diagrams.py:539
+msgid "Pages unused for the longest time leave first"
+msgstr "很久没用的先移出"
+
 #: pages.py:418
 msgid "Parameters"
 msgstr "参数"
@@ -212,6 +344,30 @@ msgstr "参数"
 #: pages.py:388
 msgid "Params: %s"
 msgstr "参数: %s"
+
+#: diagrams.py:458
+msgid "Read earliest"
+msgstr "最早读入"
+
+#: diagrams.py:480
+msgid "Reads and small requests"
+msgstr "读取和小请求"
+
+#: diagrams.py:560
+msgid "Reads and small requests take the fast lane"
+msgstr "读取和小请求走快道"
+
+#: diagrams.py:490
+msgid "Realtime"
+msgstr "实时"
+
+#: diagrams.py:541
+msgid "Requests are handled in arrival order"
+msgstr "先到先处理"
+
+#: diagrams.py:540
+msgid "Requests that expire soonest are handled first"
+msgstr "快到期的请求先处理"
 
 #: pages.py:427
 msgid "Restart"
@@ -245,6 +401,10 @@ msgstr "执行"
 msgid "Running"
 msgstr "运行中"
 
+#: diagrams.py:556
+msgid "Samples pages and evicts the least used"
+msgstr "抽出一些，移出用得最少的"
+
 #: pages.py:582
 msgid "Scheduler"
 msgstr "调度器"
@@ -268,6 +428,10 @@ msgstr "未连接服务"
 #: window.py:88
 msgid "Simulation Mode — all operations only affect demo data; the real system is not modified"
 msgstr "模拟模式 — 所有操作仅影响演示数据，不会修改真实系统"
+
+#: diagrams.py:559
+msgid "Small requests go first, large ones still get a turn"
+msgstr "小请求先走，大请求也不会一直等"
 
 #: pages.py:415
 msgid "Space-separated command line arguments, e.g. -v -b 10"
@@ -309,9 +473,41 @@ msgstr "已将 %d 个设备全部切换到 scx_io"
 msgid "Switched to %s"
 msgstr "已切换到 %s"
 
+#: diagrams.py:544
+msgid "Tasks most sensitive to latency go first"
+msgstr "越怕延迟的任务越靠前"
+
+#: diagrams.py:545
+msgid "Tasks stay on the core they ran on"
+msgstr "任务尽量留在原来的核心"
+
+#: diagrams.py:543
+msgid "Tasks that run only briefly go first"
+msgstr "每次只运行一小会儿的任务先运行"
+
+#: diagrams.py:547
+msgid "Tasks that yield early go first"
+msgstr "提前让出 CPU 的任务先运行"
+
 #: schedmgr-client.py:430
 msgid "That device is no longer present."
 msgstr "该设备已不存在。"
+
+#: diagrams.py:558
+msgid "The earliest read page leaves first, whatever its use"
+msgstr "最早读入的先移出，不看用过几次"
+
+#: diagrams.py:546
+msgid "The earliest virtual deadline runs first"
+msgstr "虚拟期限最早的先运行"
+
+#: diagrams.py:553
+msgid "The longer a task runs, the lower its level"
+msgstr "连续运行越久，级别越低"
+
+#: diagrams.py:537
+msgid "The most recently used pages leave first"
+msgstr "刚用过的先移出，适合循环读取"
 
 #: schedmgr-client.py:115
 msgid "The operation timed out — the daemon may still complete it in the background."
@@ -353,6 +549,30 @@ msgstr "将停止 %s 上正在运行的策略并回到默认状态。确定要�
 msgid "This will stop the running sched_ext policy on the CPU scheduler and fall back to EEVDF, the kernel's default scheduling class. Stop it?"
 msgstr "将停止 CPU 调度器上正在运行的 sched_ext 策略，回到内核默认调度类 EEVDF。确定要停止吗？"
 
+#: diagrams.py:561
+msgid "Three classes first, then deadline and position"
+msgstr "先分三级，再按期限和位置处理"
+
+#: diagrams.py:283
+msgid "Time left"
+msgstr "还有时间"
+
 #: pages.py:341 pages.py:659
 msgid "Unavailable"
 msgstr "不可用"
+
+#: diagrams.py:235
+msgid "Used once, evicted"
+msgstr "只用过一次，移出"
+
+#: diagrams.py:552
+msgid "Wait time is held under the target automatically"
+msgstr "自动把等待时间压到目标以内"
+
+#: diagrams.py:225
+msgid "Watched"
+msgstr "观察区"
+
+#: diagrams.py:562
+msgid "When it slows down, fewer requests run at once"
+msgstr "变慢时，减少同时处理的请求"
