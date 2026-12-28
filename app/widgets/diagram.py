@@ -97,12 +97,12 @@ class Diagram(Gtk.Widget):
         if self._backdrop:
             rect = Graphene.Rect().init(0.0, 0.0, width, height)
             rounded = Gsk.RoundedRect()
-            rounded.init(rect, BACKDROP_RADIUS, BACKDROP_RADIUS,
-                         BACKDROP_RADIUS, BACKDROP_RADIUS)
+            rounded.init_from_rect(rect, BACKDROP_RADIUS)
             tint = self.get_color()
             tint.alpha = BACKDROP_ALPHA
-            snapshot.append_rounded_rect(rounded)
+            snapshot.push_rounded_clip(rounded)
             snapshot.append_color(tint, rect)
+            snapshot.pop()
         if self.caption:
             diagrams.draw(snapshot, self._key, width, height, palette, font,
                           self._show_labels)

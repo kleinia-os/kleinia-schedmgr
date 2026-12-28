@@ -186,6 +186,16 @@ def widget_bounds_hash(window):
     return digest.hexdigest()
 
 
+def wait_no_toast(window):
+    """等 transient toast 自行消失（上限 6 s），截图只留页面自身的状态。"""
+    deadline = time.monotonic() + 6.0
+    while time.monotonic() < deadline:
+        if not any(w.get_visible() for w in walk(window)
+                   if w.__gtype__.name == "AdwToast"):
+            return
+        pump(0.2)
+
+
 def settle(window):
     """等连续两帧几何一致且静默 300 ms；返回是否在 5 s 内稳定。"""
     start = time.monotonic()
@@ -478,6 +488,7 @@ class SnapshotRun:
                 return
             self.window.navigate_to(domain.path)
         pump(0.1)
+        wait_no_toast(self.window)
         settled = settle(self.window)
         if not settled:
             print("uisnap: %s.%s did not settle within %d ms"
