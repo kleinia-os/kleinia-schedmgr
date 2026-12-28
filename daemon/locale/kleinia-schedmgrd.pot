@@ -53,6 +53,10 @@ msgstr ""
 msgid "Bulk scans do not push the data you use out of the way. The scanning threads have to be registered first."
 msgstr ""
 
+#: schedmgr-core.c:1091
+msgid "CPU"
+msgstr ""
+
 #: dbus-server.c:444
 msgid "CPU scheduler"
 msgstr ""
@@ -83,6 +87,10 @@ msgstr ""
 
 #: strategies.ini:29 strategies.ini:35 strategies.ini:41 strategies.ini:47 strategies.ini:53 strategies.ini:59 strategies.ini:65 strategies.ini:70
 msgid "Desktop"
+msgstr ""
+
+#: schedmgr-core.c:1093
+msgid "Disk"
 msgstr ""
 
 #: strategies.ini:62
@@ -255,6 +263,10 @@ msgstr ""
 
 #: strategies.ini:208
 msgid "Nothing is reordered, so the cost is the lowest."
+msgstr ""
+
+#: schedmgr-core.c:1092
+msgid "Page Cache"
 msgstr ""
 
 #: dbus-server.c:450

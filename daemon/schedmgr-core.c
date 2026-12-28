@@ -1088,9 +1088,9 @@ gchar *pm_loader_failure_summary(const gchar *tail)
 const PmDomainInfo *pm_domains(gsize *n_out)
 {
     static const PmDomainInfo domains[] = {
-        { PM_ROOT_PATH "/Cpu",   "cpu",   "CPU" },
-        { PM_ROOT_PATH "/Cache", "cache", "Page Cache" },
-        { PM_ROOT_PATH "/Io",    "io",    "Disk" },
+        { PM_ROOT_PATH "/Cpu",   "cpu",   N_("CPU") },
+        { PM_ROOT_PATH "/Cache", "cache", N_("Page Cache") },
+        { PM_ROOT_PATH "/Io",    "io",    N_("Disk") },
     };
 
     if (n_out)

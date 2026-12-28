@@ -54,7 +54,7 @@ msgstr ""
 msgid "An idle core is filled at once"
 msgstr ""
 
-#: schedmgr-client.py:127 schedmgr-client.py:836
+#: schedmgr_client.py:127 schedmgr_client.py:836
 msgid "Another strategy operation is in progress — wait for it to finish and try again."
 msgstr ""
 
@@ -170,23 +170,23 @@ msgstr ""
 msgid "Expiring soon"
 msgstr ""
 
-#: schedmgr-client.py:280
+#: schedmgr_client.py:280
 msgid "Failed to connect to the %s bus: %s"
 msgstr ""
 
-#: schedmgr-client.py:372
+#: schedmgr_client.py:372
 msgid "Failed to create proxy for %s (%s): %s"
 msgstr ""
 
-#: schedmgr-client.py:414
+#: schedmgr_client.py:414
 msgid "Failed to list the scheduler domains: %s"
 msgstr ""
 
-#: schedmgr-client.py:599
+#: schedmgr_client.py:599
 msgid "Failed to list the strategies of %s: %s"
 msgstr ""
 
-#: schedmgr-client.py:521
+#: schedmgr_client.py:521
 msgid "Failed to read the block device list: %s"
 msgstr ""
 
@@ -206,7 +206,7 @@ msgstr ""
 msgid "Kept long"
 msgstr ""
 
-#: window.py:228 window.py:57 window.py:244 window.py:302
+#: window.py:57 window.py:302
 msgid "Kleinia Sched Manager"
 msgstr ""
 
@@ -234,7 +234,7 @@ msgstr ""
 msgid "Newest"
 msgstr ""
 
-#: schedmgr-client.py:85
+#: schedmgr_client.py:85
 msgid "No default strategy is configured."
 msgstr ""
 
@@ -242,15 +242,15 @@ msgstr ""
 msgid "No request is accepted"
 msgstr ""
 
-#: schedmgr-client.py:83
+#: schedmgr_client.py:83
 msgid "No strategy is currently running."
 msgstr ""
 
-#: schedmgr-client.py:95
+#: schedmgr_client.py:95
 msgid "No such method on the daemon — client/server version mismatch?"
 msgstr ""
 
-#: schedmgr-client.py:78
+#: schedmgr_client.py:78
 msgid "No such strategy on this domain."
 msgstr ""
 
@@ -318,6 +318,10 @@ msgstr ""
 msgid "Samples pages and evicts the least used"
 msgstr ""
 
+#: window.py:228 window.py:244
+msgid "Sched Manager"
+msgstr ""
+
 #: window.py:363 window.py:377
 msgid "Scheduler service started"
 msgstr ""
@@ -374,7 +378,7 @@ msgstr ""
 msgid "Tasks that yield early go first"
 msgstr ""
 
-#: schedmgr-client.py:844
+#: schedmgr_client.py:844
 msgid "That device is no longer present."
 msgstr ""
 
@@ -402,27 +406,27 @@ msgstr ""
 msgid "The new policy didn't start, so the system restored the previous one."
 msgstr ""
 
-#: schedmgr-client.py:115
+#: schedmgr_client.py:115
 msgid "The operation timed out — the daemon may still complete it in the background."
 msgstr ""
 
-#: schedmgr-client.py:89
+#: schedmgr_client.py:89
 msgid "The policy manager daemon reported a failure."
 msgstr ""
 
-#: schedmgr-client.py:530
+#: schedmgr_client.py:530
 msgid "The policy manager returned an invalid device list."
 msgstr ""
 
-#: schedmgr-client.py:439
+#: schedmgr_client.py:439
 msgid "The policy manager returned an invalid domain list."
 msgstr ""
 
-#: schedmgr-client.py:627
+#: schedmgr_client.py:627
 msgid "The policy manager returned an invalid strategy list."
 msgstr ""
 
-#: schedmgr-client.py:324 schedmgr-client.py:846
+#: schedmgr_client.py:324 schedmgr_client.py:846
 msgid "The policy manager service is not connected."
 msgstr ""
 
@@ -434,15 +438,15 @@ msgstr ""
 msgid "The system is using the default policy. Start the service to choose again."
 msgstr ""
 
-#: schedmgr-client.py:93
+#: schedmgr_client.py:93
 msgid "This action was not authorized."
 msgstr ""
 
-#: schedmgr-client.py:87
+#: schedmgr_client.py:87
 msgid "This feature is not available on this system."
 msgstr ""
 
-#: schedmgr-client.py:80
+#: schedmgr_client.py:80
 msgid "This operation is not supported on this domain (parameters only apply to the CPU scheduler)."
 msgstr ""
 

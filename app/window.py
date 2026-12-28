@@ -225,7 +225,7 @@ class SchedMgrWindow(Adw.ApplicationWindow):
     # ------------------------------------------------------------------
     def _build_sidebar_page(self):
         header = Adw.HeaderBar()
-        title = _("Kleinia Sched Manager")
+        title = _("Sched Manager")
         header.set_title_widget(Adw.WindowTitle(title=title))
 
         menu_button = Gtk.MenuButton(icon_name="open-menu-symbolic",
@@ -241,7 +241,7 @@ class SchedMgrWindow(Adw.ApplicationWindow):
         box.append(header)
         box.append(self._sidebar)
 
-        page = Adw.NavigationPage(title=_("Kleinia Sched Manager"))
+        page = Adw.NavigationPage(title=_("Sched Manager"))
         page.set_child(box)
         self._split.set_sidebar(page)
 

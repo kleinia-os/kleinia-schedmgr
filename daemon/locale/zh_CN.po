@@ -53,6 +53,10 @@ msgstr "预算公平队列调度器"
 msgid "Bulk scans do not push the data you use out of the way. The scanning threads have to be registered first."
 msgstr "批量扫描不会挤走常用数据。需要先登记扫描线程。"
 
+#: schedmgr-core.c:1091
+msgid "CPU"
+msgstr "CPU"
+
 #: dbus-server.c:444
 msgid "CPU scheduler"
 msgstr "CPU 调度器"
@@ -84,6 +88,10 @@ msgstr "延迟评分"
 #: strategies.ini:29 strategies.ini:35 strategies.ini:41 strategies.ini:47 strategies.ini:53 strategies.ini:59 strategies.ini:65 strategies.ini:70
 msgid "Desktop"
 msgstr "桌面"
+
+#: schedmgr-core.c:1093
+msgid "Disk"
+msgstr "磁盘"
 
 #: strategies.ini:62
 msgid "EEVDF port"
@@ -256,6 +264,10 @@ msgstr "不想调参数"
 #: strategies.ini:208
 msgid "Nothing is reordered, so the cost is the lowest."
 msgstr "不重新排序，开销最小。"
+
+#: schedmgr-core.c:1092
+msgid "Page Cache"
+msgstr "页缓存"
 
 #: dbus-server.c:450
 msgid "Page cache policy"
