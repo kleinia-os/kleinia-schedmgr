@@ -2,8 +2,9 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 The Kleinia Authors
 # kleinia-schedmgr — io.kleinia.SchedMgr（Kleinia Sched Manager）启动脚本
-# 用法：kleinia-schedmgr [--session] [--selftest N]
+# 用法：kleinia-schedmgr [--session] [--page KIND]
 #   KLEINIA_SCHEDMGR_BUS=session 环境变量等效于 --session（默认 system 总线）
+#   --page KIND 就绪后直接打开 cpu / cache / io 之一的资源页
 # 源码树内按脚本自身路径定位 main.py；安装态（脚本位于 /usr/bin）回落到
 # /usr/share/kleinia-schedmgr/main.py（安装布局为 <prefix>/share/kleinia-schedmgr/main.py）。
 set -e

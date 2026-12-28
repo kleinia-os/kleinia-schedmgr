@@ -13,41 +13,42 @@ msgstr ""
 "Plural-Forms: nplurals=1; plural=0;\n"
 "X-Generator: locale/gen-translations.py\n"
 
-#: window.py:649
-msgid "%d block devices · %d using scx_io"
-msgstr "%d 个块设备 · %d 个使用 scx_io"
+#: kleinia_ui/format.py:50
+msgid "%b %-d"
+msgstr "%-m月%-d日"
 
-#: window.py:178
-msgid "%s is not on the %s bus.\n\nStart kleinia-schedmgrd.service, then reopen this window."
-msgstr "%s 未在 %s 总线上。\n\n请启动 kleinia-schedmgrd.service，然后重新打开本窗口。"
+#: kleinia_ui/format.py:55
+msgid "%d resource class switched policy"
+msgid_plural "%d resource classes switched policy"
+msgstr[0] ""
 
-#: window.py:488
-msgid "%s switched to %s"
-msgstr "%s 已切换到 %s"
+#: pages/overview.py:64 pages/overview.py:67
+msgid "%s details"
+msgstr "%s详情"
 
-#: pages.py:610
-msgid "%s · Current: %s"
-msgstr "%s · 当前: %s"
+#: window.py:441
+msgid "%s switched to “%s”"
+msgstr "%s 已换成“%s”"
+
+#: present.py:97
+msgid "%s use the system default."
+msgstr "%s使用系统默认。"
+
+#: window.py:403
+msgid "%s · Updated at %s"
+msgstr "%s · 更新于 %s"
+
+#: present.py:97
+msgid ", "
+msgstr "、"
 
 #: diagrams.py:554
 msgid "A woken task keeps the score of its waker"
 msgstr "被唤醒的任务接着用唤醒者的评分"
 
-#: pages.py:414
-msgid "Advanced Parameters"
-msgstr "高级参数"
-
-#: window.py:446
-msgid "All %d block devices will be restored to their respective default IO schedulers. Continue?"
-msgstr "将把 %d 个块设备全部恢复为各自的默认 IO 调度器。确定继续吗？"
-
-#: window.py:421
-msgid "All %d block devices will be switched to the scx_io IO scheduler; brief IO hiccups may occur during the switch. Continue?"
-msgstr "将把 %d 个块设备的 IO 调度器全部切换为 scx_io，切换期间可能出现短暂的 IO 抖动。确定继续吗？"
-
-#: pages.py:794
-msgid "All Devices"
-msgstr "全部设备"
+#: window.py:236
+msgid "About Sched Manager"
+msgstr "关于调度管理器"
 
 #: diagrams.py:548
 msgid "An idle core is filled at once"
@@ -69,34 +70,6 @@ msgstr "应用 B"
 msgid "App C"
 msgstr "应用 C"
 
-#: pages.py:423 pages.py:583 pages.py:667
-msgid "Apply"
-msgstr "应用"
-
-#: pages.py:795 window.py:678
-msgid "Apply one operation to all block devices"
-msgstr "对全部块设备应用同一操作"
-
-#: pages.py:446
-msgid "Apply the selected policy, or restart / stop / restore the default"
-msgstr "应用选中策略，或重启 / 停止 / 恢复默认"
-
-#: pages.py:743
-msgid "Backend"
-msgstr "后端"
-
-#: pages.py:793
-msgid "Batch Operations"
-msgstr "批量操作"
-
-#: window.py:470
-msgid "Batch operation partially failed (%d/%d devices)"
-msgstr "批量操作部分失败（%d/%d 个设备）"
-
-#: pages.py:783
-msgid "Block Devices"
-msgstr "块设备"
-
 #: diagrams.py:534
 msgid "Blue is the system agent, which gets more time"
 msgstr "蓝色是系统智能体，分到的时间更多"
@@ -105,13 +78,21 @@ msgstr "蓝色是系统智能体，分到的时间更多"
 msgid "Bulk scan"
 msgstr "批量扫描"
 
-#: pages.py:755 window.py:72
-msgid "CPU Scheduler"
-msgstr "CPU 调度器"
+#: pages/overview.py:119
+msgid "Change"
+msgstr "更换"
 
-#: window.py:246
-msgid "Cancel"
-msgstr "取消"
+#: pages/overview.py:121
+msgid "Change %s policy"
+msgstr "更换%s策略"
+
+#: present.py:92
+msgid "Choose a policy to change how the system allocates resources."
+msgstr "选一种策略，改变系统分配资源的方式。"
+
+#: window.py:304
+msgid "Choose how the system allocates CPU, cache and disks."
+msgstr "选择系统分配 CPU、缓存和磁盘的方式。"
 
 #: diagrams.py:549
 msgid "Compares two core groups and picks the idler one"
@@ -121,43 +102,39 @@ msgstr "比较两组核心，放到较闲的一组"
 msgid "Concurrency limit"
 msgstr "同时处理上限"
 
+#: window.py:503
+msgid "Copied"
+msgstr "已复制"
+
+#: window.py:492
+msgid "Copy Log"
+msgstr "复制日志"
+
 #: diagrams.py:550
 msgid "Cores are grouped into zones and balanced when busy"
 msgstr "核心分成几区，忙时跨区平衡"
+
+#: window.py:455
+msgid "Couldn't switch to “%s”, restored “%s”"
+msgstr "没能换成“%s”，已恢复“%s”"
 
 #: diagrams.py:542
 msgid "Counts which neighbouring requests can be merged"
 msgstr "统计哪些相邻请求可以合并"
 
-#: pages.py:611
-msgid "Current: %s"
-msgstr "当前: %s"
-
-#: pages.py:666 pages.py:715
-msgid "Current: %s · global eBPF policy"
-msgstr "当前: %s · 全局 eBPF 策略"
-
-#: pages.py:350
-msgid "Default Policy"
-msgstr "默认策略"
-
-#: pages.py:618
-msgid "Default: %s"
-msgstr "默认: %s"
-
-#: pages.py:582
-msgid "Default: —"
-msgstr "默认: —"
+#: window.py:458
+msgid "Details"
+msgstr "详情"
 
 #: widgets/diagram.py:68
 msgid "Diagram: %s"
 msgstr "示意图：%s"
 
-#: pages.py:777
-msgid "Disk IO"
-msgstr "磁盘 IO"
+#: window.py:412 window.py:385
+msgid "Disconnected"
+msgstr "已断开"
 
-#: window.py:170
+#: window.py:152 window.py:153
 msgid "Dismiss"
 msgstr "知道了"
 
@@ -181,6 +158,10 @@ msgstr "给每份数据估值，移出最低的"
 msgid "Every task gets a short turn in rotation"
 msgstr "每个任务轮流得到一小段时间"
 
+#: present.py:84
+msgid "Everything uses the system default"
+msgstr "全部使用系统默认"
+
 #: diagrams.py:555
 msgid "Eviction starts from the oldest generation"
 msgstr "从最老的一代开始移出"
@@ -188,10 +169,6 @@ msgstr "从最老的一代开始移出"
 #: diagrams.py:282
 msgid "Expiring soon"
 msgstr "快到期"
-
-#: window.py:580
-msgid "Failed to apply policy “%s”: %s"
-msgstr "策略 “%s” 应用失败：%s"
 
 #: schedmgr-client.py:280
 msgid "Failed to connect to the %s bus: %s"
@@ -213,21 +190,9 @@ msgstr "无法列出 %s 的策略：%s"
 msgid "Failed to read the block device list: %s"
 msgstr "无法读取块设备列表：%s"
 
-#: pages.py:656 window.py:74
-msgid "Global IO Policy"
-msgstr "全局 IO 策略"
-
 #: diagrams.py:490
 msgid "Idle"
 msgstr "空闲"
-
-#: pages.py:745
-msgid "Interface Version"
-msgstr "接口版本"
-
-#: window.py:329
-msgid "Invalid parameters: %s"
-msgstr "参数无效：%s"
 
 #: diagrams.py:457
 msgid "Just read"
@@ -241,15 +206,7 @@ msgstr "刚用过"
 msgid "Kept long"
 msgstr "长期保留"
 
-#: pages.py:744
-msgid "Kernel Version"
-msgstr "内核版本"
-
-#: pages.py:557
-msgid "Kernel default — no strategy loaded"
-msgstr "内核默认（不加载策略）"
-
-#: window.py:104
+#: window.py:228 window.py:57 window.py:244 window.py:302
 msgid "Kleinia Sched Manager"
 msgstr "Kleinia 调度管理器"
 
@@ -257,9 +214,17 @@ msgstr "Kleinia 调度管理器"
 msgid "Large writes"
 msgstr "大块写入"
 
+#: kleinia_ui/state_view.py:48
+msgid "Loading…"
+msgstr "正在加载…"
+
 #: diagrams.py:240 diagrams.py:265
 msgid "Long unused"
 msgstr "很久没用"
+
+#: window.py:232 window.py:234
+msgid "Main Menu"
+msgstr "主菜单"
 
 #: diagrams.py:536
 msgid "New data is watched first and kept long once reused"
@@ -269,21 +234,9 @@ msgstr "新数据先观察，再用到才长期保留"
 msgid "Newest"
 msgstr "最新"
 
-#: window.py:652
-msgid "No block devices found"
-msgstr "未发现块设备"
-
-#: pages.py:393 pages.py:619
-msgid "No default configured"
-msgstr "未配置默认"
-
 #: schedmgr-client.py:85
 msgid "No default strategy is configured."
 msgstr "未配置默认策略。"
-
-#: window.py:433 window.py:676
-msgid "No device has a default scheduler configured"
-msgstr "没有任何设备配置了默认调度器"
 
 #: diagrams.py:564
 msgid "No request is accepted"
@@ -301,22 +254,6 @@ msgstr "守护进程上无此方法 — 客户端/服务端版本不匹配？"
 msgid "No such strategy on this domain."
 msgstr "该域上没有此策略。"
 
-#: pages.py:605
-msgid "None"
-msgstr "无"
-
-#: pages.py:184
-msgid "None (EEVDF · kernel default)"
-msgstr "无 · EEVDF（内核默认调度类）"
-
-#: pages.py:188
-msgid "None (kernel default)"
-msgstr "无（内核默认）"
-
-#: pages.py:186
-msgid "None (no global eBPF policy)"
-msgstr "无（未运行全局 eBPF 策略）"
-
 #: diagrams.py:490
 msgid "Normal"
 msgstr "普通"
@@ -325,25 +262,17 @@ msgstr "普通"
 msgid "Normal use"
 msgstr "平时使用"
 
-#: pages.py:372 pages.py:702
-msgid "Not supported on this system"
-msgstr "当前系统不支持该功能"
-
 #: diagrams.py:429
 msgid "Oldest"
 msgstr "最老"
 
-#: pages.py:403
-msgid "Operations"
-msgstr "操作"
+#: present.py:77
+msgid "Other policies"
+msgstr "其他策略"
 
-#: pages.py:766
-msgid "Page Cache"
-msgstr "页缓存"
-
-#: window.py:73
-msgid "Page Cache Policy"
-msgstr "页缓存策略"
+#: window.py:94 window.py:251 window.py:96
+msgid "Overview"
+msgstr "概览"
 
 #: diagrams.py:557
 msgid "Pages read by a scan are evicted first"
@@ -352,14 +281,6 @@ msgstr "扫描读入的数据先移出"
 #: diagrams.py:539
 msgid "Pages unused for the longest time leave first"
 msgstr "很久没用的先移出"
-
-#: pages.py:418
-msgid "Parameters"
-msgstr "参数"
-
-#: pages.py:388
-msgid "Params: %s"
-msgstr "参数: %s"
 
 #: diagrams.py:458
 msgid "Read earliest"
@@ -377,6 +298,10 @@ msgstr "读取和小请求走快道"
 msgid "Realtime"
 msgstr "实时"
 
+#: window.py:398
+msgid "Reconnecting…"
+msgstr "正在重新连接…"
+
 #: diagrams.py:541
 msgid "Requests are handled in arrival order"
 msgstr "先到先处理"
@@ -385,109 +310,53 @@ msgstr "先到先处理"
 msgid "Requests that expire soonest are handled first"
 msgstr "快到期的请求先处理"
 
-#: pages.py:427
-msgid "Restart"
-msgstr "重启"
-
-#: window.py:492
-msgid "Restarted the current policy"
-msgstr "已重启当前策略"
-
-#: pages.py:801 window.py:445
-msgid "Restore All Defaults"
-msgstr "全部恢复默认"
-
-#: pages.py:436 window.py:448
-msgid "Restore Defaults"
-msgstr "恢复默认"
-
-#: window.py:442
-msgid "Restored all %d devices to their defaults"
-msgstr "已将 %d 个设备全部恢复默认"
-
-#: window.py:494
-msgid "Restored the default policy"
-msgstr "已恢复默认策略"
-
-#: pages.py:445
-msgid "Run"
-msgstr "执行"
-
-#: pages.py:382
-msgid "Running"
-msgstr "运行中"
+#: window.py:412 window.py:385
+msgid "Retry"
+msgstr "重试"
 
 #: diagrams.py:556
 msgid "Samples pages and evicts the least used"
 msgstr "抽出一些，移出用得最少的"
 
-#: pages.py:582
-msgid "Scheduler"
-msgstr "调度器"
-
-#: pages.py:406
-msgid "Select a policy, then click Apply"
-msgstr "选择策略后点击「应用」"
-
-#: pages.py:742
-msgid "Service Info"
-msgstr "服务信息"
-
-#: window.py:176
-msgid "Service Not Running"
-msgstr "服务未运行"
-
-#: pages.py:364
-msgid "Service not connected"
-msgstr "未连接服务"
-
-#: window.py:88
-msgid "Simulation Mode — all operations only affect demo data; the real system is not modified"
-msgstr "模拟模式 — 所有操作仅影响演示数据，不会修改真实系统"
+#: window.py:363 window.py:377
+msgid "Scheduler service started"
+msgstr "调度服务已启动"
 
 #: diagrams.py:559
 msgid "Small requests go first, large ones still get a turn"
 msgstr "小请求先走，大请求也不会一直等"
 
-#: pages.py:415
-msgid "Space-separated command line arguments, e.g. -v -b 10"
-msgstr "空格分隔的命令行参数，如 -v -b 10"
+#: pages/overview.py:228
+msgid "Start Service"
+msgstr "启动服务"
 
-#: pages.py:782 pages.py:338
-msgid "Status"
-msgstr "状态"
+#: window.py:462 window.py:466
+msgid "Switch Failed"
+msgstr "切换失败"
 
-#: pages.py:432 pages.py:671 window.py:355 window.py:402 window.py:335 window.py:388
-msgid "Stop"
-msgstr "停止"
+#: kleinia_ui/format.py:50
+msgid "Switched on %s"
+msgstr "%s 换上"
 
-#: window.py:354 window.py:400 window.py:335 window.py:388
-msgid "Stop Policy"
-msgstr "停止策略"
+#: kleinia_ui/format.py:45
+msgid "Switched on just now"
+msgstr "刚刚换上"
 
-#: pages.py:386 window.py:490
-msgid "Stopped"
-msgstr "已停止"
+#: kleinia_ui/format.py:47
+msgid "Switched on today at %s"
+msgstr "今天 %s 换上"
 
-#: window.py:424
-msgid "Switch All"
-msgstr "全部切换"
+#: kleinia_ui/format.py:49
+msgid "Switched on yesterday at %s"
+msgstr "昨天 %s 换上"
 
-#: pages.py:797 window.py:420
-msgid "Switch All to scx_io"
-msgstr "全部切换到 scx_io"
+#: pages/overview.py:100
+msgid "Switching…"
+msgstr "正在切换…"
 
-#: pages.py:405 pages.py:665
-msgid "Switch Strategy"
-msgstr "切换策略"
-
-#: window.py:417
-msgid "Switched all %d devices to scx_io"
-msgstr "已将 %d 个设备全部切换到 scx_io"
-
-#: window.py:485
-msgid "Switched to %s"
-msgstr "已切换到 %s"
+#: present.py:55
+msgid "System default"
+msgstr "系统默认"
 
 #: diagrams.py:544
 msgid "Tasks most sensitive to latency go first"
@@ -509,6 +378,10 @@ msgstr "提前让出 CPU 的任务先运行"
 msgid "That device is no longer present."
 msgstr "该设备已不存在。"
 
+#: window.py:305
+msgid "The Kleinia Authors"
+msgstr "Kleinia 作者"
+
 #: diagrams.py:558
 msgid "The earliest read page leaves first, whatever its use"
 msgstr "最早读入的先移出，不看用过几次"
@@ -524,6 +397,10 @@ msgstr "连续运行越久，级别越低"
 #: diagrams.py:537
 msgid "The most recently used pages leave first"
 msgstr "刚用过的先移出，适合循环读取"
+
+#: window.py:476
+msgid "The new policy didn't start, so the system restored the previous one."
+msgstr "新策略没有启动成功，系统已经恢复原来的策略。"
 
 #: schedmgr-client.py:115
 msgid "The operation timed out — the daemon may still complete it in the background."
@@ -549,6 +426,14 @@ msgstr "策略管理服务返回了无效的策略列表。"
 msgid "The policy manager service is not connected."
 msgstr "策略管理服务未连接。"
 
+#: pages/overview.py:225
+msgid "The scheduler service isn't running"
+msgstr "调度服务没有运行"
+
+#: pages/overview.py:226
+msgid "The system is using the default policy. Start the service to choose again."
+msgstr "系统正在使用默认策略。启动服务后可以重新选择。"
+
 #: schedmgr-client.py:93
 msgid "This action was not authorized."
 msgstr "此操作未获授权。"
@@ -561,21 +446,9 @@ msgstr "该功能在当前系统上不可用。"
 msgid "This operation is not supported on this domain (parameters only apply to the CPU scheduler)."
 msgstr "该域不支持此操作（参数仅适用于 CPU 调度器）。"
 
-#: window.py:84
-msgid "This will stop the global eBPF IO policy loader. Devices already switched to the scx_io elevator stay on it. Stop it?"
-msgstr "将停止全局 eBPF IO 策略加载器；已切换到 scx_io elevator 的设备不会自动回退。确定要停止吗？"
-
-#: window.py:81
-msgid "This will stop the page cache policy and return to the kernel's default behavior. Stop it?"
-msgstr "将停止页缓存策略，回到内核默认的换出行为。确定要停止吗？"
-
-#: window.py:347
-msgid "This will stop the policy running on %s and return to the default state. Stop it?"
-msgstr "将停止 %s 上正在运行的策略并回到默认状态。确定要停止吗？"
-
-#: window.py:78
-msgid "This will stop the running sched_ext policy on the CPU scheduler and fall back to EEVDF, the kernel's default scheduling class. Stop it?"
-msgstr "将停止 CPU 调度器上正在运行的 sched_ext 策略，回到内核默认调度类 EEVDF。确定要停止吗？"
+#: present.py:72
+msgid "This policy has no description."
+msgstr "这个策略没有附带说明。"
 
 #: diagrams.py:561
 msgid "Three classes first, then deadline and position"
@@ -585,9 +458,13 @@ msgstr "先分三级，再按期限和位置处理"
 msgid "Time left"
 msgstr "还有时间"
 
-#: pages.py:341 pages.py:659
-msgid "Unavailable"
-msgstr "不可用"
+#: present.py:96
+msgid "Turn any of them off to go back to the system default."
+msgstr "停用任意一种，就会恢复系统默认。"
+
+#: window.py:443
+msgid "Undo"
+msgstr "撤销"
 
 #: diagrams.py:235
 msgid "Used once, evicted"

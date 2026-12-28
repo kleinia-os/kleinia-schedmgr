@@ -2,719 +2,502 @@
 # -*- coding: utf-8 -*-
 # SPDX-License-Identifier: Apache-2.0
 # Copyright (c) 2026 The Kleinia Authors
-"""window.py — io.kleinia.SchedMgr 主窗口（Adw.PreferencesWindow）。
+"""window.py — io.kleinia.SchedMgr 主窗口。
 
-要点：
-  * 三页：CPU 调度器 / 页缓存 / 磁盘 IO，页面用 PreferencesWindow.add()
-    —— PreferencesWindow 只有 add() 这一加页方法（add_paged 属于
-    AdwPreferencesDialog，1.5+ 才有，PreferencesWindow 上并不存在）。
-  * 顶部两条横幅：常驻 sim 模式横幅（Backend=="sim"，不可关闭）+ 错误横幅
-    （可关闭、8 秒后自动收起）；PreferencesWindow 无 banner 槽位，这里用
-    AdwWindow.get_content()/set_content() 把内部内容保守地移入
-    Gtk.Box{sim_banner, error_banner, Stack{原内容, StatusPage}}；失败则回退仅 Toast。
-  * daemon 不在总线：Stack 切到 AdwStatusPage “服务未运行”。
-  * 所有刷新由 SchedMgrClient 的 GObject 信号驱动（禁止轮询），含别处变更跟随。
-  * 操作成功 → AdwToast（客户端的 "action-done" 信号）；
-    失败 → 仅错误横幅（带 daemon 的原因，不重复弹 Toast）；
-  * busy 防连点：方法调用期间相关面板按钮（与组合框）insensitive，
-    完成/出错/超时即恢复。
+结构：``Adw.ApplicationWindow → AdwToastOverlay →
+AdwNavigationSplitView``。
 
-文案与样式：
-  * 文案英文源串 + gettext（i18n._）；zh_CN 翻译在 locale/ 下编译为 .mo。
-  * 深色模式跟随系统：不调用 StyleManager.set_color_scheme；横幅一律用
-    Adw.Banner 默认样式——它没有官方 warning/error 样式类，任何自绘底色
-    都无法保证深浅色主题下都正确，配色全部交给 libadwaita。
-  * 窗口图标：set_icon_name 前经 pages.window_icon_name() 做 has_icon 校验，
-    缺失则不设置并 log（避免 GTK 渲染红色 image-missing 占位）；同时把
-    <app>/icons 加入图标主题搜索路径（源码运行的零安装兜底）。
+  * 侧栏是 ``AdwNavigationPage``：``AdwHeaderBar``（应用名 + 主菜单）+
+    ``AdwSidebar``。侧栏只有两项来源：概览，以及客户端报告的每个域
+    （副标题是当前策略显示名，未运行写“系统默认”）。窗口宽度不超过
+    720sp 时折叠，内容页头栏自动出现回到侧栏的按钮。
+  * 内容是 ``AdwNavigationView``，根页是概览，资源页按需
+    ``page_for()`` 创建并缓存、push/pop。
+
+每个页面都由 :meth:`SchedMgrWindow.make_page` 组装成
+``Box[AdwHeaderBar][连接横幅][失败横幅][页面内容]``；两条横幅都绑定到
+窗口持有的 :class:`kleinia_ui.connection.BannerState`，翻页时状态不丢。
+
+连接状态：客户端连接中时页面显示加载态；从未连上就断开时概览给出
+“调度服务没有运行”和“启动服务”；连上后断开时显示“正在重新连接…”，
+8 秒后仍未恢复则改成“已断开”加“重试”，期间旧数据灰显。
+
+窗口对外的接口供资源页使用：``client``、``show_toast()``、
+``connection_banner`` / ``failure_banner``、``make_page()``、
+``navigate_to()`` / ``navigate_overview()``、``page_for()``、
+``apply_policy()``。``page_for()`` 从 ``pages.resource.build_content()``
+取页面主体，资源页只需实现该函数并自行监听客户端信号。
 """
-
-import os
-import shlex
-import importlib.util
-import sys
 
 import gi
 
-try:
-    gi.require_version("Adw", "1.0")
-except ValueError:  # 新 typelib 注册的 Adw 版本号可能是 "1" 而不是 "1.0"，两种都试
-    gi.require_version("Adw", "1")
+gi.require_version("Adw", "1")
 gi.require_version("Gtk", "4.0")
-from gi.repository import Gtk, Adw, GLib  # noqa: E402
 
-_HERE = os.path.dirname(os.path.abspath(__file__))
-if _HERE not in sys.path:
-    sys.path.insert(0, _HERE)
+from gi.repository import Adw, Gio, GLib, GObject, Gtk  # noqa: E402
+
 from i18n import _  # noqa: E402
 
-import pages  # noqa: E402
+import kleinia_ui.connection  # noqa: E402
+import present  # noqa: E402
+import schedmgr_client  # noqa: E402
+from kleinia_ui.connection import BannerState  # noqa: E402
+from pages import overview  # noqa: E402
+
+APP_ID = "io.kleinia.SchedMgr"
+
+RECONNECT_TIMEOUT_SECONDS = 8
 
 
-def _load_schedmgr_client():
-    """装载 schedmgr-client.py：文件名含连字符无法直接 import，
-    用 importlib 按路径装载并缓存进 sys.modules（重复调用复用同一模块）。"""
-    if "schedmgr_client" in sys.modules:
-        return sys.modules["schedmgr_client"]
-    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "schedmgr-client.py")
-    spec = importlib.util.spec_from_file_location("schedmgr_client", path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    sys.modules["schedmgr_client"] = module
-    return module
+class SchedMgrWindow(Adw.ApplicationWindow):
+    __gtype_name__ = "SchedMgrWindow"
 
-
-_schedmgr_client = _load_schedmgr_client()
-SchedMgrClient = _schedmgr_client.SchedMgrClient
-BUS_NAME = _schedmgr_client.BUS_NAME
-
-# 域的人读名称（确认对话框 / Toast 文案）
-DOMAIN_LABELS = {"cpu": _("CPU Scheduler"),
-                 "cache": _("Page Cache Policy"),
-                 "io": _("Global IO Policy")}
-
-STOP_CONFIRM_BODY = {
-    # 内核默认调度类为 EEVDF（Linux 6.6 起，无 CFS）
-    "cpu": _("This will stop the running sched_ext policy on the CPU "
-             "scheduler and fall back to EEVDF, the kernel's default "
-             "scheduling class. Stop it?"),
-    "cache": _("This will stop the page cache policy and return to the "
-               "kernel's default behavior. Stop it?"),
-    # 停全局 iox 加载器；设备 scx_io elevator 不自动回退
-    "io": _("This will stop the global eBPF IO policy loader. Devices "
-            "already switched to the scx_io elevator stay on it. Stop it?"),
-}
-
-SIM_BANNER_TEXT = _("Simulation Mode — all operations only affect demo "
-                    "data; the real system is not modified")
-
-# 错误横幅自动收起的延时：横幅保留失败原因供阅读，但不要求手动关闭
-ERROR_BANNER_HIDE_MS = 8000
-
-
-def _kind_of(target):
-    return target if target in ("cpu", "cache", "io") else "device"
-
-
-class SchedMgrWindow(Adw.PreferencesWindow):
     def __init__(self, app, bus_type):
         super().__init__(application=app)
-        self._app = app
-        self._bus_type = bus_type
         self.set_title(_("Kleinia Sched Manager"))
-        self.set_default_size(720, 640)
+        self.set_default_size(1000, 700)
 
-        # ---- 窗口图标：先把 <app>/icons 加入图标主题搜索路径（零安装兜底），
-        #      再 has_icon 校验——缺失时不设置（避免红色 image-missing 占位）。
-        icon_name = pages.window_icon_name()
-        if icon_name is not None:
-            self.set_icon_name(icon_name)
+        self.client = schedmgr_client.SchedMgrClient(bus_type)
+        self.connection_banner = BannerState()
+        self.failure_banner = BannerState()
 
-        self._device_groups = {}   # object path -> pages.DevicePanel
-        self._banner = None        # 错误横幅（可关闭，自动收起）
-        self._banner_hide_id = 0
-        self._sim_banner = None    # sim 常驻横幅
-        self._stack = None
-        self._status_page = None
-        self._pending = {}         # target -> 未完成调用计数（busy 防连点）
-        self._batch = None         # 批量操作进度 {total, done, failed, msg}
-        self.toast_log = []        # 测试钩子：弹过的 Toast 文案
-        self._last_dialog = None   # 测试钩子：最近一个确认对话框
+        self._failure_reason = ""
+        self._pages = {}
+        self._page_content = {}
+        self._sidebar_domains = []
+        self._actions = {}
+        self._starting = False
+        self._initial_kind = None
+        self._reconnect_timeout = 0
+        self._mapped = False
 
-        # ---- 客户端（先建，UI 信号稍后连接）----
-        self.client = SchedMgrClient(bus_type)
+        self._toasts = Adw.ToastOverlay()
+        self.set_content(self._toasts)
 
-        # ---- 页面构建（每页内状态组 / 操作组 / 服务信息组的顺序由
-        # pages.make_cpu_page / make_cache_page / make_io_page 组装）----
-        self.add(pages.make_cpu_page(self, self.client))
-        self.add(pages.make_cache_page(self, self.client))
-        self.add(pages.make_io_page(self, self.client))
+        self._split = Adw.NavigationSplitView()
+        self._split.set_sidebar_width_fraction(0.22)
+        self._split.set_min_sidebar_width(220)
+        self._split.set_max_sidebar_width(280)
+        self._split.set_sidebar_width_unit(Adw.LengthUnit.PX)
+        breakpoint = Adw.Breakpoint.new(
+            Adw.BreakpointCondition.parse("max-width: 720sp"))
+        breakpoint.add_setter(self._split, "collapsed", True)
+        self.add_breakpoint(breakpoint)
 
-        # ---- 顶部横幅 / 离线 StatusPage 的保守挂载 ----
-        self._try_install_overlay()
+        self._sidebar = Adw.Sidebar()
+        self._sidebar.set_mode(Adw.SidebarMode.SIDEBAR)
+        self._sidebar.connect("activated", self._on_sidebar_activated)
+        self._build_sidebar_page()
 
-        # ---- 客户端信号 -> UI ----
-        client = self.client
-        client.connect("ready", self._on_ready)
-        client.connect("vanished", self._on_vanished)
-        client.connect("manager-changed", self._update_service_rows)
-        client.connect("domain-changed", self._on_domain_changed)
-        client.connect("device-changed", self._on_device_changed)
-        client.connect("devices-changed", self._sync_device_groups)
-        client.connect("strategy-failed", self._on_strategy_failed)
-        client.connect("action-error", self._on_action_error)
-        client.connect("action-done", self._on_action_done)
+        self._nav = Adw.NavigationView()
+        self._overview = overview.build(self)
+        self._root = self.make_page(_("Overview"), self._overview)
+        self._nav.add(self._root)
+        content_page = Adw.NavigationPage(title=_("Overview"))
+        content_page.set_child(self._nav)
+        self._split.set_content(content_page)
 
-        self._set_offline()
+        self._toasts.set_child(self._split)
+        self._install_window_actions()
+        self._install_shortcuts()
 
-    # ------------------------------------------------------------------
-    # 覆盖层：sim 常驻横幅 + 错误横幅 + daemon 不在时的 StatusPage
-    # ------------------------------------------------------------------
-    def _try_install_overlay(self):
-        """把 PreferencesWindow 的内部内容包进 Box{sim_banner, err_banner, Stack}。
+        self._nav.connect("notify::visible-page",
+                          self._on_visible_page_changed)
+        self.client.connect("ready", self._on_ready)
+        self.client.connect("connection-changed", self._on_connection_changed)
+        self.client.connect("domains-changed", self._on_domains_changed)
+        self.client.connect("domain-changed", self._on_domain_changed)
+        self.client.connect("strategy-failed", self._on_strategy_failed)
+        self.client.connect("action-done", self._on_action_done)
+        self.client.connect("action-error", self._on_action_error)
 
-        仅使用 AdwWindow.get_content/set_content（1.0 起）+ 普通容器 API；
-        任何异常都回退到“无横幅/无状态页，仅 Toast + 禁用”模式。
-        横幅一律用默认 Adw.Banner 样式（无自定义颜色，深浅色自动正确）。
-        """
-        try:
-            content = self.get_content()
-            if content is None:
-                raise RuntimeError("PreferencesWindow has no content widget")
+        self._rebuild_sidebar()
+        self._on_connection_changed(self.client, self.client.connection)
+        self.connect("map", self._on_map)
 
-            sim_banner = Adw.Banner()
-            sim_banner.set_title(SIM_BANNER_TEXT)
-            sim_banner.set_revealed(False)
+    def _on_map(self, _window):
+        if self._mapped:
+            return
+        self._mapped = True
+        GLib.idle_add(self._show_initial_page)
 
-            banner = Adw.Banner()
-            banner.set_button_label(_("Dismiss"))
-            banner.connect("button-clicked", self._on_banner_dismissed)
-            banner.set_revealed(False)
-
-            status_page = Adw.StatusPage(
-                icon_name=pages._icon(*pages.ICON_SERVICE_DOWN),
-                title=_("Service Not Running"),
-                description=(
-                    _("%s is not on the %s bus.\n\n"
-                      "Start kleinia-schedmgrd.service, then reopen this "
-                      "window.") % (BUS_NAME, self.client.bus_label)))
-
-            box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
-            box.append(sim_banner)
-            box.append(banner)
-            # 先换掉窗口内容（content 解挂，引用仍在本函数局部变量）
-            self.set_content(box)
-            # 再把解挂后的原内容与状态页装入 Stack（顺序保证 content 无父）
-            stack = Gtk.Stack(transition_type=Gtk.StackTransitionType.CROSSFADE)
-            stack.add_named(content, "prefs")
-            stack.add_named(status_page, "status")
-            stack.set_visible_child_name("prefs")
-            box.append(stack)
-
-            self._banner = banner
-            self._sim_banner = sim_banner
-            self._stack = stack
-            self._status_page = status_page
-        except Exception:
-            self._banner = None
-            self._sim_banner = None
-            self._stack = None
-            self._status_page = None
-
-    def _on_banner_dismissed(self, banner):
-        self._cancel_banner_autohide()
-        banner.set_revealed(False)
-
-    def _arm_banner_autohide(self):
-        self._cancel_banner_autohide()
-        self._banner_hide_id = GLib.timeout_add(ERROR_BANNER_HIDE_MS,
-                                                self._banner_autohide)
-
-    def _cancel_banner_autohide(self):
-        if self._banner_hide_id:
-            GLib.source_remove(self._banner_hide_id)
-            self._banner_hide_id = 0
-
-    def _banner_autohide(self):
-        self._banner_hide_id = 0
-        if self._banner is not None:
-            self._banner.set_revealed(False)
+    def _show_initial_page(self):
+        if self._split.get_collapsed():
+            self._split.set_show_content(True)
         return GLib.SOURCE_REMOVE
 
     # ------------------------------------------------------------------
-    # Toast / Banner / 确认对话框
+    # 页面组装（资源页也用这个）
     # ------------------------------------------------------------------
-    def _toast(self, text):
-        self.toast_log.append(text)  # 测试钩子
-        toast = Adw.Toast(title=text)
-        self.add_toast(toast)
+    def make_page(self, title, content):
+        """创建带页头与两条横幅的 ``AdwNavigationPage``。"""
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        header = Adw.HeaderBar()
+        header.set_title_widget(Adw.WindowTitle(title=title))
+        box.append(header)
 
-    def _show_error(self, text):
-        """错误提示走单一通道：顶部错误 AdwBanner（带 daemon 原因），
-        8 秒自动收起；横幅安装失败（保守回退模式）时用 Toast 兜底。
-        同一错误不再同时弹 Toast——双通道重复展示同一文案只会互相遮盖。"""
-        if self._banner is not None:
-            self._banner.set_title(text)
-            self._banner.set_revealed(True)
-            self._arm_banner_autohide()
+        connection_banner = Adw.Banner()
+        kleinia_ui.connection.bind_connection_banner(
+            connection_banner, self.connection_banner)
+        box.append(connection_banner)
+
+        failure_banner = Adw.Banner(hexpand=True)
+        kleinia_ui.connection.bind_failure_banner(
+            failure_banner, self.failure_banner)
+        failure_row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL)
+        failure_row.append(failure_banner)
+        dismiss = Gtk.Button(icon_name="window-close-symbolic",
+                             css_classes=["flat"],
+                             valign=Gtk.Align.CENTER,
+                             tooltip_text=_("Dismiss"))
+        dismiss.update_property([Gtk.AccessibleProperty.LABEL], [_("Dismiss")])
+        dismiss.connect("clicked", lambda _button: self.failure_banner.clear())
+        self.failure_banner.bind_property("visible", dismiss, "visible",
+                                          GObject.BindingFlags.SYNC_CREATE)
+        failure_row.append(dismiss)
+        box.append(failure_row)
+
+        content.set_vexpand(True)
+        box.append(content)
+
+        page = Adw.NavigationPage(title=title)
+        page.set_child(box)
+        self._page_content[page] = content
+        return page
+
+    def page_for(self, domain):
+        """按域取资源页（惰性创建并缓存）。"""
+        page = self._pages.get(domain.path)
+        if page is None:
+            from pages import resource
+            content = resource.build_content(self, domain)
+            page = self.make_page(domain.title, content)
+            self._pages[domain.path] = page
+        return page
+
+    # ------------------------------------------------------------------
+    # 导航
+    # ------------------------------------------------------------------
+    def navigate_to(self, path):
+        """按域对象路径或域类型打开资源页。"""
+        domain = self._find_domain(path)
+        if domain is None:
+            return
+        page = self.page_for(domain)
+        if self._nav.get_visible_page() is not page:
+            if self._page_in_stack(page):
+                self._nav.pop_to_page(page)
+            else:
+                self._nav.push(page)
+        if self._split.get_collapsed():
+            self._split.set_show_content(True)
+        self._sync_sidebar_selection()
+
+    def navigate_overview(self):
+        if self._nav.get_visible_page() is not self._root:
+            self._nav.pop_to_page(self._root)
+        if self._split.get_collapsed():
+            self._split.set_show_content(True)
+        self._sync_sidebar_selection()
+
+    def show_page(self, kind):
+        """``--page KIND``：客户端就绪后打开该类型的资源页。"""
+        if self.client.ever_connected:
+            self.navigate_to(kind)
         else:
-            self._toast(text)
+            self._initial_kind = kind
 
-    def _confirm(self, heading, body, accept_label, appearance, callback):
-        """变更确认对话框（Adw.MessageDialog，Adw 1.2 起可用，保守 API）。"""
-        dialog = Adw.MessageDialog(transient_for=self, heading=heading, body=body)
-        dialog.add_response("cancel", _("Cancel"))
-        dialog.add_response("ok", accept_label)
-        if appearance is not None:
-            dialog.set_response_appearance("ok", appearance)
-        dialog.set_default_response("cancel")
-        dialog.set_close_response("cancel")
-
-        def on_response(dlg, response):
-            self._last_dialog = None
-            dlg.destroy()
-            if response == "ok":
-                callback()
-
-        dialog.connect("response", on_response)
-        self._last_dialog = dialog
-        dialog.present()
-
-    # ------------------------------------------------------------------
-    # busy 防连点：调用期间按钮（与组合框）insensitive
-    # ------------------------------------------------------------------
-    def _busy_add(self, target):
-        self._pending[target] = self._pending.get(target, 0) + 1
-        self._apply_busy(target)
-
-    def _busy_release_target(self, target):
-        count = self._pending.get(target, 0) - 1
-        if count > 0:
-            self._pending[target] = count
-        else:
-            self._pending.pop(target, None)
-        self._apply_busy(target)
-
-    @staticmethod
-    def _target_of_context(context):
-        """context 形如 apply:<target>:<name> / stop:<target> / devapply:<path>:<name>
-        / batch-io:<path>；返回 busyness 归属的 target（域键或对象路径）。"""
-        if not context:
-            return None
-        parts = context.split(":")
-        op = parts[0]
-        if op in ("apply", "stop", "restart", "restore",
-                  "devapply", "batch-io") and len(parts) >= 2:
-            return parts[1]
+    def _find_domain(self, key):
+        for domain in self.client.domains:
+            if domain.path == key or domain.kind == key:
+                return domain
         return None
 
-    def _apply_busy(self, target):
-        if target is None:
-            return
-        busy = self._pending.get(target, 0) > 0
-        if target in ("cpu", "cache"):
-            panel = {"cpu": getattr(self, "cpu_panel", None),
-                     "cache": getattr(self, "cache_panel", None)}[target]
-            if panel is not None:
-                panel.set_busy(busy)
-        elif target == "io":
-            panel = getattr(self, "io_global_panel", None)
-            if panel is not None:
-                panel.set_busy(busy)
-        elif target == "batch":
-            self._update_batch_sensitivity()
-        else:  # 设备对象路径
-            panel = self._device_groups.get(target)
-            if panel is not None:
-                panel.set_busy(busy)
+    def _page_in_stack(self, page):
+        stack = self._nav.get_navigation_stack()
+        for index in range(stack.get_n_items()):
+            if stack.get_item(index) is page:
+                return True
+        return False
 
     # ------------------------------------------------------------------
-    # 面板动作（应用 / 重启 / 停止 / 恢复默认 / 设备应用 / 批量）
-    # 应用（非 none）/ 重启 / 恢复默认直接执行 + Toast；停止与运行中的
-    # none 应用需确认；批量一律确认。
+    # 侧栏
     # ------------------------------------------------------------------
-    def panel_apply(self, panel):
-        domain = panel.domain
-        name = panel.ops.combo.selected_name()
-        if name is None:
-            return
-        params = None
-        if panel.domain == "cpu" and name != "none":
-            # none = 回到内核默认，不接受参数（daemon 会拒绝 none+参数组合）
-            text = panel.params_text()
-            if text:
-                try:
-                    params = shlex.split(text)
-                except ValueError as err:
-                    self._show_error(_("Invalid parameters: %s") % err)
-                    return
-        if name == "none" and panel.ops.is_running():
-            # 选 none = 卸载运行中的策略回到内核默认，与 Stop 同一破坏性，
-            # 走同一确认，避免绕过“停止需确认”直接把策略停掉
-            self._confirm(
-                _("Stop Policy"), self._stop_body(domain), _("Stop"),
-                Adw.ResponseAppearance.DESTRUCTIVE,
-                lambda: (self._busy_add(domain),
-                         self.client.apply(domain, "none", None,
-                                           context="apply:%s:none" % domain)))
-            return
-        self._busy_add(domain)
-        self.client.apply(domain, name, params,
-                          context="apply:%s:%s" % (domain, name))
+    def _build_sidebar_page(self):
+        header = Adw.HeaderBar()
+        title = _("Kleinia Sched Manager")
+        header.set_title_widget(Adw.WindowTitle(title=title))
 
-    def _stop_body(self, domain):
-        return STOP_CONFIRM_BODY.get(
-            domain, _("This will stop the policy running on %s and "
-                      "return to the default state. Stop it?")
-            % DOMAIN_LABELS.get(domain, domain))
+        menu_button = Gtk.MenuButton(icon_name="open-menu-symbolic",
+                                     tooltip_text=_("Main Menu"))
+        menu_button.update_property([Gtk.AccessibleProperty.LABEL],
+                                    [_("Main Menu")])
+        menu = Gio.Menu()
+        menu.append(_("About Sched Manager"), "win.about")
+        menu_button.set_menu_model(menu)
+        header.pack_end(menu_button)
 
-    def panel_stop(self, panel):
-        domain = panel.domain
-        self._confirm(
-            _("Stop Policy"), self._stop_body(domain),
-            _("Stop"), Adw.ResponseAppearance.DESTRUCTIVE,
-            lambda: (self._busy_add(domain),
-                     self.client.stop(domain, context="stop:%s" % domain)))
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        box.append(header)
+        box.append(self._sidebar)
 
-    def panel_restart(self, panel):
-        domain = panel.domain
-        self._busy_add(domain)
-        self.client.restart(domain, context="restart:%s" % domain)
+        page = Adw.NavigationPage(title=_("Kleinia Sched Manager"))
+        page.set_child(box)
+        self._split.set_sidebar(page)
 
-    def panel_restore(self, panel):
-        domain = panel.domain
-        self._busy_add(domain)
-        self.client.restore_default(domain, context="restore:%s" % domain)
+    def _rebuild_sidebar(self):
+        self._sidebar.remove_all()
+        section = Adw.SidebarSection()
+        overview_item = Adw.SidebarItem.new(_("Overview"))
+        overview_item.set_icon_name("view-grid-symbolic")
+        section.append(overview_item)
+        self._sidebar_domains = []
+        for domain in self.client.domains:
+            item = Adw.SidebarItem.new(domain.title)
+            item.set_subtitle(present.current_name(domain))
+            item.set_icon_name(present.domain_icon(domain.kind))
+            section.append(item)
+            self._sidebar_domains.append(domain.path)
+        self._sidebar.append(section)
+        self._sync_sidebar_selection()
 
-    def device_apply(self, panel):
-        name = panel.selected_name()
-        if name is None:
-            return
-        self._busy_add(panel.path)
-        self.client.apply(panel.path, name, None,
-                          context="devapply:%s:%s" % (panel.path, name))
-
-    # ------------------------------------------------------------------
-    # 全局 IO 策略（/Io = iox 域）。应用非 none 策略直接执行；选 none
-    # 等于停止全局加载器（停止后设备的 scx_io elevator 不自动回退，设备
-    # 将停在 scx_io 并显示“未运行 iox”提示），与停止一样弹破坏性确认。
-    # ------------------------------------------------------------------
-    def io_apply(self, panel):
-        name = panel.combo.selected_name()
-        if name is None:
-            return
-        if name == "none" and panel.is_running():
-            self._confirm(
-                _("Stop Policy"), STOP_CONFIRM_BODY["io"], _("Stop"),
-                Adw.ResponseAppearance.DESTRUCTIVE,
-                lambda: (self._busy_add("io"),
-                         self.client.apply("io", "none", None,
-                                           context="apply:io:none")))
-            return
-        self._busy_add("io")
-        self.client.apply("io", name, None,
-                          context="apply:io:%s" % name)
-
-    def io_stop(self, panel):
-        self._confirm(
-            _("Stop Policy"),
-            STOP_CONFIRM_BODY["io"],
-            _("Stop"), Adw.ResponseAppearance.DESTRUCTIVE,
-            lambda: (self._busy_add("io"),
-                     self.client.stop("io", context="stop:io")))
-
-    def batch_all_scx_io(self):
-        paths = self.client.device_paths()
-        if not paths:
-            return
-        n = len(paths)
-
-        def run():
-            self._run_batch(
-                paths,
-                lambda p: self.client.apply(p, "scx_io", None,
-                                            context="batch-io:%s" % p),
-                _("Switched all %d devices to scx_io") % n)
-
-        self._confirm(
-            _("Switch All to scx_io"),
-            _("All %d block devices will be switched to the scx_io IO "
-              "scheduler; brief IO hiccups may occur during the switch. "
-              "Continue?") % n,
-            _("Switch All"), Adw.ResponseAppearance.SUGGESTED, run)
-
-    def batch_all_default(self):
-        client = self.client
-        paths = client.device_paths()
-        if not paths:
-            return
-        if not any((client.device_props(p) or {}).get("default") for p in paths):
-            # 按钮在无默认值时应已置灰；程序化触发到这里给出原因，不静默
-            self._toast(_("No device has a default scheduler configured"))
-            return
-        n = len(paths)
-
-        def run():
-            self._run_batch(
-                paths,
-                lambda p: self.client.restore_default(
-                    p, context="batch-io:%s" % p),
-                _("Restored all %d devices to their defaults") % n)
-
-        self._confirm(
-            _("Restore All Defaults"),
-            _("All %d block devices will be restored to their respective "
-              "default IO schedulers. Continue?") % n,
-            _("Restore Defaults"), None, run)
-
-    def _run_batch(self, paths, call_one, success_msg):
-        self._batch = {"total": len(paths), "done": 0, "failed": 0,
-                       "msg": success_msg}
-        self._busy_add("batch")
-        for path in paths:
-            self._busy_add(path)
-            call_one(path)
-
-    def _batch_progress(self, failed):
-        batch = self._batch
-        if batch is None:
-            return
-        batch["done"] += 1
-        if failed:
-            batch["failed"] += 1
-        if batch["done"] < batch["total"]:
-            return
-        if batch["failed"] == 0:
-            self._toast(batch["msg"])
+    def _sync_sidebar_selection(self):
+        page = self._nav.get_visible_page()
+        index = Gtk.INVALID_LIST_POSITION
+        if page is self._root:
+            index = 0
         else:
-            self._toast(_("Batch operation partially failed (%d/%d devices)")
-                        % (batch["failed"], batch["total"]))
-        self._batch = None
-        self._busy_release_target("batch")
+            for path, candidate in self._pages.items():
+                if candidate is page:
+                    try:
+                        index = self._sidebar_domains.index(path) + 1
+                    except ValueError:
+                        index = Gtk.INVALID_LIST_POSITION
+                    break
+        self._sidebar.set_selected(index)
 
-    # ------------------------------------------------------------------
-    # 操作成功 Toast（context -> 文案）
-    # ------------------------------------------------------------------
-    def _toast_for_context(self, context):
-        if not context:
-            return None
-        parts = context.split(":")
-        op = parts[0]
-        target = parts[1] if len(parts) > 1 else ""
-        if op == "apply" and len(parts) >= 3:
-            return _("Switched to %s") % pages.strategy_display(
-                _kind_of(target), parts[2])
-        if op == "devapply" and len(parts) >= 3:
-            return _("%s switched to %s") % (os.path.basename(target), parts[2])
-        if op == "stop":
-            return _("Stopped")
-        if op == "restart":
-            return _("Restarted the current policy")
-        if op == "restore":
-            return _("Restored the default policy")
-        return None
-
-    # ------------------------------------------------------------------
-    # 客户端信号处理
-    # ------------------------------------------------------------------
-    def _on_ready(self, client):
-        if self._stack is not None:
-            self._stack.set_visible_child_name("prefs")
-        self._update_service_rows(client)
-        for domain, panel in (("cpu", self.cpu_panel),
-                              ("cache", self.cache_panel),
-                              ("io", self.io_global_panel)):
-            panel.update(client.domain_props(domain),
-                         client.strategies(domain))
-        self._sync_device_groups(client)
-
-    def _on_vanished(self, client):
-        self._set_offline()
-
-    def _set_offline(self):
-        self._pending.clear()
-        self._batch = None
-        if self._stack is not None:
-            self._stack.set_visible_child_name("status")
-        if self._sim_banner is not None:
-            self._sim_banner.set_revealed(False)
-        self._cancel_banner_autohide()
-        if self._banner is not None:
-            self._banner.set_revealed(False)
-        for rows in getattr(self, "service_group_sets", []):
-            for row in rows:
-                row.set_subtitle("—")
-        for panel in (self.cpu_panel, self.cache_panel, self.io_global_panel):
-            panel.update(None, None)
-        self.io_summary_row.set_subtitle("—")
-        self.btn_all_scx_io.set_sensitive(False)
-        self.btn_all_default.set_sensitive(False)
-        self._clear_device_groups()
-
-    def _update_service_rows(self, client):
-        props = client.manager_props()
-        if props is None:
+    def _on_sidebar_activated(self, _sidebar, index):
+        if index == 0:
+            self.navigate_overview()
             return
-        for backend_row, kernel_row, version_row in \
-                getattr(self, "service_group_sets", []):
-            backend_row.set_subtitle("%s" % props["backend"])
-            kernel_row.set_subtitle("%s" % props["kernel_release"])
-            version_row.set_subtitle("%d" % props["version"])
-        # sim 后端：窗口顶部常驻警告横幅（不可关闭）
-        if self._sim_banner is not None:
-            self._sim_banner.set_revealed(props["backend"] == "sim")
+        position = index - 1
+        if 0 <= position < len(self._sidebar_domains):
+            self.navigate_to(self._sidebar_domains[position])
 
-    def _device_strategies(self, path):
-        """设备策略列表；全局 IO 域不可用时剔除 iox 项——它们要靠全局
-        加载器才能生效，此时展示只会让用户选了就报错。"""
-        strategies = self.client.strategies(path)
-        io_props = self.client.domain_props("io")
-        if io_props is None or not io_props.get("available"):
-            strategies = [(n, d) for n, d in strategies
-                          if not n.startswith("iox_")]
-        return strategies
+    def _on_visible_page_changed(self, _nav, _pspec):
+        self._sync_sidebar_selection()
 
-    def _on_domain_changed(self, client, domain):
-        if domain in ("cpu", "cache"):
-            panel = {"cpu": self.cpu_panel, "cache": self.cache_panel}[domain]
-            panel.update(client.domain_props(domain), client.strategies(domain))
-        elif domain == "io":
-            # 全局 iox 域变化（含设备侧 ApplyStrategy(iox_X) 自动拉起的加载器）
-            self.io_global_panel.update(client.domain_props("io"),
-                                        client.strategies("io"))
-            self._update_io_page()
-            # 可用性变化决定设备策略列表里 iox 项的去留（设备各自的
-            # PropertiesChanged 只覆盖有效名变化，不覆盖列表过滤）
-            for path, panel in self._device_groups.items():
-                panel.update(client.device_props(path),
-                             self._device_strategies(path))
+    # ------------------------------------------------------------------
+    # 窗口级动作与快捷键
+    # ------------------------------------------------------------------
+    def _install_window_actions(self):
+        actions = Gio.SimpleActionGroup()
+        about = Gio.SimpleAction.new("about", None)
+        about.connect("activate", self._on_about)
+        actions.add_action(about)
+        self.insert_action_group("win", actions)
 
-    def _on_device_changed(self, client, path):
-        panel = self._device_groups.get(path)
-        if panel is not None:
-            panel.update(client.device_props(path),
-                         self._device_strategies(path))
-        self._update_io_page()   # 汇总行跟随（含别处变更）
+    def _on_about(self, _action, _parameter):
+        dialog = Adw.AboutDialog(
+            application_name=_("Kleinia Sched Manager"),
+            application_icon=APP_ID,
+            comments=_("Choose how the system allocates CPU, cache and disks."),
+            developer_name=_("The Kleinia Authors"))
+        dialog.present(self)
 
-    def _on_strategy_failed(self, client, target, strategy, reason):
-        self._show_error(_("Failed to apply policy “%s”: %s")
-                         % (strategy, reason))
-        self._refresh_target(target)
+    def _install_shortcuts(self):
+        controller = Gtk.ShortcutController(scope=Gtk.ShortcutScope.GLOBAL)
+        controller.add_shortcut(Gtk.Shortcut.new(
+            Gtk.ShortcutTrigger.parse_string("<Control>f"),
+            Gtk.CallbackAction.new(self._on_find)))
+        self.add_controller(controller)
 
-    def _on_action_error(self, client, context, message):
-        if context and context.startswith("batch-io:"):
-            self._busy_release_target(self._target_of_context(context))
-            self._batch_progress(failed=True)
-            self._show_error(message)
-            return
-        self._show_error(message)
-        self._busy_release_target(self._target_of_context(context))
-        self._refresh_all()
+    def _on_find(self, _widget, _args):
+        page = self._nav.get_visible_page()
+        content = self._page_content.get(page)
+        focus = getattr(content, "focus_search", None)
+        if focus is None:
+            return False
+        focus()
+        return True
 
-    def _on_action_done(self, client, context):
-        if context and context.startswith("batch-io:"):
-            self._busy_release_target(self._target_of_context(context))
-            self._batch_progress(failed=False)
-            return
-        self._busy_release_target(self._target_of_context(context))
-        message = self._toast_for_context(context)
-        if message is not None:
-            self._toast(message)
+    # ------------------------------------------------------------------
+    # 操作
+    # ------------------------------------------------------------------
+    def apply_policy(self, path, strategy_id):
+        """应用策略并安排带撤销的 Toast；返回客户端的操作令牌。"""
+        domain = self.client.domain(path)
+        previous = domain.current if domain is not None else ""
+        context = self.client.apply(path, strategy_id)
+        self._actions[context] = (path, previous)
+        self._overview.refresh()
+        return context
 
-    def _refresh_target(self, target):
-        if target in ("cpu", "cache"):
-            self._on_domain_changed(self.client, target)
-        elif target == "io":
-            self._on_domain_changed(self.client, "io")
+    def start_service(self):
+        """从未连上时的“启动服务”：重新建立代理，连上后提示已启动。"""
+        self._starting = True
+        self.client.reconnect()
+
+    def show_toast(self, title, undo_label=None, on_undo=None):
+        toast = Adw.Toast(title=title)
+        if undo_label is not None and on_undo is not None:
+            toast.set_button_label(undo_label)
+            toast.connect("button-clicked", lambda _toast: on_undo())
+        self._toasts.add_toast(toast)
+
+    def _undo(self, path, previous):
+        if previous:
+            self.apply_policy(path, previous)
         else:
-            self._on_device_changed(self.client, target)
-
-    def _refresh_all(self):
-        """方法调用失败后按缓存属性恢复所有面板选中态（事件驱动，非轮询）。"""
-        client = self.client
-        if not client.is_ready:
-            return
-        self._update_service_rows(client)
-        for domain, panel in (("cpu", self.cpu_panel),
-                              ("cache", self.cache_panel),
-                              ("io", self.io_global_panel)):
-            panel.update(client.domain_props(domain), client.strategies(domain))
-        for path, panel in self._device_groups.items():
-            panel.update(client.device_props(path),
-                         self._device_strategies(path))
-        self._update_io_page()
+            self.client.stop(path)
+            self._overview.refresh()
 
     # ------------------------------------------------------------------
-    # 磁盘 IO 页：汇总行 / 批量按钮灵敏度（全部信号驱动；当前全局策略显示
-    # 在全局组组合框的副标题里，由 GlobalIoPanel.update 刷新）
+    # 客户端信号
     # ------------------------------------------------------------------
-    def _update_io_page(self):
-        client = self.client
-        paths = client.device_paths()
-        if paths:
-            # 设备 CurrentStrategy 是“有效名”——elevator≠scx_io →
-            # elevator 名；=scx_io → 运行中的 iox 名（无加载器时为
-            # "scx_io"）。故“使用 scx_io 的设备” = 有效名为 "scx_io" 或任一
-            # 全局 iox 策略名（iox 名集合来自全局域 ListStrategies）。
-            iox_names = {n for n, _ in client.strategies("io") if n != "none"}
-            using = 0
-            for path in paths:
-                props = client.device_props(path)
-                if props is None:
-                    continue
-                strategy = props.get("strategy") or ""
-                if strategy == "scx_io" or strategy in iox_names:
-                    using += 1
-            self.io_summary_row.set_subtitle(
-                _("%d block devices · %d using scx_io") % (len(paths), using))
+    def _on_ready(self, _client):
+        self._rebuild_sidebar()
+        self._overview.refresh()
+        if self._starting:
+            self._starting = False
+            self.show_toast(_("Scheduler service started"))
+        if self._initial_kind is not None:
+            kind, self._initial_kind = self._initial_kind, None
+            self.navigate_to(kind)
+
+    def _on_connection_changed(self, client, connection):
+        if connection == "connected":
+            self._clear_reconnect_timeout()
+            self.connection_banner.clear()
+            self._set_content_sensitive(True)
+            self._rebuild_sidebar()
+            self._overview.refresh()
+            if self._starting:
+                self._starting = False
+                self.show_toast(_("Scheduler service started"))
+        elif connection == "reconnecting":
+            self._set_content_sensitive(False)
+            self._show_reconnecting()
+        elif connection == "disconnected":
+            self._clear_reconnect_timeout()
+            if client.ever_connected:
+                self._set_content_sensitive(False)
+                self.connection_banner.set(_("Disconnected"), _("Retry"),
+                                           client.reconnect)
+            else:
+                self.connection_banner.clear()
+                self._set_content_sensitive(True)
         else:
-            self.io_summary_row.set_subtitle(
-                _("No block devices found") if client.is_ready else "—")
-        self._update_batch_sensitivity()
+            self._clear_reconnect_timeout()
+            self.connection_banner.clear()
+            self._set_content_sensitive(True)
+        self._rebuild_sidebar()
 
-    def _update_batch_sensitivity(self):
-        client = self.client
-        paths = client.device_paths()
-        ready = client.is_ready and bool(paths)
-        io_props = client.domain_props("io")
-        io_available = ready and io_props is not None \
-            and bool(io_props.get("available"))
-        all_have_scx_io = ready
-        for path in paths:
-            if "scx_io" not in [n for n, _ in client.strategies(path)]:
-                all_have_scx_io = False
-                break
-        any_default = any((client.device_props(p) or {}).get("default")
-                          for p in paths)
-        busy = self._pending.get("batch", 0) > 0
-        self.btn_all_scx_io.set_sensitive(io_available
-                                          and all_have_scx_io and not busy)
-        self.btn_all_default.set_sensitive(ready and any_default and not busy)
-        # 置灰原因写进行副标题（insensitive 控件收不到悬停提示）：
-        # 没有任何设备有默认值时批量恢复必然失败
-        self.io_batch_row.set_subtitle(
-            _("No device has a default scheduler configured")
-            if ready and not any_default
-            else _("Apply one operation to all block devices"))
+    def _show_reconnecting(self):
+        self._clear_reconnect_timeout()
+        title = _("Reconnecting…")
+        latest = max((domain.last_changed_at for domain in self.client.domains),
+                     default=0)
+        if latest:
+            changed = GLib.DateTime.new_from_unix_local(latest)
+            title = _("%s · Updated at %s") % (
+                title, changed.format("%H:%M"))
+        self.connection_banner.set(title)
+        self._reconnect_timeout = GLib.timeout_add_seconds(
+            RECONNECT_TIMEOUT_SECONDS, self._on_reconnect_timeout)
 
-    # ------------------------------------------------------------------
-    # 设备组动态增删（DevicesChanged 信号驱动；服务信息组始终保持在页尾）
-    # ------------------------------------------------------------------
-    def _clear_device_groups(self):
-        for path in list(self._device_groups):
-            panel = self._device_groups.pop(path)
-            self.io_page.remove(panel.group)
-        self._keep_service_group_last()
+    def _on_reconnect_timeout(self):
+        self._reconnect_timeout = 0
+        if self.client.connection == "reconnecting":
+            self.connection_banner.set(_("Disconnected"), _("Retry"),
+                                       self.client.reconnect)
+        return GLib.SOURCE_REMOVE
 
-    def _keep_service_group_last(self):
-        try:
-            self.io_page.remove(self.io_service_group)
-            self.io_page.add(self.io_service_group)
-        except Exception:
-            pass
+    def _clear_reconnect_timeout(self):
+        if self._reconnect_timeout:
+            GLib.source_remove(self._reconnect_timeout)
+            self._reconnect_timeout = 0
 
-    def _sync_device_groups(self, client):
-        paths = client.device_paths()
-        for path in list(self._device_groups):
-            if path not in paths:
-                panel = self._device_groups.pop(path)
-                self.io_page.remove(panel.group)
-        for path in paths:
-            if path not in self._device_groups:
-                panel = pages.DevicePanel(self, client, path)
-                self._device_groups[path] = panel
-                self.io_page.add(panel.group)
-                panel.update(client.device_props(path),
-                             self._device_strategies(path))
-            # 已有设备组不重刷：DevicesChanged 只代表列表增删，已有设备的
-            # 状态由各自的 PropertiesChanged/StrategyChanged 驱动；这里重刷
-            # 会把用户尚未点“应用”的选择重置回当前策略（如无关设备热插
-            # 拔时其它设备的未应用选择被清掉）
-        self._keep_service_group_last()
-        self._update_io_page()
+    def _set_content_sensitive(self, sensitive):
+        for content in self._page_content.values():
+            content.set_sensitive(sensitive)
 
-    # ------------------------------------------------------------------
-    # 隐藏自检（--selftest N）：经客户端链路真实调用一次 ApplyStrategy
-    # ------------------------------------------------------------------
-    def selftest_apply(self):
-        self.client.apply("cpu", "scx_simple", context="selftest-apply")
+    def _on_domains_changed(self, _client):
+        self._rebuild_sidebar()
+        self._overview.refresh()
+
+    def _on_domain_changed(self, _client, _path):
+        self._rebuild_sidebar()
+        self._overview.refresh()
+
+    def _on_action_done(self, _client, context):
+        entry = self._actions.pop(context, None)
+        if entry is None:
+            return
+        path, previous = entry
+        domain = self.client.domain(path)
+        if domain is None:
+            return
+        self.show_toast(_("%s switched to “%s”")
+                        % (domain.title, present.current_name(domain)),
+                        _("Undo"), lambda: self._undo(path, previous))
+
+    def _on_action_error(self, _client, _context, message):
+        self.show_toast(message)
+        self._overview.refresh()
+
+    def _on_strategy_failed(self, client, path, strategy, reason):
+        domain = client.domain(path)
+        if domain is None:
+            return
+        self._failure_reason = reason
+        self.failure_banner.set(
+            _("Couldn't switch to “%s”, restored “%s”")
+            % (present.strategy_name(domain, strategy),
+               present.current_name(domain)),
+            detail_label=_("Details"), on_detail=self._show_failure_dialog)
+        self._overview.refresh()
+
+    def _show_failure_dialog(self):
+        dialog = Adw.Dialog(title=_("Switch Failed"), content_width=480)
+
+        toolbar = Adw.ToolbarView()
+        header = Adw.HeaderBar()
+        header.set_title_widget(Adw.WindowTitle(title=_("Switch Failed")))
+        toolbar.add_top_bar(header)
+
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=18)
+        box.set_margin_top(24)
+        box.set_margin_bottom(24)
+        box.set_margin_start(24)
+        box.set_margin_end(24)
+
+        body = Gtk.Label(
+            label=_("The new policy didn't start, so the system restored "
+                    "the previous one."),
+            xalign=0, wrap=True, css_classes=["body"])
+        box.append(body)
+
+        reason = Gtk.Label(label=self._failure_reason, xalign=0, wrap=True,
+                           selectable=True,
+                           css_classes=["caption", "monospace"])
+        reason_box = Gtk.Box(css_classes=["card"])
+        reason_box.set_margin_top(12)
+        reason_box.set_margin_bottom(12)
+        reason_box.set_margin_start(12)
+        reason_box.set_margin_end(12)
+        reason_box.append(reason)
+        box.append(reason_box)
+
+        copy_button = Gtk.Button(label=_("Copy Log"),
+                                 css_classes=["suggested-action"])
+        copy_button.connect("clicked", self._on_copy_log)
+        box.append(copy_button)
+
+        toolbar.set_content(Adw.Clamp(maximum_size=480, child=box))
+        dialog.set_child(toolbar)
+        dialog.present(self)
+
+    def _on_copy_log(self, _button):
+        self.get_clipboard().set(self._failure_reason)
+        self.show_toast(_("Copied"))

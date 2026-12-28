@@ -13,40 +13,41 @@ msgstr ""
 "Plural-Forms: nplurals=1; plural=0;\n"
 "X-Generator: locale/gen-translations.py\n"
 
-#: window.py:649
-msgid "%d block devices · %d using scx_io"
+#: kleinia_ui/format.py:50
+msgid "%b %-d"
 msgstr ""
 
-#: window.py:178
-msgid "%s is not on the %s bus.\n\nStart kleinia-schedmgrd.service, then reopen this window."
+#: kleinia_ui/format.py:55
+msgid "%d resource class switched policy"
+msgid_plural "%d resource classes switched policy"
+msgstr[0] ""
+
+#: pages/overview.py:64 pages/overview.py:67
+msgid "%s details"
 msgstr ""
 
-#: window.py:488
-msgid "%s switched to %s"
+#: window.py:441
+msgid "%s switched to “%s”"
 msgstr ""
 
-#: pages.py:610
-msgid "%s · Current: %s"
+#: present.py:97
+msgid "%s use the system default."
+msgstr ""
+
+#: window.py:403
+msgid "%s · Updated at %s"
+msgstr ""
+
+#: present.py:97
+msgid ", "
 msgstr ""
 
 #: diagrams.py:554
 msgid "A woken task keeps the score of its waker"
 msgstr ""
 
-#: pages.py:414
-msgid "Advanced Parameters"
-msgstr ""
-
-#: window.py:446
-msgid "All %d block devices will be restored to their respective default IO schedulers. Continue?"
-msgstr ""
-
-#: window.py:421
-msgid "All %d block devices will be switched to the scx_io IO scheduler; brief IO hiccups may occur during the switch. Continue?"
-msgstr ""
-
-#: pages.py:794
-msgid "All Devices"
+#: window.py:236
+msgid "About Sched Manager"
 msgstr ""
 
 #: diagrams.py:548
@@ -69,34 +70,6 @@ msgstr ""
 msgid "App C"
 msgstr ""
 
-#: pages.py:423 pages.py:583 pages.py:667
-msgid "Apply"
-msgstr ""
-
-#: pages.py:795 window.py:678
-msgid "Apply one operation to all block devices"
-msgstr ""
-
-#: pages.py:446
-msgid "Apply the selected policy, or restart / stop / restore the default"
-msgstr ""
-
-#: pages.py:743
-msgid "Backend"
-msgstr ""
-
-#: pages.py:793
-msgid "Batch Operations"
-msgstr ""
-
-#: window.py:470
-msgid "Batch operation partially failed (%d/%d devices)"
-msgstr ""
-
-#: pages.py:783
-msgid "Block Devices"
-msgstr ""
-
 #: diagrams.py:534
 msgid "Blue is the system agent, which gets more time"
 msgstr ""
@@ -105,12 +78,20 @@ msgstr ""
 msgid "Bulk scan"
 msgstr ""
 
-#: pages.py:755 window.py:72
-msgid "CPU Scheduler"
+#: pages/overview.py:119
+msgid "Change"
 msgstr ""
 
-#: window.py:246
-msgid "Cancel"
+#: pages/overview.py:121
+msgid "Change %s policy"
+msgstr ""
+
+#: present.py:92
+msgid "Choose a policy to change how the system allocates resources."
+msgstr ""
+
+#: window.py:304
+msgid "Choose how the system allocates CPU, cache and disks."
 msgstr ""
 
 #: diagrams.py:549
@@ -121,43 +102,39 @@ msgstr ""
 msgid "Concurrency limit"
 msgstr ""
 
+#: window.py:503
+msgid "Copied"
+msgstr ""
+
+#: window.py:492
+msgid "Copy Log"
+msgstr ""
+
 #: diagrams.py:550
 msgid "Cores are grouped into zones and balanced when busy"
+msgstr ""
+
+#: window.py:455
+msgid "Couldn't switch to “%s”, restored “%s”"
 msgstr ""
 
 #: diagrams.py:542
 msgid "Counts which neighbouring requests can be merged"
 msgstr ""
 
-#: pages.py:611
-msgid "Current: %s"
-msgstr ""
-
-#: pages.py:666 pages.py:715
-msgid "Current: %s · global eBPF policy"
-msgstr ""
-
-#: pages.py:350
-msgid "Default Policy"
-msgstr ""
-
-#: pages.py:618
-msgid "Default: %s"
-msgstr ""
-
-#: pages.py:582
-msgid "Default: —"
+#: window.py:458
+msgid "Details"
 msgstr ""
 
 #: widgets/diagram.py:68
 msgid "Diagram: %s"
 msgstr ""
 
-#: pages.py:777
-msgid "Disk IO"
+#: window.py:412 window.py:385
+msgid "Disconnected"
 msgstr ""
 
-#: window.py:170
+#: window.py:152 window.py:153
 msgid "Dismiss"
 msgstr ""
 
@@ -181,16 +158,16 @@ msgstr ""
 msgid "Every task gets a short turn in rotation"
 msgstr ""
 
+#: present.py:84
+msgid "Everything uses the system default"
+msgstr ""
+
 #: diagrams.py:555
 msgid "Eviction starts from the oldest generation"
 msgstr ""
 
 #: diagrams.py:282
 msgid "Expiring soon"
-msgstr ""
-
-#: window.py:580
-msgid "Failed to apply policy “%s”: %s"
 msgstr ""
 
 #: schedmgr-client.py:280
@@ -213,20 +190,8 @@ msgstr ""
 msgid "Failed to read the block device list: %s"
 msgstr ""
 
-#: pages.py:656 window.py:74
-msgid "Global IO Policy"
-msgstr ""
-
 #: diagrams.py:490
 msgid "Idle"
-msgstr ""
-
-#: pages.py:745
-msgid "Interface Version"
-msgstr ""
-
-#: window.py:329
-msgid "Invalid parameters: %s"
 msgstr ""
 
 #: diagrams.py:457
@@ -241,15 +206,7 @@ msgstr ""
 msgid "Kept long"
 msgstr ""
 
-#: pages.py:744
-msgid "Kernel Version"
-msgstr ""
-
-#: pages.py:557
-msgid "Kernel default — no strategy loaded"
-msgstr ""
-
-#: window.py:104
+#: window.py:228 window.py:57 window.py:244 window.py:302
 msgid "Kleinia Sched Manager"
 msgstr ""
 
@@ -257,8 +214,16 @@ msgstr ""
 msgid "Large writes"
 msgstr ""
 
+#: kleinia_ui/state_view.py:48
+msgid "Loading…"
+msgstr ""
+
 #: diagrams.py:240 diagrams.py:265
 msgid "Long unused"
+msgstr ""
+
+#: window.py:232 window.py:234
+msgid "Main Menu"
 msgstr ""
 
 #: diagrams.py:536
@@ -269,20 +234,8 @@ msgstr ""
 msgid "Newest"
 msgstr ""
 
-#: window.py:652
-msgid "No block devices found"
-msgstr ""
-
-#: pages.py:393 pages.py:619
-msgid "No default configured"
-msgstr ""
-
 #: schedmgr-client.py:85
 msgid "No default strategy is configured."
-msgstr ""
-
-#: window.py:433 window.py:676
-msgid "No device has a default scheduler configured"
 msgstr ""
 
 #: diagrams.py:564
@@ -301,22 +254,6 @@ msgstr ""
 msgid "No such strategy on this domain."
 msgstr ""
 
-#: pages.py:605
-msgid "None"
-msgstr ""
-
-#: pages.py:184
-msgid "None (EEVDF · kernel default)"
-msgstr ""
-
-#: pages.py:188
-msgid "None (kernel default)"
-msgstr ""
-
-#: pages.py:186
-msgid "None (no global eBPF policy)"
-msgstr ""
-
 #: diagrams.py:490
 msgid "Normal"
 msgstr ""
@@ -325,24 +262,16 @@ msgstr ""
 msgid "Normal use"
 msgstr ""
 
-#: pages.py:372 pages.py:702
-msgid "Not supported on this system"
-msgstr ""
-
 #: diagrams.py:429
 msgid "Oldest"
 msgstr ""
 
-#: pages.py:403
-msgid "Operations"
+#: present.py:77
+msgid "Other policies"
 msgstr ""
 
-#: pages.py:766
-msgid "Page Cache"
-msgstr ""
-
-#: window.py:73
-msgid "Page Cache Policy"
+#: window.py:94 window.py:251 window.py:96
+msgid "Overview"
 msgstr ""
 
 #: diagrams.py:557
@@ -351,14 +280,6 @@ msgstr ""
 
 #: diagrams.py:539
 msgid "Pages unused for the longest time leave first"
-msgstr ""
-
-#: pages.py:418
-msgid "Parameters"
-msgstr ""
-
-#: pages.py:388
-msgid "Params: %s"
 msgstr ""
 
 #: diagrams.py:458
@@ -377,6 +298,10 @@ msgstr ""
 msgid "Realtime"
 msgstr ""
 
+#: window.py:398
+msgid "Reconnecting…"
+msgstr ""
+
 #: diagrams.py:541
 msgid "Requests are handled in arrival order"
 msgstr ""
@@ -385,108 +310,52 @@ msgstr ""
 msgid "Requests that expire soonest are handled first"
 msgstr ""
 
-#: pages.py:427
-msgid "Restart"
-msgstr ""
-
-#: window.py:492
-msgid "Restarted the current policy"
-msgstr ""
-
-#: pages.py:801 window.py:445
-msgid "Restore All Defaults"
-msgstr ""
-
-#: pages.py:436 window.py:448
-msgid "Restore Defaults"
-msgstr ""
-
-#: window.py:442
-msgid "Restored all %d devices to their defaults"
-msgstr ""
-
-#: window.py:494
-msgid "Restored the default policy"
-msgstr ""
-
-#: pages.py:445
-msgid "Run"
-msgstr ""
-
-#: pages.py:382
-msgid "Running"
+#: window.py:412 window.py:385
+msgid "Retry"
 msgstr ""
 
 #: diagrams.py:556
 msgid "Samples pages and evicts the least used"
 msgstr ""
 
-#: pages.py:582
-msgid "Scheduler"
-msgstr ""
-
-#: pages.py:406
-msgid "Select a policy, then click Apply"
-msgstr ""
-
-#: pages.py:742
-msgid "Service Info"
-msgstr ""
-
-#: window.py:176
-msgid "Service Not Running"
-msgstr ""
-
-#: pages.py:364
-msgid "Service not connected"
-msgstr ""
-
-#: window.py:88
-msgid "Simulation Mode — all operations only affect demo data; the real system is not modified"
+#: window.py:363 window.py:377
+msgid "Scheduler service started"
 msgstr ""
 
 #: diagrams.py:559
 msgid "Small requests go first, large ones still get a turn"
 msgstr ""
 
-#: pages.py:415
-msgid "Space-separated command line arguments, e.g. -v -b 10"
+#: pages/overview.py:228
+msgid "Start Service"
 msgstr ""
 
-#: pages.py:782 pages.py:338
-msgid "Status"
+#: window.py:462 window.py:466
+msgid "Switch Failed"
 msgstr ""
 
-#: pages.py:432 pages.py:671 window.py:355 window.py:402 window.py:335 window.py:388
-msgid "Stop"
+#: kleinia_ui/format.py:50
+msgid "Switched on %s"
 msgstr ""
 
-#: window.py:354 window.py:400 window.py:335 window.py:388
-msgid "Stop Policy"
+#: kleinia_ui/format.py:45
+msgid "Switched on just now"
 msgstr ""
 
-#: pages.py:386 window.py:490
-msgid "Stopped"
+#: kleinia_ui/format.py:47
+msgid "Switched on today at %s"
 msgstr ""
 
-#: window.py:424
-msgid "Switch All"
+#: kleinia_ui/format.py:49
+msgid "Switched on yesterday at %s"
 msgstr ""
 
-#: pages.py:797 window.py:420
-msgid "Switch All to scx_io"
+#: pages/overview.py:100
+msgid "Switching…"
 msgstr ""
 
-#: pages.py:405 pages.py:665
-msgid "Switch Strategy"
-msgstr ""
-
-#: window.py:417
-msgid "Switched all %d devices to scx_io"
-msgstr ""
-
-#: window.py:485
-msgid "Switched to %s"
+#: present.py:55
+msgid "System default"
 msgstr ""
 
 #: diagrams.py:544
@@ -509,6 +378,10 @@ msgstr ""
 msgid "That device is no longer present."
 msgstr ""
 
+#: window.py:305
+msgid "The Kleinia Authors"
+msgstr ""
+
 #: diagrams.py:558
 msgid "The earliest read page leaves first, whatever its use"
 msgstr ""
@@ -523,6 +396,10 @@ msgstr ""
 
 #: diagrams.py:537
 msgid "The most recently used pages leave first"
+msgstr ""
+
+#: window.py:476
+msgid "The new policy didn't start, so the system restored the previous one."
 msgstr ""
 
 #: schedmgr-client.py:115
@@ -549,6 +426,14 @@ msgstr ""
 msgid "The policy manager service is not connected."
 msgstr ""
 
+#: pages/overview.py:225
+msgid "The scheduler service isn't running"
+msgstr ""
+
+#: pages/overview.py:226
+msgid "The system is using the default policy. Start the service to choose again."
+msgstr ""
+
 #: schedmgr-client.py:93
 msgid "This action was not authorized."
 msgstr ""
@@ -561,20 +446,8 @@ msgstr ""
 msgid "This operation is not supported on this domain (parameters only apply to the CPU scheduler)."
 msgstr ""
 
-#: window.py:84
-msgid "This will stop the global eBPF IO policy loader. Devices already switched to the scx_io elevator stay on it. Stop it?"
-msgstr ""
-
-#: window.py:81
-msgid "This will stop the page cache policy and return to the kernel's default behavior. Stop it?"
-msgstr ""
-
-#: window.py:347
-msgid "This will stop the policy running on %s and return to the default state. Stop it?"
-msgstr ""
-
-#: window.py:78
-msgid "This will stop the running sched_ext policy on the CPU scheduler and fall back to EEVDF, the kernel's default scheduling class. Stop it?"
+#: present.py:72
+msgid "This policy has no description."
 msgstr ""
 
 #: diagrams.py:561
@@ -585,8 +458,12 @@ msgstr ""
 msgid "Time left"
 msgstr ""
 
-#: pages.py:341 pages.py:659
-msgid "Unavailable"
+#: present.py:96
+msgid "Turn any of them off to go back to the system default."
+msgstr ""
+
+#: window.py:443
+msgid "Undo"
 msgstr ""
 
 #: diagrams.py:235
