@@ -37,13 +37,15 @@ jobs:
         # the runner image's mutter (gir1.2-mutter-<N>, private mutter-<N>
         # directory) and is resolved from the archive at install time — the
         # indicator test imports its Meta typelib; fonts-dejavu-core keeps
-        # text rendering deterministic under Xvfb
+        # text rendering deterministic under Xvfb, and fonts-noto-cjk supplies
+        # the CJK glyphs the zh_CN test run and snapshots render (the runner
+        # image ships no CJK font, so they would otherwise be tofu)
         run: |
           set -eu
           sudo apt-get update
           mutter_gir="$(apt-cache search --names-only '^gir1\.2-mutter-[0-9]+$' | awk '{print $1}' | sort -V | tail -1)"
           test -n "${mutter_gir}"
-          sudo apt-get install -y libglib2.0-dev libglib2.0-bin pkg-config dbus dbus-broker gjs python3-gi gir1.2-gtk-4.0 gir1.2-adw-1 "${mutter_gir}" xvfb fonts-dejavu-core
+          sudo apt-get install -y libglib2.0-dev libglib2.0-bin pkg-config dbus dbus-broker gjs python3-gi gir1.2-gtk-4.0 gir1.2-adw-1 "${mutter_gir}" xvfb fonts-dejavu-core fonts-noto-cjk
       - name: just build
         run: just build
       - name: just test
