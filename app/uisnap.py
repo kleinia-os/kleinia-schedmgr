@@ -644,6 +644,12 @@ class SnapshotRun:
                 self.skip(page, "load",
                           "a resource page cannot be built before the client "
                           "is ready")
+            if "down" in states:
+                # 从未连上的状态页只在概览呈现：此时还没有域数据，资源页
+                # 构建不出来；连上后断开的横幅态由 lost 场景覆盖
+                self.skip(page, "down",
+                          "the never-connected state is shown by the "
+                          "overview page alone")
 
     def scenario_default(self):
         self.capture_all("default")
