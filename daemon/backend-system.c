@@ -1625,7 +1625,7 @@ static void sys_list(PmApp *app, PmObj *o, GPtrArray *out)
         break;
     case PM_KIND_CACHE:
         fill_catalog_strategies(app, out, PM_SECTION_CACHE, app->cfg.cax_dirs,
-                                "cax_", FALSE);
+                                "cax_", TRUE);
         break;
     case PM_KIND_DEVICE: {
         gchar *path = pm_path_sched(PM_SYSFS_ROOT, o->name);
