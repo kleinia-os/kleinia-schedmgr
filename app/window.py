@@ -275,8 +275,10 @@ class SchedMgrWindow(Adw.ApplicationWindow):
         header = Adw.HeaderBar()
         # 页标题默认由导航页标题居中显示；侧栏不要居中标题，只在左端写应用名
         header.set_title_widget(Gtk.Box())
-        title = Adw.WindowTitle(title=_("Sched Manager"))
-        title.set_margin_start(6)
+        # 不用 Adw.WindowTitle：它给标题标签设了 width-chars=5，短标题的
+        # 最小宽度会大于自然宽度，头栏按自然宽度分配后标签永远差几像素；
+        # 普通标签的最小宽度就是文本的自然宽度，任何字体度量下都不会溢出
+        title = Gtk.Label(label=_("Sched Manager"), xalign=0.0)
         header.pack_start(title)
 
         menu_button = Gtk.MenuButton(icon_name="open-menu-symbolic",
