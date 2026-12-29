@@ -44,7 +44,10 @@ RUN curl -fsSL -o /tmp/just.tgz \
  && tar -xzf /tmp/nfpm.tgz -C /usr/local/bin nfpm
 WORKDIR /src
 COPY . .
-RUN just build && just test && just package
+# The builder only packages. The test suite needs a session bus and a display
+# that a `podman build` step does not provide, and CI runs `just test` on the
+# runner before this image is built.
+RUN just package
 
 FROM registry.fedoraproject.org/fedora:${FEDORA_VERSION} AS runtime
 RUN dnf -y install glib2 && dnf clean all
