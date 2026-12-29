@@ -165,7 +165,7 @@ def main():
 
 
 def outer_main():
-    tmpdir = tempfile.mkdtemp(prefix="client-sim-", dir="/tmp/opencode")
+    tmpdir = tempfile.mkdtemp(prefix="client-sim-")
     env = dict(os.environ, LANG="C.UTF-8", LC_ALL="C.UTF-8", LANGUAGE="")
     try:
         if shutil.which("dbus-run-session"):
@@ -202,7 +202,7 @@ def inner_main():
     CONNECTION_CONNECTED = client_module.CONNECTION_CONNECTED
     CLIENT_CPU = client_module.CPU_PATH
 
-    tmpdir = tempfile.mkdtemp(prefix="client-sim-run-", dir="/tmp/opencode")
+    tmpdir = tempfile.mkdtemp(prefix="client-sim-run-")
     catalog = os.environ.get("KLEINIA_CLIENT_SIM_CATALOG")
     if not catalog:
         catalog = os.path.join(tmpdir, "strategies.ini")
