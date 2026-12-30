@@ -38,6 +38,12 @@ if [ "${SKIP_DAEMON:-0}" != "1" ]; then
         || die "daemon/strategies.ini missing — schedmgrd cannot start without its strategy catalog"
     install -m 0644 "$ROOT/daemon/strategies.ini" \
             "$(dst "$PREFIX/share/kleinia/schedmgr")/strategies.ini"
+    # the scene table [Auto] Table points at; schedmgrd refuses to start with
+    # Enable=true when it is absent
+    [ -f "$ROOT/daemon/scene-policies.ini" ] \
+        || die "daemon/scene-policies.ini missing — [Auto] Table must ship with the package"
+    install -m 0644 "$ROOT/daemon/scene-policies.ini" \
+            "$(dst "$PREFIX/share/kleinia/schedmgr")/scene-policies.ini"
 else
     note "SKIP_DAEMON=1 — skipping daemon"
 fi

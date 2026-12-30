@@ -17,12 +17,24 @@ description: |
   frontend (app + shell extension).
 homepage: https://kleinia.io
 license: Apache-2.0
+# soname requirement in rpmbuild's own form: schedmgrd links libjson-c.so.5
+# (the scene-policies reader), and the runtime stage of dist/Containerfile
+# installs json-c on top of glib2 for the same reason. Declaring it here makes
+# rpm refuse the package on a host without the library instead of leaving
+# schedmgrd to fail at dlopen/exec time. nfpm emits no such dependency by
+# itself, so this is the only place the soname is stated.
+depends:
+  - libjson-c.so.5()(64bit)
 # Weak deps only: dnf installs them on desktop images while headless hosts
 # (and the dist/Containerfile demo image using plain `rpm -Uvh`) stay untouched.
+# kleinia-wident supplies the scene feed the automatic mode follows; without
+# it schedmgrd keeps every domain on the desktop scene, so it is a weak dep
+# and the systemd unit carries no ordering on it.
 recommends:
   - python3-gobject
   - gtk4
   - libadwaita
+  - kleinia-wident
 contents:
   - src: build-out/stage/usr/bin/schedmgrd
     dst: /usr/bin/schedmgrd
@@ -38,6 +50,13 @@ contents:
     dst: /usr/share/dbus-1/system-services/io.kleinia.SchedMgr.service
   - src: build-out/stage/usr/share/kleinia/schedmgr/strategies.ini
     dst: /usr/share/kleinia/schedmgr/strategies.ini
+    file_info:
+      mode: 0644
+  # the [Auto] Table default; administrators override single scenes in
+  # /etc/kleinia/schedmgr/scene-policies.ini, which is why this one is
+  # replaced on upgrade rather than marked config|noreplace
+  - src: build-out/stage/usr/share/kleinia/schedmgr/scene-policies.ini
+    dst: /usr/share/kleinia/schedmgr/scene-policies.ini
     file_info:
       mode: 0644
   - src: build-out/stage/usr/share/polkit-1/actions/io.kleinia.schedmgr.policy
