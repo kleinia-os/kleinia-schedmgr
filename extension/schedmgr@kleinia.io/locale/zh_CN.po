@@ -37,17 +37,21 @@ msgstr "守护进程"
 msgid "Extension"
 msgstr "扩展"
 
-#: extension.js:781 extension.js:820
+#: extension.js:832 extension.js:871
 msgid "Not available"
 msgstr "不可用"
 
-#: extension.js:669
+#: extension.js:695
 msgid "Sched Manager settings…"
 msgstr "调度管理器设置…"
 
-#: extension.js:774
+#: extension.js:825
 msgid "Service offline"
 msgstr "服务离线"
+
+#: extension.js:971
+msgid "Switch back to automatic"
+msgstr "切回自动"
 
 #: extension.js:113
 msgid "System default"
@@ -61,22 +65,34 @@ msgstr "开发时配合 mock-schedmgrd 使用会话总线；更改立即生效"
 msgid "Where to reach the schedmgr daemon (io.kleinia.SchedMgr)"
 msgstr "schedmgr 守护进程（io.kleinia.SchedMgr）的连接位置"
 
-#: extension.js:185
+#: extension.js:200
 msgid "another strategy operation is in progress; wait for it to finish, then try again"
 msgstr "已有策略操作正在进行；请等它完成后再试"
 
-#: extension.js:183
+#: extension.js:198
 msgid "authorization denied: %s"
 msgstr "授权被拒绝：%s"
+
+#: extension.js:132
+msgid "auto · scene: %s"
+msgstr "自动 · 场景：%s"
+
+#: extension.js:133
+msgid "auto · scene: none"
+msgstr "自动 · 场景：无"
 
 #: prefs.js:60
 msgid "io.kleinia.SchedMgr on the selected bus"
 msgstr "所选总线上的 io.kleinia.SchedMgr"
 
+#: extension.js:130
+msgid "manual"
+msgstr "手动"
+
 #: prefs.js:56
 msgid "schedmgr@kleinia.io — Kleinia policy manager"
 msgstr "schedmgr@kleinia.io — Kleinia 策略管理器"
 
-#: extension.js:800
+#: extension.js:851
 msgid "strategy failed"
 msgstr "策略失败"

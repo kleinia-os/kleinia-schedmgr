@@ -343,6 +343,89 @@ async function main() {
         check(cpu.StatusMessage === '', 'a successful apply clears the failure notice');
     }
 
+    // ---- 自动模式：Mode / ModeChanged / UseAuto / AutoEnabled / Scene -----
+    // mock 与 sim 后端默认一致：AutoEnabled=false、Scene=""、三域 manual；
+    // auto 态靠 Mock1 的 auto / scene / mode 注入构造
+    {
+        check(manager.AutoEnabled === false,
+            'Manager.AutoEnabled == false by default (sim)',
+            `got ${manager.AutoEnabled}`);
+        check(manager.Scene === '',
+            'Manager.Scene == "" while no scene is reported',
+            `got ${JSON.stringify(manager.Scene)}`);
+        check(cpu.Mode === 'manual',
+            'Cpu.Mode == manual while the automatic mode is off',
+            `got ${cpu.Mode}`);
+        try {
+            await remote(cpu, 'UseAuto');
+            check(false, 'UseAuto is refused while [Auto] Enable is off');
+        } catch (e) {
+            check(errMatches(e, 'NotSupported') &&
+                errText(e).includes('[Auto] Enable=false'),
+                'UseAuto is refused while [Auto] Enable is off', errText(e));
+        }
+        check(cpu.Mode === 'manual',
+            'a refused UseAuto leaves Mode alone', `got ${cpu.Mode}`);
+
+        const propsAuto = waitForProp(manager, 'AutoEnabled', v => v === true);
+        await remote(mock, 'PokeEvent', 'auto', 'on');
+        await propsAuto;
+        check(manager.AutoEnabled === true,
+            'AutoEnabled follows PropertiesChanged from the daemon');
+        check(cpu.Mode === 'manual',
+            'turning the switch on does not make a pinned domain automatic',
+            `got ${cpu.Mode}`);
+
+        const propsScene = waitForProp(manager, 'Scene', v => v === 'game');
+        await remote(mock, 'PokeEvent', 'scene', 'game');
+        await propsScene;
+        check(manager.Scene === 'game', 'Manager.Scene follows the scene feed',
+            `got ${JSON.stringify(manager.Scene)}`);
+
+        // ModeChanged 先于 PropertiesChanged(Mode)：先等信号，再对缓存断言
+        const evMode = onceSignal(cpu, 'ModeChanged');
+        await remote(mock, 'PokeEvent', 'mode', 'cpu auto');
+        const [modeArg] = await evMode;
+        check(modeArg === 'auto', 'ModeChanged reports the new mode',
+            `got ${modeArg}`);
+        await waitForProp(cpu, 'Mode', v => v === 'auto');
+        check(cpu.Mode === 'auto', 'Cpu.Mode cache == auto', `got ${cpu.Mode}`);
+
+        // 显式切换把域钉回手动（daemon 的 pin 语义）
+        const evPinned = onceSignal(cpu, 'ModeChanged');
+        await remote(cpu, 'ApplyStrategy', 'scx_lavd');
+        const [pinned] = await evPinned;
+        check(pinned === 'manual', 'an explicit apply pins the domain to manual',
+            `got ${pinned}`);
+
+        // UseAuto 把域交还给映射表
+        const evAuto = onceSignal(cpu, 'ModeChanged');
+        await remote(cpu, 'UseAuto');
+        const [autoArg] = await evAuto;
+        check(autoArg === 'auto', 'UseAuto reports ModeChanged(auto)',
+            `got ${autoArg}`);
+        await waitForProp(cpu, 'Mode', v => v === 'auto');
+        check(cpu.Mode === 'auto', 'UseAuto switches the domain to auto',
+            `got ${cpu.Mode}`);
+
+        // 关掉总开关：报告值回到 manual，并照发 ModeChanged
+        const evOff = onceSignal(cpu, 'ModeChanged');
+        const propsOff = waitForProp(manager, 'AutoEnabled', v => v === false);
+        await remote(mock, 'PokeEvent', 'auto', 'off');
+        const [offArg] = await evOff;
+        await propsOff;
+        check(offArg === 'manual' && cpu.Mode === 'manual',
+            'turning the switch off reports manual again',
+            `${offArg} / ${cpu.Mode}`);
+        // 收尾：场景清空、域停在手动，与 mock 默认世界一致
+        await remote(mock, 'PokeEvent', 'scene', '-');
+        await waitForProp(manager, 'Scene', v => v === '');
+        await remote(mock, 'PokeEvent', 'mode', 'cpu manual');
+        await waitForProp(cpu, 'Mode', v => v === 'manual');
+        check(cpu.Mode === 'manual', 'the world is back on the manual mode',
+            `got ${cpu.Mode}`);
+    }
+
     // ---- Cache 域 --------------------------------------------------------
     const cachePath = domains.find(d => d.kind === 'cache').path;
     const cache = await mkProxy(PolicyProxy, conn, cachePath);

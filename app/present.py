@@ -17,7 +17,7 @@
 写法一致。``strategy`` 参数既接受目录里的 ``Strategy``，也接受 id 字符串。
 """
 
-from i18n import _  # noqa: E402
+from i18n import _, daemon_  # noqa: E402
 
 from kleinia_ui.format import count_classes, count_switched  # noqa: E402
 
@@ -75,6 +75,22 @@ def strategy_description(domain, strategy):
     if entry is not None and entry.description:
         return entry.description
     return _("This policy has no description.")
+
+
+def mode_text(mode, scene):
+    """域的模式文案，与 ``schedmgr status`` 的 ``Mode:`` 列逐字一致。
+
+    msgid 属于守护进程的 kleinia-schedmgrd 域（与 CLI 同一批条目，走
+    ``daemon_()``），因此两端在任一语言下措辞相同。``mode`` 不是 "auto"
+    时为手动；``scene`` 是 wident 报告的主导场景，空串表示没有主导场景或
+    wident 不在——守护进程此时照常按映射表里的 desktop 条目生效，所以
+    "自动 · 场景：无" 的含义是"在自动模式下、没有跟随某个具体场景"。
+    """
+    if mode != "auto":
+        return daemon_("manual")
+    if scene:
+        return daemon_("auto · scene: %s") % scene
+    return daemon_("auto · scene: none")
 
 
 def group_name(group):

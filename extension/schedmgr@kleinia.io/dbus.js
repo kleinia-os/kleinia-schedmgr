@@ -21,10 +21,12 @@ export const MANAGER_XML = `
     <property name="Version" type="u" access="read"/>
     <property name="Backend" type="s" access="read"/>
     <property name="KernelRelease" type="s" access="read"/>
+    <property name="AutoEnabled" type="b" access="read"/>
+    <property name="Scene" type="s" access="read"/>
   </interface>
 </node>`;
 
-/** 域对象 — io.kleinia.Sched1 */
+/** 域对象 — io.kleinia.Sched1（设备对象没有自动模式那三项） */
 export const POLICY_XML = `
 <node>
   <interface name="io.kleinia.Sched1">
@@ -41,6 +43,7 @@ export const POLICY_XML = `
     <method name="StopStrategy"/>
     <method name="RestartStrategy"/>
     <method name="RestoreDefault"/>
+    <method name="UseAuto"/>
     <property name="CurrentStrategy" type="s" access="read"/>
     <property name="CurrentParams" type="as" access="read"/>
     <property name="DefaultStrategy" type="s" access="read"/>
@@ -49,6 +52,7 @@ export const POLICY_XML = `
     <property name="StatusMessage" type="s" access="read"/>
     <property name="PreviousStrategy" type="s" access="read"/>
     <property name="LastChangedAt" type="x" access="read"/>
+    <property name="Mode" type="s" access="read"/>
     <signal name="StrategyChanged">
       <arg type="s" name="strategy"/>
       <arg type="as" name="params"/>
@@ -56,6 +60,9 @@ export const POLICY_XML = `
     <signal name="StrategyFailed">
       <arg type="s" name="strategy"/>
       <arg type="s" name="reason"/>
+    </signal>
+    <signal name="ModeChanged">
+      <arg type="s" name="mode"/>
     </signal>
   </interface>
 </node>`;

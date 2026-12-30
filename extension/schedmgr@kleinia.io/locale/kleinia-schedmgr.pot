@@ -37,16 +37,20 @@ msgstr ""
 msgid "Extension"
 msgstr ""
 
-#: extension.js:781 extension.js:820
+#: extension.js:832 extension.js:871
 msgid "Not available"
 msgstr ""
 
-#: extension.js:669
+#: extension.js:695
 msgid "Sched Manager settings…"
 msgstr ""
 
-#: extension.js:774
+#: extension.js:825
 msgid "Service offline"
+msgstr ""
+
+#: extension.js:971
+msgid "Switch back to automatic"
 msgstr ""
 
 #: extension.js:113
@@ -61,22 +65,34 @@ msgstr ""
 msgid "Where to reach the schedmgr daemon (io.kleinia.SchedMgr)"
 msgstr ""
 
-#: extension.js:185
+#: extension.js:200
 msgid "another strategy operation is in progress; wait for it to finish, then try again"
 msgstr ""
 
-#: extension.js:183
+#: extension.js:198
 msgid "authorization denied: %s"
+msgstr ""
+
+#: extension.js:132
+msgid "auto · scene: %s"
+msgstr ""
+
+#: extension.js:133
+msgid "auto · scene: none"
 msgstr ""
 
 #: prefs.js:60
 msgid "io.kleinia.SchedMgr on the selected bus"
 msgstr ""
 
+#: extension.js:130
+msgid "manual"
+msgstr ""
+
 #: prefs.js:56
 msgid "schedmgr@kleinia.io — Kleinia policy manager"
 msgstr ""
 
-#: extension.js:800
+#: extension.js:851
 msgid "strategy failed"
 msgstr ""

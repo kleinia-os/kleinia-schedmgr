@@ -6,7 +6,8 @@
 
 页面自上而下：
 
-  1. 当前策略区：左列垂直居中排布显示名、说明与「停用」「更多操作」，右列
+  1. 当前策略区：左列垂直居中排布显示名、说明、模式行（自动/手动，必要时
+     带「切回自动」或“自动模式已在配置里关闭”）与「停用」「更多操作」，右列
      是 380×168 的示意图框与图注（窗口窄于 720 时收窄到 270）。
   2. 一条分隔线，然后是「更换策略」栏：策略数量与提示语，策略多于 6 种时
      给出用途筛选与搜索框（用途多于两种才给筛选）。
@@ -27,7 +28,7 @@ import gi
 gi.require_version("Adw", "1")
 gi.require_version("Gtk", "4.0")
 
-from gi.repository import Adw, Gio, Gtk  # noqa: E402
+from gi.repository import Adw, Gio, Gtk, Pango  # noqa: E402
 
 from i18n import _, _n  # noqa: E402
 
@@ -109,6 +110,10 @@ class ResourceView(StateView):
         self._contexts = {}
         self._narrow = None
         self._surface = None
+        # 当前策略区里的模式行；页面每次重建都重新创建，未构建时为 None
+        self._mode_label = None
+        self._auto_button = None
+        self._auto_note = None
 
         self._diagram = Diagram("none", show_labels=True, backdrop=True)
         _fit_frame(self._diagram, DIAGRAM_WIDTH)
@@ -148,6 +153,7 @@ class ResourceView(StateView):
         self.client.connect("ready", self._on_changed)
         self.client.connect("domains-changed", self._on_changed)
         self.client.connect("domain-changed", self._on_changed)
+        self.client.connect("auto-changed", self._on_changed)
         self.client.connect("device-changed", self._on_device_changed)
         self.client.connect("devices-changed", self._on_device_changed)
         self.client.connect("action-done", self._on_action_done)
@@ -213,6 +219,9 @@ class ResourceView(StateView):
     # ------------------------------------------------------------------
     def _rebuild(self, domain):
         pending = self.client.pending.get(self._path)
+        self._mode_label = None
+        self._auto_button = None
+        self._auto_note = None
         self._clear_content()
         self._content.append(self._build_current(domain, pending))
         self._content.append(Gtk.Separator())
@@ -243,6 +252,7 @@ class ResourceView(StateView):
         detail.set_width_chars(_DETAIL_CHARS)
         say.append(title)
         say.append(detail)
+        say.append(self._build_mode_row(domain))
 
         buttons = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         buttons.set_margin_top(12)
@@ -264,6 +274,47 @@ class ResourceView(StateView):
 
     def _on_stop(self, _button):
         self._window.apply_policy(self._path, "none")
+
+    def _build_mode_row(self, domain):
+        """模式行：自动 / 手动，附「切回自动」与自动模式关闭的说明。
+
+        文案与 ``schedmgr status`` 的 ``Mode:`` 列同源（见
+        :func:`present.mode_text`）。``[Auto] Enable=false`` 时守护进程对
+        每个域都报 manual 且 UseAuto 会失败，所以这里不给按钮，另起一行
+        说明自动模式已在配置里关闭；已在自动模式下的域没有可切回去的东西，
+        同样不给按钮。
+        """
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        box.set_margin_top(12)
+
+        row = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=12)
+        mode = present.mode_text(domain.mode, self.client.scene)
+        self._mode_label = Gtk.Label(
+            label=mode, xalign=0, ellipsize=Pango.EllipsizeMode.END,
+            valign=Gtk.Align.CENTER, css_classes=["caption", "dimmed"])
+        # 场景 id 是 wident 给的不透明串，可能很长：单行显示并把全文放进
+        # 工具提示，宁可省略也不让整行把示意图挤窄
+        self._mode_label.set_tooltip_text(mode)
+        row.append(self._mode_label)
+        if not self.client.auto_enabled:
+            self._auto_note = Gtk.Label(
+                label=_("Automatic mode is disabled in the configuration "
+                        "([Auto] Enable=false)."),
+                xalign=0, wrap=True, css_classes=["caption", "dimmed"])
+        elif domain.mode != "auto":
+            self._auto_button = Gtk.Button(
+                label=_("Switch back to automatic"),
+                css_classes=["flat"], valign=Gtk.Align.CENTER)
+            self._auto_button.connect("clicked", self._on_use_auto)
+            row.append(self._auto_button)
+        box.append(row)
+        if self._auto_note is not None:
+            box.append(self._auto_note)
+        return box
+
+    def _on_use_auto(self, _button):
+        context = self.client.use_auto(self._path)
+        self._contexts[context] = (_("Switched back to automatic"), None)
 
     def _build_more_button(self, domain, running):
         button = Gtk.Button(icon_name="view-more-symbolic",
@@ -486,7 +537,7 @@ class ResourceView(StateView):
         current = domain.current or "none"
         busy_target = None
         if pending is not None and pending not in ("stop", "restart",
-                                                  "restore"):
+                                                  "restore", "auto"):
             busy_target = pending
         show_labels = not self._narrow
         for key in order:

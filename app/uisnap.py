@@ -25,6 +25,8 @@
     临时的空名持有者制造“曾出现又消失、从未就绪”；``fail`` 先 ``fail-next``
     再经 ``window.apply_policy()`` 触发一次切换；``more`` 用 ``add-domain`` /
     ``add-strategies`` 后重连；``unavail`` 用 ``set-available cpu false``；
+    ``auto`` / ``manual`` / ``off`` 用 mock 的 ``auto`` / ``scene`` / ``mode``
+    注入出三种模式（自动带场景、自动仍开着但三域手动、自动在配置里关闭）；
     ``lost`` 用 ``vanish`` 截取“曾连上后断开”的横幅态：只要要求 ``down``
     就一并导出，便于与从未连上的画面区分；
   * 导航到目标页后等布局稳定（连续两帧 ``compute_bounds`` 一致且 300 ms
@@ -75,8 +77,13 @@ ROOT_PATH = "/io/kleinia/SchedMgr"
 MOCK_SERVICE = "io.kleinia.Mock1"
 
 PAGES = ("overview", "cpu", "cache", "io")
-STATES = ("default", "load", "fail", "more", "unavail", "down")
+STATES = ("default", "auto", "manual", "off", "load", "fail", "more",
+          "unavail", "down")
 RESOURCE_PAGES = ("cpu", "cache", "io")
+# 自动模式三态只在资源页上呈现；场景 id 取映射表里已登记的一个（id 对
+# schedmgr 不透明，原样显示）
+MODE_STATES = ("auto", "manual", "off")
+AUTO_SCENE = "game"
 
 SETTLE_QUIET_MS = 300
 SETTLE_LIMIT_MS = 5000
@@ -650,9 +657,53 @@ class SnapshotRun:
                 self.skip(page, "down",
                           "the never-connected state is shown by the "
                           "overview page alone")
+        # 模式行只长在资源页上：概览没有模式状态可看
+        for state in MODE_STATES:
+            if ("overview", state) in self.requested:
+                self.skip("overview", state,
+                          "the mode states only show on the resource pages")
 
     def scenario_default(self):
         self.capture_all("default")
+
+    def scenario_auto(self):
+        """自动模式三态：带场景 / 手动（自动仍开着）/ 自动在配置里关闭。
+
+        sim 后端的 AutoEnabled 恒为 false，三态全靠 Mock1 的 auto / scene /
+        mode 注入；收尾恢复成 mock 默认世界（关闭、无场景、三域手动），后面
+        的状态照旧跑在默认态上。
+        """
+        if not any(state in MODE_STATES for _page, state in self.requested):
+            return
+
+        def modes():
+            return [domain.mode for domain in self.window.client.domains]
+
+        def expects(mode):
+            return lambda: all(value == mode for value in modes())
+
+        self.poke("auto", "on")
+        self.poke("scene", AUTO_SCENE)
+        self.poke("mode", "all auto")
+        if not pump(8, expects("auto")):
+            raise SnapError("the client never reported the automatic mode "
+                            "after the mock enabled it: %s" % modes())
+        self.capture_all("auto", pages=RESOURCE_PAGES)
+        self.poke("mode", "all manual")
+        if not pump(8, expects("manual")):
+            raise SnapError("the client never reported the manual mode "
+                            "after the mock pinned the domains: %s" % modes())
+        self.capture_all("manual", pages=RESOURCE_PAGES)
+        self.poke("auto", "off")
+        if not pump(8, expects("manual")):
+            raise SnapError("the client never reported the manual mode "
+                            "after the mock disabled the automatic mode: %s"
+                            % modes())
+        self.capture_all("off", pages=RESOURCE_PAGES)
+        self.poke("scene", "-")
+        if not pump(8, lambda: self.window.client.scene == ""):
+            raise SnapError("the client kept the scene '%s' after the mock "
+                            "cleared it" % self.window.client.scene)
 
     def scenario_unavail(self):
         self.poke("set-available", "cpu false")
@@ -733,6 +784,7 @@ class SnapshotRun:
         self.start_mock()
         self.preflight_pages()
         self.scenario_default()
+        self.scenario_auto()
         if self.wants("unavail"):
             self.scenario_unavail()
         self.scenario_fail()

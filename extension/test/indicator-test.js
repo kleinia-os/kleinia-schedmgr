@@ -220,6 +220,49 @@ async function main() {
         'descriptions go to the accessible name only',
         `${described.length}/${items.length}`);
 
+    // ---- 模式行与「切回自动」 -------------------------------------------
+    // 菜单第一行是该域的模式/场景，与桌面应用、schedmgr status 同一措辞；
+    // 自动模式在配置里开着且该域已被钉为手动时，策略项之后才有「切回自动」
+    const modeItem = () => cpuEntry().controller._modeItem;
+    const autoItem = () => cpuEntry().controller._autoItem;
+    check(modeItem()?.text === 'manual',
+        'the first menu line is the mode ("manual" while [Auto] Enable is off)',
+        modeItem()?.text);
+    check(cpuToggle.menu.children[0].children[0] === modeItem(),
+        'the mode line sits above the strategy items');
+    check(autoItem() === null,
+        'no "Switch back to automatic" item while the automatic mode is off');
+
+    poke('auto', 'on');
+    poke('scene', 'game');
+    poke('mode', 'cpu auto');
+    await until(() => modeItem()?.text === 'auto · scene: game',
+        'the mode line follows AutoEnabled + the scene feed', 10000);
+    check(autoItem() === null,
+        'no "Switch back to automatic" item while the domain is already auto');
+
+    poke('mode', 'cpu manual');
+    await until(() => autoItem() !== null,
+        'pinning the domain adds the "Switch back to automatic" item', 10000);
+    check(modeItem()?.text === 'manual', 'the mode line reads manual after a pin',
+        modeItem()?.text);
+    check(cpuToggle.menu.children.at(-1).text === SETTINGS_ITEM,
+        'the settings item stays last with the auto item present',
+        cpuToggle.menu.children.at(-1)?.text);
+    autoItem().emit('activate', autoItem());
+    await until(() => cpuEntry().controller.proxy.Mode === 'auto',
+        'activating the item calls UseAuto on the daemon', 10000);
+    await until(() => autoItem() === null,
+        'the item disappears once the domain is automatic again', 10000);
+    check(modeItem()?.text === 'auto · scene: game',
+        'the mode line returns to auto + scene', modeItem()?.text);
+
+    poke('auto', 'off');
+    await until(() => modeItem()?.text === 'manual' && autoItem() === null,
+        'turning the switch off drops the item and reads manual again', 10000);
+    poke('scene', '-');
+    poke('mode', 'cpu manual');
+
     // ---- hidden-resources：被隐藏的 kind 不显示开关 -----------------------
     settings.set_strv('hidden-resources', ['cache']);
     await until(() => indicator._controllers.size === domains.length - 1 &&

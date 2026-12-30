@@ -63,13 +63,14 @@ CONNECTION_DISCONNECTED = "disconnected"
 RECONNECT_GRACE_MS = 8000
 
 # 状态变更类方法（ApplyStrategy / ApplyStrategyWithParams / StopStrategy /
-# RestartStrategy / RestoreDefault）的超时。daemon 应答前可能等待 polkit
-# 授权最长 300 s，客户端超时必须晚于它（330 s），否则授权对话框还没关闭
-# 就会误报超时失败。读取类（ListStrategies、ListDomains、属性）保持
+# RestartStrategy / RestoreDefault / UseAuto）的超时。daemon 应答前可能等待
+# polkit 授权最长 300 s，客户端超时必须晚于它（330 s），否则授权对话框还没
+# 关闭就会误报超时失败。读取类（ListStrategies、ListDomains、属性）保持
 # GDBus 默认超时。
 TIMEOUT_MUTATING_MS = 330000
 _MUTATING_METHODS = ("ApplyStrategy", "ApplyStrategyWithParams",
-                     "StopStrategy", "RestartStrategy", "RestoreDefault")
+                     "StopStrategy", "RestartStrategy", "RestoreDefault",
+                     "UseAuto")
 
 # io.kleinia.Sched1.* 与 DBus 错误的友好文案（英文源串 + gettext；
 # zh_CN 译本在 locale/ 下——这些是 UI 横幅/Toast 文案，属 i18n 范围）
@@ -99,6 +100,20 @@ FRIENDLY_ERRORS = {
 _IN_PROGRESS_TEXT = "another strategy operation is in progress"
 
 
+def dbus_error_name(err):
+    """GDBus 错误的 D-Bus 错误名；GLib/GIO 自身的错误（超时、断连等）返回 None。
+
+    GDBus 把错误名拼在消息正文前面（``GDBus.Error:<name>: <detail>``），
+    所以错误名只能从正文里取。
+    """
+    msg = getattr(err, "message", None) or str(err)
+    if not msg.startswith("GDBus.Error:"):
+        return None
+    rest = msg[len("GDBus.Error:"):].strip()
+    name = rest.split(":", 1)[0].strip()
+    return name or None
+
+
 def friendly_dbus_error(err):
     """把 GLib.Error(GDBus) 转成人读文案（未授权 / 操作在途 / 超时给准确提示）。
 
@@ -114,15 +129,11 @@ def friendly_dbus_error(err):
         # 本地超时先于 daemon 应答：操作可能仍在后台完成（如 polkit 延迟后放行）
         return _("The operation timed out — the daemon may still complete "
                  "it in the background.")
-    name = None
+    name = dbus_error_name(err)
     detail = msg
-    if msg.startswith("GDBus.Error:"):
+    if name is not None:
         rest = msg[len("GDBus.Error:"):].strip()
-        if ":" in rest:
-            name, detail = rest.split(":", 1)
-            name, detail = name.strip(), detail.strip()
-        else:
-            name = rest
+        detail = rest.split(":", 1)[1].strip() if ":" in rest else ""
     if name == "io.kleinia.Sched1.Failed" and _IN_PROGRESS_TEXT in detail:
         return _("Another strategy operation is in progress — wait for it "
                  "to finish and try again.")
@@ -170,6 +181,10 @@ class DomainState(NamedTuple):
     strategies: tuple
     groups: tuple
     loading: bool
+    # "auto" while the scene mapping drives this domain, "manual" once an
+    # explicit switch pinned it or while [Auto] Enable is off (the daemon
+    # reports "manual" in every one of those cases)
+    mode: str
 
 
 class DeviceState(NamedTuple):
@@ -206,6 +221,8 @@ class SchedMgrClient(GObject.Object):
       devices-changed()              设备清单增删
       strategy-failed(str path, str strategy, str reason)
                                      Sched1.StrategyFailed 透传（reason 已翻译）
+      auto-changed()                 Manager1.AutoEnabled 或 Manager1.Scene 变化
+                                     （每个域的模式文案都由此决定，界面整体重绘）
       action-error(str context, str message)   方法调用失败（message 可直显）
       action-done(str context)                 方法调用成功
 
@@ -226,6 +243,7 @@ class SchedMgrClient(GObject.Object):
         "devices-changed": (GObject.SignalFlags.RUN_FIRST, None, ()),
         "strategy-failed": (GObject.SignalFlags.RUN_FIRST, None,
                             (str, str, str)),
+        "auto-changed": (GObject.SignalFlags.RUN_FIRST, None, ()),
         "action-error": (GObject.SignalFlags.RUN_FIRST, None, (str, str)),
         "action-done": (GObject.SignalFlags.RUN_FIRST, None, (str,)),
     }
@@ -727,6 +745,7 @@ class SchedMgrClient(GObject.Object):
                                        "PreviousStrategy", "")),
             "last_changed_at": int(self._prop(path, IFACE_POLICY,
                                               "LastChangedAt", 0)),
+            "mode": str(self._prop(path, IFACE_POLICY, "Mode", "manual")),
             "loading": path in self._loading,
         }
 
@@ -750,6 +769,7 @@ class SchedMgrClient(GObject.Object):
             strategies=self._strategies.get(path, ()),
             groups=self._groups.get(path, ()),
             loading=props["loading"],
+            mode=props["mode"],
         )
         self._domain_state[path] = state
         return state
@@ -791,6 +811,13 @@ class SchedMgrClient(GObject.Object):
                 keys = set()
         invalidated = list(invalidated or [])
         if iface == IFACE_MANAGER:
+            # AutoEnabled 与 Scene 决定每个域的模式文案（daemon 侧
+            # AutoEnabled 只是配置值，随重启改变；Scene 随 wident 的主导
+            # 场景变化），两者任一变化都要让界面重画模式行
+            if keys & {"AutoEnabled", "Scene"} \
+                    or invalidated and set(invalidated) & {"AutoEnabled",
+                                                           "Scene"}:
+                self.emit("auto-changed")
             return
         if iface == IFACE_IO:
             if "Devices" in keys or "Devices" in invalidated:
@@ -822,6 +849,15 @@ class SchedMgrClient(GObject.Object):
                 strategy, reason = params.unpack()
                 self.emit("strategy-failed", path, str(strategy),
                           _daemon_text(str(reason)))
+            elif signal == "ModeChanged":
+                # daemon 先发 ModeChanged、再发 PropertiesChanged(Mode)；两条
+                # 都重建一次，覆盖客户端只收到其中一条的场合
+                if path in self._domain_meta:
+                    self._rebuild_domain(path)
+                    self.emit("domain-changed", path)
+                else:
+                    self._rebuild_device(path)
+                    self.emit("device-changed", path)
         elif iface == IFACE_IO and signal == "DevicesChanged":
             self._sync_devices_from_proxy(proxy, path)
 
@@ -841,6 +877,17 @@ class SchedMgrClient(GObject.Object):
     @property
     def pending(self):
         return dict(self._pending)
+
+    @property
+    def auto_enabled(self):
+        """``[Auto] Enable`` 的当前值（Manager1.AutoEnabled，只读配置值）。"""
+        return bool(self._prop(ROOT_PATH, IFACE_MANAGER, "AutoEnabled",
+                               False))
+
+    @property
+    def scene(self):
+        """wident 最近报告的主导场景 id；无主导场景或 wident 不在时为空串。"""
+        return str(self._prop(ROOT_PATH, IFACE_MANAGER, "Scene", ""))
 
     def domain(self, path):
         return self._domain_state.get(path)
@@ -916,10 +963,11 @@ class SchedMgrClient(GObject.Object):
         self._pending[path] = target
         self._pending_context[path] = context
         proxy.call(method, params_v, Gio.DBusCallFlags.NONE, timeout_ms, None,
-                   self._call_done, (path, target, context, self._generation))
+                   self._call_done,
+                   (path, target, context, method, self._generation))
 
     def _call_done(self, source, result, user_data):
-        path, target, context, generation = user_data
+        path, target, context, method, generation = user_data
         if generation != self._generation:
             return
         if self._pending.get(path) == target:
@@ -928,9 +976,25 @@ class SchedMgrClient(GObject.Object):
         try:
             source.call_finish(result)
         except GLib.Error as err:
-            self.emit("action-error", context, friendly_dbus_error(err))
+            self.emit("action-error", context, self._error_text(method, err))
         else:
             self.emit("action-done", context)
+
+    @staticmethod
+    def _error_text(method, err):
+        """方法失败的人读文案。
+
+        UseAuto 在 ``[Auto] Enable=false`` 时回 NotSupported，而 NotSupported
+        的通用文案讲的是“参数只对 CPU 调度器有意义”，用在这里会指错原因；
+        该路径改成直说自动模式已在配置里关闭（界面本来就不提供这个按钮，
+        只有配置在运行期被改掉时才走得到）。这句与资源页模式行下的说明是
+        同一个 msgid，改一处要同步另一处。
+        """
+        if method == "UseAuto" \
+                and dbus_error_name(err) == "io.kleinia.Sched1.NotSupported":
+            return _("Automatic mode is disabled in the configuration "
+                     "([Auto] Enable=false).")
+        return friendly_dbus_error(err)
 
     def apply(self, path, strategy_id, params=None):
         """应用策略；params 非 None 且域为 CPU 时用 ApplyStrategyWithParams。"""
@@ -963,4 +1027,14 @@ class SchedMgrClient(GObject.Object):
         context = "restore:%s" % path
         self._begin_mutation(path, "RestoreDefault", None, context,
                              "restore")
+        return context
+
+    def use_auto(self, path):
+        """把该域切回自动模式（Sched1.UseAuto，守护进程随后立即评估一次）。
+
+        ``[Auto] Enable=false`` 时守护进程回 NotSupported 并说明原因，
+        界面据 client.auto_enabled 事先就不提供该操作。
+        """
+        context = "auto:%s" % path
+        self._begin_mutation(path, "UseAuto", None, context, "auto")
         return context

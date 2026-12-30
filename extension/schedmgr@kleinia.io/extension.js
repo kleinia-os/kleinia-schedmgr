@@ -119,6 +119,21 @@ function currentId(current) {
 }
 
 /**
+ * 模式与场景的一行文字，与桌面应用的模式行、`schedmgr status` 的 `Mode:`
+ * 列逐字相同（msgid 相同，只是各用自己进程的 gettext 域）。Scene 是 wident
+ * 最近报告的主导场景，空串表示没有主导场景或 wident 不在——守护进程此时
+ * 照常按映射表里的 desktop 条目生效。
+ */
+function modeLabel(proxy, manager) {
+    const mode = String(proxy?.Mode ?? 'manual');
+    if (mode !== 'auto')
+        return _('manual');
+    const scene = String(manager?.Scene ?? '');
+    return scene !== '' ? _('auto · scene: %s').format(scene)
+        : _('auto · scene: none');
+}
+
+/**
  * 单出参方法的返回形状兼容：gjs 的 *Remote 回调对 a(...) 的返回值可能多包一
  * 层（[行数组]），也可能直接给出行数组；这里统一展平成行数组。
  */
@@ -379,6 +394,7 @@ class SchedMgrService {
             kind: entry.kind,
             title: entry.title,
             proxy: entry.proxy,
+            manager: gen.manager,
         })));
     }
 
@@ -639,6 +655,12 @@ class ShellWindowSource {
  *
  * 状态全部来自 DBus 信号与属性缓存（禁止轮询）。副标题优先级：
  * 失败原因 > 域不可用（StatusMessage）> 当前策略显示名 > 服务离线。
+ *
+ * 菜单第一行是该域的模式/场景（与桌面应用、`schedmgr status` 同一措辞），
+ * 策略项之后是「切回自动」——只在自动模式开着（Manager1.AutoEnabled）且
+ * 该域当前是手动时出现，调用 Sched1.UseAuto()。两条状态都跟着
+ * Sched1.ModeChanged / PropertiesChanged(Mode) 与 Manager1 的
+ * PropertiesChanged(AutoEnabled|Scene) 更新。
  */
 class DomainController {
     /**
@@ -654,10 +676,14 @@ class DomainController {
         this._onMenuOpened = onMenuOpened;
 
         this._proxy = null;
+        this._manager = null;  // Manager1 代理：AutoEnabled / Scene 的来源
         this._dbusIds = [];
         this._propIds = [];
+        this._managerIds = [];
         this._strategies = []; // [{id, name, description}]，目录顺序
         this._items = [];      // [{id, item}]
+        this._modeItem = null; // 菜单第一行的模式/场景状态
+        this._autoItem = null; // 「切回自动」，不适用时不进菜单
         this._failureText = '';
         this._busy = false;
         this._destroyed = false;
@@ -700,8 +726,13 @@ class DomainController {
         this._syncHeader();
     }
 
-    /** 服务就绪：接管代理，做一次属性缓存同步 + 拉策略列表 */
-    attach(proxy) {
+    /**
+     * 服务就绪：接管代理，做一次属性缓存同步 + 拉策略列表。
+     *
+     * manager 是同一代里的 Manager1 代理（AutoEnabled / Scene）；模式行与
+     * 「切回自动」是否出现都由它与本域的 Mode 共同决定。
+     */
+    attach(proxy, manager) {
         this.detach();
         if (!proxy) {
             this._showUnavailable();
@@ -709,7 +740,9 @@ class DomainController {
         }
 
         this._proxy = proxy;
+        this._manager = manager ?? null;
         this._dbusIds = [
+            proxy.connectSignal('ModeChanged', () => this._rebuildMenu()),
             proxy.connectSignal('StrategyChanged', (p, _owner, args) => {
                 const [strategy] = args;
                 // 策略失败后 daemon 会补发 StrategyChanged("") 报告卸载，
@@ -733,10 +766,21 @@ class DomainController {
                     this._syncState();
                 if ('Available' in props || 'StatusMessage' in props)
                     this._refreshStrategies();
-                if ('DefaultStrategy' in props)
+                // Mode 与 DefaultStrategy 都只影响菜单自身的构造
+                if ('DefaultStrategy' in props || 'Mode' in props)
                     this._rebuildMenu();
             }),
         ];
+        if (this._manager) {
+            this._managerIds = [
+                this._manager.connect('g-properties-changed', (p, changed) => {
+                    const props = changed ? changed.deepUnpack() : {};
+                    // AutoEnabled 决定「切回自动」是否出现，Scene 只改模式行文字
+                    if ('AutoEnabled' in props || 'Scene' in props)
+                        this._rebuildMenu();
+                }),
+            ];
+        }
         this._refreshStrategies();
         this._syncState();
     }
@@ -751,6 +795,13 @@ class DomainController {
             this._propIds = [];
             this._proxy = null;
         }
+        if (this._manager) {
+            disconnectAll(this._manager, {propIds: this._managerIds});
+            this._managerIds = [];
+            this._manager = null;
+        }
+        this._modeItem = null;
+        this._autoItem = null;
         this._clearFailure();
         this._strategies = [];
         this._showOfflineMenu();
@@ -837,6 +888,7 @@ class DomainController {
     _syncItemSensitivity() {
         for (const {item} of this._items)
             item.setSensitive(!this._busy);
+        this._autoItem?.setSensitive(!this._busy);
     }
 
     /** 异步拉取策略列表（初次加载一次，之后靠属性变更重建） */
@@ -887,12 +939,22 @@ class DomainController {
         return chosen.slice(0, MAX_STRATEGY_ITEMS);
     }
 
-    /** 重建策略项：可见文字是显示名，说明只进无障碍名称 */
+    /**
+     * 重建菜单：第一行是模式/场景状态（不可点），随后是策略项，策略项之后
+     * 按需给一个「切回自动」。设备与策略项都不改这条状态行的位置与文字。
+     */
     _rebuildMenu() {
         const proxy = this._proxy;
         this._section.removeAll();
         this._items = [];
+        this._modeItem = null;
+        this._autoItem = null;
 
+        if (proxy) {
+            this._modeItem = new PopupMenu.PopupMenuItem(
+                modeLabel(proxy, this._manager), {reactive: false});
+            this._section.addMenuItem(this._modeItem);
+        }
         if (proxy && proxy.Available !== false) {
             for (const id of this._selection()) {
                 const entry = this._entry(id);
@@ -904,9 +966,52 @@ class DomainController {
                 this._section.addMenuItem(item);
                 this._items.push({id, item});
             }
+            if (this._canUseAuto(proxy)) {
+                this._autoItem = new PopupMenu.PopupMenuItem(
+                    _('Switch back to automatic'));
+                this._autoItem.connect('activate', () => this._useAuto());
+                this._section.addMenuItem(this._autoItem);
+            }
         }
         this._syncItemSensitivity();
         this._syncState();
+    }
+
+    /**
+     * 「切回自动」的出现条件：自动模式在配置里开着，且该域已被某次显式切换
+     * 固定为手动。AutoEnabled=false 时 daemon 的 UseAuto 一律拒绝，已处于
+     * auto 的域也没有可切回去的东西，两种情况都不给这一项。
+     */
+    _canUseAuto(proxy) {
+        return this._manager?.AutoEnabled === true
+            && String(proxy.Mode ?? 'manual') !== 'auto';
+    }
+
+    /** 把该域交还给映射表（Sched1.UseAuto）；结果一律等 ModeChanged 回来 */
+    _useAuto() {
+        const proxy = this._proxy;
+        if (!proxy || this._busy || this._destroyed)
+            return;
+        this._clearFailure();
+        this._onAttention?.(false);
+        this._busy = true;
+        this._syncItemSensitivity();
+        try {
+            policyCall(proxy, 'UseAuto', null, (_value, error) => {
+                if (this._destroyed || this._proxy !== proxy)
+                    return; // 控制器已销毁或代理换代：不得再触碰任何部件
+                this._busy = false;
+                this._syncItemSensitivity();
+                if (error)
+                    this._showFailure(describeApplyError(error));
+                else
+                    this._onAttention?.(false);
+            });
+        } catch (e) {
+            this._busy = false;
+            this._syncItemSensitivity();
+            warn('UseAuto call', e);
+        }
     }
 
     _updateOrnaments(current) {
@@ -991,7 +1096,7 @@ class SchedMgrIndicator extends QuickSettings.SystemIndicator {
                 }
                 entry.controller.setTitle(domainTitle(domain));
                 if (entry.controller.proxy !== domain.proxy)
-                    entry.controller.attach(domain.proxy);
+                    entry.controller.attach(domain.proxy, domain.manager);
             }
         } catch (e) {
             warn('apply domains', e);
@@ -1029,7 +1134,7 @@ class SchedMgrIndicator extends QuickSettings.SystemIndicator {
         this._controllers.set(domain.kind, {toggle, controller});
         this.quickSettingsItems.push(toggle);
         this._insertItem(toggle);
-        controller.attach(domain.proxy);
+        controller.attach(domain.proxy, domain.manager);
     }
 
     /**

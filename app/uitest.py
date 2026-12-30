@@ -2023,6 +2023,132 @@ def steps_small_catalog():
 
 
 # ---------------------------------------------------------------------------
+# 步骤：自动模式（自动带场景 / 手动 / 自动关闭）
+# ---------------------------------------------------------------------------
+def steps_auto_mode():
+    """三种模式状态下的模式行与「切回自动」。
+
+    mock 默认与 sim 后端一致（AutoEnabled=false、Scene=""、三域 manual），
+    三种状态全靠 Mock1.PokeEvent 的 auto / scene / mode 注入构造：先打开
+    自动并给一个主导场景，再把三域切成 auto；随后把三域切回 manual（自动
+    仍开着，于是出现「切回自动」）；最后关掉自动总开关（模式行回到手动，
+    并多一行“自动模式已在配置里关闭”）。收尾恢复默认三态，后面的步骤照
+    旧跑在 AutoEnabled=false 上。
+    """
+    SCENE = "game"
+
+    def modes():
+        return {entry.kind: entry.mode for entry in WIN.client.domains}
+
+    def check_page(kind):
+        content = visible_content()
+        label = content._mode_label
+        check("%s 页：模式行「%s」" % (kind, EXPECT["text"]),
+              label is not None and label.get_text() == EXPECT["text"],
+              label and label.get_text())
+        button = content._auto_button
+        check("%s 页：%s「切回自动」" % (kind, "有" if EXPECT["button"]
+                                       else "没有"),
+              (button is not None) == EXPECT["button"],
+              button and button.get_label())
+        note = content._auto_note
+        if EXPECT["note"]:
+            check("%s 页：说明自动模式已在配置里关闭" % kind,
+                  note is not None and note.get_text() == EXPECT["note"],
+                  note and note.get_text())
+        else:
+            check("%s 页：没有自动模式关闭的说明" % kind, note is None,
+                  note and note.get_text())
+
+    def each_page(callback):
+        for kind in KINDS:
+            step(0, lambda kind=kind: WIN.navigate_to(kind))
+            wait_for("%s 页：切换到 %s 页" % (kind, kind),
+                     lambda kind=kind: visible_page().get_title()
+                     == daemon_(PAGE_TITLES[kind]), timeout_ms=6000)
+            step(100, lambda kind=kind: callback(kind))
+            step(0, lambda: WIN.navigate_overview())
+
+    def use_auto():
+        content = visible_content()
+        check("切回自动：按钮在 CPU 页上可点",
+              content._auto_button is not None
+              and content._auto_button.get_sensitive())
+        if content._auto_button is not None:
+            content._auto_button.emit("clicked")
+
+    EXPECT = {"text": "", "button": False, "note": ""}
+
+    def set_expect(text, button, note):
+        EXPECT.update(text=text, button=button, note=note)
+
+    # 1. 自动 + 场景
+    step(0, lambda: poke("auto", "on"))
+    step(0, lambda: poke("scene", SCENE))
+    step(0, lambda: poke("mode", "all auto"))
+    wait_for("三域都报告 auto",
+             lambda: all(mode == "auto" for mode in modes().values()), detail=modes)
+    step(0, lambda: set_expect(daemon_("auto · scene: %s") % SCENE, False, ""))
+    each_page(check_page)
+
+    # 2. 手动（自动仍开着）→ 「切回自动」把某一个域交还给映射
+    step(0, lambda: poke("mode", "all manual"))
+    wait_for("三域都报告 manual",
+             lambda: all(mode == "manual" for mode in modes().values()),
+             detail=modes)
+    step(0, lambda: set_expect(daemon_("manual"), True, ""))
+    each_page(check_page)
+    step(0, lambda: WIN.navigate_to("cpu"))
+    wait_for("手动状态回到 CPU 页",
+             lambda: visible_page().get_title() == daemon_(PAGE_TITLES["cpu"]))
+    step(100, use_auto)
+    wait_for("UseAuto 后 CPU 域回到 auto", lambda: domain("cpu").mode == "auto",
+             detail=lambda: domain("cpu").mode)
+    step(100, lambda: check(
+        "UseAuto 后 CPU 页的模式行是自动 + 场景",
+        visible_content()._mode_label is not None
+        and visible_content()._mode_label.get_text()
+        == daemon_("auto · scene: %s") % SCENE,
+        visible_content()._mode_label
+        and visible_content()._mode_label.get_text()))
+    step(0, lambda: check(
+        "UseAuto 成功 → Toast「已切回自动」",
+        _("Switched back to automatic") in toast_titles(),
+        toast_titles()[-1:]))
+    step(0, lambda: check(
+        "UseAuto 后 mock 侧记录 CPU 域 Mode=auto",
+        mock_state().get(CPU_PATH, {}).get("Mode") == "auto",
+        mock_state().get(CPU_PATH, {}).get("Mode")))
+    step(0, dismiss_toasts)
+    step(0, lambda: poke("mode", "cpu manual"))
+    wait_for("CPU 域切回 manual", lambda: domain("cpu").mode == "manual",
+             detail=lambda: domain("cpu").mode)
+
+    # 3. 自动在配置里关闭
+    step(0, lambda: poke("auto", "off"))
+    wait_for("关闭自动后三域都报告 manual",
+             lambda: all(mode == "manual" for mode in modes().values()),
+             detail=modes)
+    step(0, lambda: set_expect(
+        daemon_("manual"), False,
+        _("Automatic mode is disabled in the configuration "
+          "([Auto] Enable=false).")))
+    each_page(check_page)
+
+    # 收尾：场景清空，三域停在 manual（与 mock 默认世界一致）
+    step(0, lambda: poke("scene", "-"))
+    step(0, lambda: poke("mode", "all manual"))
+    step(0, lambda: check("收尾后 AutoEnabled 仍是 false",
+                          WIN.client.auto_enabled is False,
+                          WIN.client.auto_enabled))
+    step(0, lambda: check("收尾后 Scene 是空串", WIN.client.scene == "",
+                          WIN.client.scene))
+    step(0, lambda: WIN.navigate_to("cpu"))
+    wait_for("收尾后回到 CPU 页",
+             lambda: visible_page().get_title() == daemon_(PAGE_TITLES["cpu"]))
+
+
+# ---------------------------------------------------------------------------
 # 步骤：无障碍与示意图
 # ---------------------------------------------------------------------------
 def steps_accessibility():
@@ -2224,6 +2350,7 @@ def build_steps():
     steps_unavailable()
     steps_failure()
     steps_small_catalog()
+    steps_auto_mode()
     steps_accessibility()
     steps_layout()
     steps_shortcut()

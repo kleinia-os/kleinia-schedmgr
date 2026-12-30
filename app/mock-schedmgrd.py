@@ -10,6 +10,9 @@
 接口面（与 C daemon 的 XML 一致）：
   io.kleinia.Manager1      @ /io/kleinia/SchedMgr
       Version=1 / Backend="sim" / KernelRelease
+      AutoEnabled(b) / Scene(s)        [Auto] Enable 与 wident 的主导场景；
+                                      sim 后端这两项恒为 false / 空串，只有
+                                      mock 的 PokeEvent 能改（见下）
       ListDomains() -> a(sss)   每项 (object_path, kind, title_msgid)，按显示
                                 顺序：Cpu, Cache, Io，其后是按 add-domain 创建
                                 的资源类型；kind 为 "cpu" / "cache" / "io" /
@@ -29,12 +32,14 @@
                                      说明的分组第二项为空串（未登记策略的
                                      空分组也一样）
       ApplyStrategy(s) / ApplyStrategyWithParams(s, as) / StopStrategy() /
-      RestartStrategy() / RestoreDefault()
+      RestartStrategy() / RestoreDefault() / UseAuto()
       属性（只读）：CurrentStrategy(s)、CurrentParams(as)、DefaultStrategy(s)、
                     Description(s)、Available(b)、StatusMessage(s)、
-                    PreviousStrategy(s)、LastChangedAt(x)
+                    PreviousStrategy(s)、LastChangedAt(x)、Mode(s)
+                    Mode 只在域对象上（设备对象与 daemon 一样没有自动模式）
       信号：StrategyChanged(s strategy, as params)、
-            StrategyFailed(s strategy, s reason)
+            StrategyFailed(s strategy, s reason)、
+            ModeChanged(s mode)
   io.kleinia.Io1          @ /io/kleinia/SchedMgr/Io
       Devices(ao) + DevicesChanged()
   io.kleinia.BlockDevice1 @ /io/kleinia/SchedMgr/Io/<dev>
@@ -90,6 +95,8 @@
            DefaultStrategy mq-deadline
   目录里缺少某个 id（例如 cpu 当前策略）时不报错：该策略按未登记策略处理，
   ListStrategies 里后四字段为空串。
+  AutoEnabled=false、Scene=""、三个域报告 Mode=manual（与 sim 后端一致），
+  域上的存储 Mode 标志也全是 false——要 auto 态先用 auto / scene / mode 注入。
 
 PokeEvent(s type, s arg) 的全部 action：
   hotplug-add <dev>              插入块设备：注册 /Io/<dev> 对象（初始 elevator
@@ -154,6 +161,14 @@ PokeEvent(s type, s arg) 的全部 action：
   default <path> <value>         设置 DefaultStrategy 并发 PropertiesChanged；
                                  - 或空串表示清除
   defaults-clear-devices         清空全部设备对象的 DefaultStrategy
+  auto <on|off>                  置 Manager1.AutoEnabled 并发 PropertiesChanged；
+                                 报告值随之变化的域各发一条 ModeChanged
+  scene <id>                     置 Manager1.Scene（wident 的主导场景），
+                                 - 或空串表示无主导场景
+  mode <domain|all> <auto|manual>
+                                 置域的存储 Mode 标志（Enable=false 时报告值
+                                 仍恒为 manual）；报告值真的变了才发
+                                 ModeChanged 与 PropertiesChanged(Mode)
   vanish                         注销全部服务对象并释放总线名，模拟守护进程消失
                                  （客户端随后对 io.kleinia.SchedMgr 的一切调用失
                                  败）；进程继续运行，Mock1 仍挂在本连接的唯一名
@@ -251,6 +266,8 @@ ROOT_XML = """
     <property name="Version" type="u" access="read"/>
     <property name="Backend" type="s" access="read"/>
     <property name="KernelRelease" type="s" access="read"/>
+    <property name="AutoEnabled" type="b" access="read"/>
+    <property name="Scene" type="s" access="read"/>
   </interface>
   <interface name="io.kleinia.Sim1">
     <method name="Hotplug">
@@ -293,6 +310,7 @@ POLICY_XML = """
     <method name="StopStrategy"/>
     <method name="RestartStrategy"/>
     <method name="RestoreDefault"/>
+    <method name="UseAuto"/>
     <property name="CurrentStrategy" type="s" access="read"/>
     <property name="CurrentParams" type="as" access="read"/>
     <property name="DefaultStrategy" type="s" access="read"/>
@@ -301,6 +319,7 @@ POLICY_XML = """
     <property name="StatusMessage" type="s" access="read"/>
     <property name="PreviousStrategy" type="s" access="read"/>
     <property name="LastChangedAt" type="x" access="read"/>
+    <property name="Mode" type="s" access="read"/>
     <signal name="StrategyChanged">
       <arg type="s" name="strategy"/>
       <arg type="as" name="params"/>
@@ -308,6 +327,9 @@ POLICY_XML = """
     <signal name="StrategyFailed">
       <arg type="s" name="strategy"/>
       <arg type="s" name="reason"/>
+    </signal>
+    <signal name="ModeChanged">
+      <arg type="s" name="mode"/>
     </signal>
   </interface>
 </node>
@@ -368,12 +390,12 @@ DEVICE_XML = """
 
 # 状态变更方法集合（deny/busy/delay 注入与“在途”判断都用它）
 MUTATING_METHODS = ("ApplyStrategy", "ApplyStrategyWithParams", "StopStrategy",
-                    "RestartStrategy", "RestoreDefault")
+                    "RestartStrategy", "RestoreDefault", "UseAuto")
 
 POLICY_PROP_TYPES = {
     "CurrentStrategy": "s", "CurrentParams": "as", "DefaultStrategy": "s",
     "Description": "s", "Available": "b", "StatusMessage": "s",
-    "PreviousStrategy": "s", "LastChangedAt": "x",
+    "PreviousStrategy": "s", "LastChangedAt": "x", "Mode": "s",
 }
 
 DEVICE_NAME_RE = re.compile(r"[A-Za-z0-9_]{1,63}")
@@ -499,6 +521,7 @@ class SimDomain(object):
         self.available = True
         self.status = ""
         self.emitted_status = None  # 上次发出的 StatusMessage（联动去重）
+        self.auto_on = False        # 存储的 Mode 标志（[cpu] Mode 一类）
         self.raw = raw if raw is not None else \
             (current if kind == "device" else None)
         self.model = model
@@ -579,7 +602,20 @@ class SimDomain(object):
             "PreviousStrategy": self.previous,
             "LastChangedAt": self.changed_at,
         }
+        # 设备对象没有 Mode（daemon 的设备 XML 不带自动模式那一段）
+        if self.kind != "device":
+            props["Mode"] = self.mode()
         return props
+
+    def mode(self):
+        """报告的模式：AutoEnabled=false 时恒为 manual（与 daemon 同语义）。
+
+        设备对象不参与自动模式，恒 manual。
+        """
+        if self.kind == "device" or self.app is None \
+                or not self.app.auto_enabled:
+            return "manual"
+        return "auto" if self.auto_on else "manual"
 
 
 class BusOwner(object):
@@ -629,6 +665,10 @@ class MockDaemon(object):
         self._fail_next = None     # (strategy, reason)：cpu 域下一次应用失败
         self._fail_switch = None   # (path, strategy, lost)：下一次切换失败注入
         self._injections = {}      # path -> ("deny"|"busy", 名字, 消息) | ("delay", 毫秒)
+        # [Auto] Enable 与场景馈送。sim 后端的配置恒为关闭，这里是 mock 独有
+        # 的注入面（PokeEvent auto / scene / mode），供前端联调三种状态
+        self.auto_enabled = False
+        self.scene = ""
         root_node = Gio.DBusNodeInfo.new_for_xml(ROOT_XML)
         self._root_ifaces = [root_node.lookup_interface(name) for name in
                              (IFACE_MANAGER, IFACE_SIM)]
@@ -752,6 +792,8 @@ class MockDaemon(object):
                 "Version": GLib.Variant("u", 1),
                 "Backend": GLib.Variant("s", "sim"),
                 "KernelRelease": GLib.Variant("s", platform.release()),
+                "AutoEnabled": GLib.Variant("b", self.auto_enabled),
+                "Scene": GLib.Variant("s", self.scene),
             }
             return values.get(prop)
         if iface == IFACE_POLICY:
@@ -884,6 +926,9 @@ class MockDaemon(object):
             elif method == "RestoreDefault":
                 self._restore_default(domain)
                 invocation.return_value(None)
+            elif method == "UseAuto":
+                self._use_auto(domain)
+                invocation.return_value(None)
             else:
                 invocation.return_dbus_error(
                     "org.freedesktop.DBus.Error.UnknownMethod",
@@ -928,6 +973,9 @@ class MockDaemon(object):
 
     def _apply(self, domain, strategy, params):
         self._validate(domain, strategy, params)
+        # 请求通过校验即是一次显式手动选择：与 daemon 一样在校验之后、执行
+        # 之前把域固定为 manual（切换失败也照样固定）
+        self._pin_manual(domain)
         previous = domain.effective() if domain.kind == "device" \
             else domain.current
         if domain.kind == "cpu" and self._fail_next is not None \
@@ -1106,6 +1154,7 @@ class MockDaemon(object):
             self._apply(domain, domain.default, [])
             return
         # sim 语义：空闲时 Stop 同样成功，CurrentStrategy 规约 ""，信号照发
+        self._pin_manual(domain)
         previous = domain.current
         self._set_current(domain, "", [])
         self._clear_status(domain)
@@ -1131,6 +1180,47 @@ class MockDaemon(object):
         if not domain.default:
             raise MockError("NoDefault", "no default strategy configured")
         self._apply(domain, domain.default, [])
+
+    # ------------------------------------------------------------------
+    # 自动模式（Sched1.Mode / UseAuto / ModeChanged，Manager1.AutoEnabled）
+    # ------------------------------------------------------------------
+    def _use_auto(self, domain):
+        """把该域切回自动：Enable=false 时按 daemon 原文回 NotSupported。"""
+        if not self.auto_enabled:
+            raise MockError(
+                "NotSupported",
+                "automatic mode is disabled in the configuration "
+                "([Auto] Enable=false); set Enable=true and restart "
+                "schedmgrd to use it")
+        self._set_auto_mode(domain, True)
+        self._log("AUTO  %s" % self._short(domain.path))
+
+    def _pin_manual(self, domain):
+        """D-Bus 进来的显式切换把域固定为手动；设备对象固定它所属的 io 域。"""
+        target = self.domains.get(IO_PATH) if domain.kind == "device" else domain
+        if target is not None:
+            self._set_auto_mode(target, False)
+
+    def _set_auto_mode(self, domain, auto_on):
+        """改存储的 Mode 标志，报告值真的变了才发 ModeChanged + 属性变更。"""
+        before = domain.mode()
+        domain.auto_on = auto_on
+        self._announce_mode(domain, before)
+
+    def _announce_mode(self, domain, before):
+        """报告值从 ``before`` 变成现在的值时发信号。
+
+        顺序与 daemon 一致：先 ModeChanged 再 PropertiesChanged(Mode)；两条
+        都在报告值没变时一并省略（Enable=false 时报告值恒为 manual）。
+        """
+        after = domain.mode()
+        if before == after:
+            return
+        self.conn.emit_signal(None, domain.path, IFACE_POLICY, "ModeChanged",
+                              GLib.Variant("(s)", (after,)))
+        self._emit_props(domain.path, IFACE_POLICY,
+                         {"Mode": GLib.Variant("s", after)})
+        self._log("MODE %s -> %s" % (self._short(domain.path), after))
 
     # ------------------------------------------------------------------
     # Mock1 注入接口
@@ -1293,13 +1383,46 @@ class MockDaemon(object):
                 self._emit_props(path, IFACE_POLICY, {
                     "DefaultStrategy": GLib.Variant("s", "")})
             self._log("INJECT defaults-clear-devices")
+        elif type_ == "auto":
+            enabled = self._parse_bool(arg, "auto <on|off>")
+            if enabled != self.auto_enabled:
+                before = {path: self.domains[path].mode()
+                          for path in self._domain_order
+                          if path in self.domains}
+                self.auto_enabled = enabled
+                self._emit_props(ROOT_PATH, IFACE_MANAGER, {
+                    "AutoEnabled": GLib.Variant("b", self.auto_enabled)})
+                # 报告值随总开关变化的域各发一条 ModeChanged（存储的标志不变）
+                for path, previous in before.items():
+                    self._announce_mode(self.domains[path], previous)
+            self._log("INJECT auto enabled=%s" % self.auto_enabled)
+        elif type_ == "scene":
+            self.scene = "" if arg in ("-", "") else arg
+            self._emit_props(ROOT_PATH, IFACE_MANAGER, {
+                "Scene": GLib.Variant("s", self.scene)})
+            self._log("INJECT scene '%s'" % self.scene)
+        elif type_ == "mode":
+            parts = arg.split()
+            if len(parts) != 2 or parts[1] not in ("auto", "manual"):
+                raise MockError("Failed", "usage: mode <domain|all> "
+                                          "<auto|manual>")
+            refs = ([self.domains[path] for path in self._domain_order]
+                    if parts[0] == "all" else [self._resolve_ref(parts[0])])
+            for domain in refs:
+                if domain.kind == "device":
+                    raise MockError("Failed",
+                                    "mode: %s is a device, not a domain"
+                                    % self._short(domain.path))
+                self._set_auto_mode(domain, parts[1] == "auto")
+            self._log("INJECT mode %s" % arg)
         else:
             raise MockError("Failed", "unknown poke type '%s' (%s)" % (
                 type_, "hotplug-add|hotplug-remove|set-devices|set-current|"
                        "set-previous|set-last-changed|set-available|"
                        "availability|add-domain|add-strategies|vanish|revive|"
                        "fail-next|fail-switch|fail-switch-lost|deny-next|"
-                       "busy-next|delay-next|default|defaults-clear-devices"))
+                       "busy-next|delay-next|default|defaults-clear-devices|"
+                       "auto|scene|mode"))
 
     # -- 注入用的小工具 ---------------------------------------------------
     def _two_parts(self, arg, usage):

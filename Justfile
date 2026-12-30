@@ -55,6 +55,8 @@ test: build
 # Export window screenshots plus widget geometry for review and diffing:
 # build-out/snapshots/zh_CN/<theme>/<page>.<state>.{png,json} for every page
 # and state in light + dark, and the same in C light under snapshots/C/.
+# The mode states (auto / manual / off) are repeated at 1920×1080 for both
+# locales, because that is the desktop size the mode line has to fit.
 # Needs GTK4, libadwaita and Xvfb; resource pages absent from the tree are
 # recorded as skipped.
 snapshots: build
@@ -62,7 +64,8 @@ snapshots: build
 	cd app && GDK_BACKEND=x11 LANG=zh_CN.UTF-8 xvfb-run -a -s "-screen 0 1920x1080x24 -dpi 96" python3 -I uisnap.py --all --theme both --out ../build-out/snapshots/zh_CN
 	cd app && GDK_BACKEND=x11 LANG=C.UTF-8 xvfb-run -a -s "-screen 0 1920x1080x24 -dpi 96" python3 -I uisnap.py --all --out ../build-out/snapshots/C
 	cd app && GDK_BACKEND=x11 LANG=C.UTF-8 xvfb-run -a -s "-screen 0 1920x1080x24 -dpi 96" python3 -I uisnap.py --width 640 --height 480 --all --out ../build-out/snapshots/C/640x480
-	cd app && GDK_BACKEND=x11 LANG=zh_CN.UTF-8 xvfb-run -a -s "-screen 0 2200x1400x24 -dpi 96" python3 -I uisnap.py --width 1920 --height 1080 --states overview.default,cpu.default,cache.default,io.default --out ../build-out/snapshots/zh_CN/1920x1080
+	cd app && GDK_BACKEND=x11 LANG=zh_CN.UTF-8 xvfb-run -a -s "-screen 0 2200x1400x24 -dpi 96" python3 -I uisnap.py --width 1920 --height 1080 --states overview.default,cpu.default,cache.default,io.default,cpu.auto,cpu.manual,cpu.off,cache.auto,cache.manual,cache.off,io.auto,io.manual,io.off --out ../build-out/snapshots/zh_CN/1920x1080
+	cd app && GDK_BACKEND=x11 LANG=C.UTF-8 xvfb-run -a -s "-screen 0 2200x1400x24 -dpi 96" python3 -I uisnap.py --width 1920 --height 1080 --states cpu.auto,cpu.manual,cpu.off,cache.auto,cache.manual,cache.off,io.auto,io.manual,io.off --out ../build-out/snapshots/C/1920x1080
 
 # Package the daemon + GNOME app + shell extension into an RPM.
 # packaging/install-destdir.sh stages the full tree under ./build-out/stage/
