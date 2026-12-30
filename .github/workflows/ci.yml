@@ -39,13 +39,15 @@ jobs:
         # indicator test imports its Meta typelib; fonts-dejavu-core keeps
         # text rendering deterministic under Xvfb, and fonts-noto-cjk supplies
         # the CJK glyphs the zh_CN test run and snapshots render (the runner
-        # image ships no CJK font, so they would otherwise be tofu)
+        # image ships no CJK font, so they would otherwise be tofu);
+        # libjson-c-dev is the build-time half of the json-c library
+        # schedmgrd parses the wident scene feed with
         run: |
           set -eu
           sudo apt-get update
           mutter_gir="$(apt-cache search --names-only '^gir1\.2-mutter-[0-9]+$' | awk '{print $1}' | sort -V | tail -1)"
           test -n "${mutter_gir}"
-          sudo apt-get install -y libglib2.0-dev libglib2.0-bin pkg-config dbus dbus-broker gjs python3-gi gir1.2-gtk-4.0 gir1.2-adw-1 "${mutter_gir}" xvfb fonts-dejavu-core fonts-noto-cjk
+          sudo apt-get install -y libglib2.0-dev libglib2.0-bin libjson-c-dev pkg-config dbus dbus-broker gjs python3-gi gir1.2-gtk-4.0 gir1.2-adw-1 "${mutter_gir}" xvfb fonts-dejavu-core fonts-noto-cjk
       - name: just build
         run: just build
       - name: just test
