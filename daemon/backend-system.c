@@ -1968,10 +1968,10 @@ static void sys_startup(PmApp *app)
     sys_restore_mode(app->cache, st.cache_mode);
     sys_restore_mode(app->io, st.io_mode);
     /* [Auto] Enable with a domain stored as automatic: the decision module
-     * owns that domain's state from startup and evaluates the desktop scene
-     * right away, so replaying the recorded strategy would only keep a loader
-     * alive until it is replaced.  A domain stored as manual replays what the
-     * daemon last confirmed, exactly as before. */
+     * owns that domain's state from startup and evaluates the empty scene
+     * entry (RestoreDefault) right away, so replaying the recorded strategy
+     * would only keep a loader alive until it is replaced.  A domain stored as
+     * manual replays what the daemon last confirmed, exactly as before. */
     auto_cpu = app->cfg.auto_enabled && app->cpu->auto_on;
     auto_cache = app->cfg.auto_enabled && app->cache->auto_on;
     auto_io = app->cfg.auto_enabled && app->io->auto_on;

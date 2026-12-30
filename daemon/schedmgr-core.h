@@ -318,16 +318,24 @@ GPtrArray *pm_strategy_groups(const PmCatalog *c, const GPtrArray *strategies);
 /* One domain of one scene: the strategy id the loader domain runs ("none"
  * = no policy running) plus the extra argv the table names for it.  The
  * argv is appended after the daemon's own preset arguments (the cache
- * domain's "-c <cgroup> [-w <dir>]"), which it may therefore override. */
+ * domain's "-c <cgroup> [-w <dir>]"), which it may therefore override.
+ *
+ * A NULL id means the group leaves the domain out: the domain is then
+ * evaluated exactly like RestoreDefault — driven to the strategy
+ * [Cpu]/[Cache]/[Io] DefaultStrategy names, with no extra arguments.  When
+ * that key is empty RestoreDefault reports NoDefault and changes nothing, so
+ * the evaluation leaves the domain as it runs and names no target. */
 typedef struct {
-    gchar  *id;
+    gchar  *id;          /* NULL: key omitted, domain follows RestoreDefault */
     gchar **params;      /* NULL-terminated, NULL when the scene names none */
 } PmSceneTarget;
 
-/* One [Scene.<id>] group.  dev_elevators maps a block device name to the
- * elevator the scene asks for; a device the kernel does not (or no longer
- * does) have is skipped at apply time, never a reason to reject the
- * table. */
+/* One [Scene.<id>] group.  Every key is optional, so a group may name no
+ * domain at all.  dev_elevators maps a block device name to the elevator
+ * the scene asks for; it holds only the devices the group names, and a
+ * device it does not name keeps the elevator RestoreDefault would give it.
+ * A device the kernel does not (or no longer does) have is skipped at
+ * apply time, never a reason to reject the table. */
 typedef struct {
     gchar        *id;
     PmSceneTarget cpu, cache, io;
@@ -356,25 +364,27 @@ PmSceneAllowed *pm_scene_allowed_new(const PmConfig *cfg,
 void pm_scene_allowed_free(PmSceneAllowed *a);
 
 /* Load and validate the mapping table at @table and merge the admin
- * override at @override on top.  Every scene must name Cpu, Cache and Io
- * explicitly (a missing key, an unparsable *Params value, a strategy id
- * outside @allowed, an elevator id outside @allowed->elevators or any
- * unknown key inside the group is fatal: FALSE is returned and @error
- * reads "[<group>] <key>: <reason>").  A group of @override whose scene
- * id the table already has replaces that entry as a whole, including its
+ * override at @override on top.  A key a group leaves out is not an error:
+ * the domain follows RestoreDefault (see PmSceneTarget).  A group may
+ * therefore be empty, and the table may hold no scene at all — only comments,
+ * which is what the package ships.  An unparsable *Params value, a strategy id
+ * outside @allowed, an elevator id outside @allowed->elevators, an
+ * *Params key whose domain key the group omits, or any unknown key inside
+ * the group is fatal: FALSE is returned and @error reads
+ * "[<group>] <key>: <reason>".  A group of @override whose scene id the
+ * table already has replaces that entry as a whole, including its
  * IoDevice.* lines; an id the table lacks adds the scene at the end.  A
  * missing @override file is not an error (the override is simply not in
- * effect).  The merged table must contain the "desktop" scene, the
- * fallback for an unknown, missing or failed scene; when @table itself is
- * absent or unparsable @error names "[Auto] Table".  Never returns NULL
- * without setting @error. */
+ * effect).  When @table itself is absent or unparsable @error names
+ * "[Auto] Table".  Never returns NULL without setting @error. */
 PmSceneTable *pm_scene_table_load(const gchar *table, const gchar *override,
                                   const PmSceneAllowed *allowed,
                                   GError **error);
 void pm_scene_table_free(PmSceneTable *t);
-/* The targets the table holds for @scene, or NULL when it has no entry
- * for it.  The mapping is deliberately not resolved here: an unknown
- * scene is the caller's decision (the daemon falls back to "desktop"). */
+/* The entry the table holds for @scene, or NULL when it has none.  A NULL
+ * answer is an empty entry, not an error: every domain (and every device) is
+ * then evaluated like RestoreDefault, and so is a scene id the table has
+ * never seen. */
 const PmScenePolicy *pm_scene_lookup(const PmSceneTable *t, const gchar *scene);
 
 guint64 pm_proc_starttime(pid_t pid);   /* 0 on failure (for polkit) */

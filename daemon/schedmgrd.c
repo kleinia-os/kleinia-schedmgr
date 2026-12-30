@@ -202,8 +202,8 @@ int main(int argc, char **argv)
 
     /* the scene-driven decision module owns the automatic mode: it is
      * installed only when [Auto] Enable is true, and it starts from an idle
-     * callback so the whole object tree exists when it evaluates the desktop
-     * scene for the first time */
+     * callback so the whole object tree exists when it evaluates the empty
+     * scene entry (RestoreDefault for every domain) for the first time */
     if (app.cfg.auto_enabled)
         auto_mod = pm_auto_start(&app);
 

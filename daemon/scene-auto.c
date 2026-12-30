@@ -7,7 +7,7 @@
  * is on: GetSystemState() answers the full state as a JSON string, and
  * SystemChanged(s json, t stamp) pushes it.  This module keeps the daemon's
  * domains in line with the scene the mapping table assigns them, subject to
- * the domain modes, the cooldown and the "desktop" fallback.
+ * the domain modes, the cooldown and the defaults an entry leaves out.
  *
  * Bus bookkeeping: the module subscribes on the connection the daemon already
  * owns (app->conns[0]); NameOwnerChanged tells it when io.kleinia.Wident
@@ -40,6 +40,7 @@ typedef struct {
     PmObj          *o;
     gchar          *scene;      /* scene the switch belongs to */
     gchar          *strategy;   /* strategy id / elevator that was asked for */
+    gboolean        fallback;   /* the switch applies the empty entry */
 } PmAutoOp;
 
 /* one GetSystemState round-trip: the reply belongs to the owner generation it
@@ -62,7 +63,6 @@ struct _PmAuto {
     gint64           revision;
     gchar           *reported;      /* dominant.scenario as reported, NULL if none */
     GHashTable      *failed;        /* scene id -> scene id, failed this boot */
-    GHashTable      *unknown_logged;
     GHashTable      *missing_logged; /* "<scene>/<device>" already reported */
     gint64           last_switch_sec; /* monotonic second the last batch started */
     gboolean         bypass_cooldown;
@@ -97,26 +97,19 @@ static gboolean params_equal(gchar **a, gchar **b)
 
 /* ---- pure decision helpers (unit-tested) ---- */
 
-PmAutoSceneChoice pm_auto_scene_choose(const PmSceneTable *table,
-                                      const gchar *reported,
+PmAutoSceneChoice pm_auto_scene_choose(const gchar *reported,
                                       GHashTable *failed)
 {
     PmAutoSceneChoice c;
 
     c.scene = PM_AUTO_DESKTOP;
-    c.unknown = FALSE;
     c.failed = FALSE;
     if (!reported || !*reported)
         return c;
-    if (!pm_scene_lookup(table, reported)) {
-        c.unknown = TRUE;
-        return c;
-    }
-    if (failed && g_hash_table_contains(failed, reported)) {
-        c.failed = TRUE;
-        return c;
-    }
+    /* a scene that failed this boot is still the scene wident reports; the
+     * flag sends the domains to the empty entry instead of its targets */
     c.scene = reported;
+    c.failed = (failed && g_hash_table_contains(failed, reported));
     return c;
 }
 
@@ -169,20 +162,21 @@ static void auto_op_done(PmApp *app, PmObj *o, gboolean ok, gpointer ud)
          * detailed loader failure one line above) */
         const gchar *reason = (o->status_message && *o->status_message)
                                   ? o->status_message : "no reason reported";
-        gboolean desktop = g_strcmp0(op->scene, PM_AUTO_DESKTOP) == 0;
 
         g_warning("schedmgrd: scene '%s': switching %s to '%s' failed: %s",
                   op->scene, o->name, op->strategy, reason);
-        if (!desktop) {
+        if (!op->fallback) {
             g_hash_table_add(m->failed, g_strdup(op->scene));
-            /* the reported scene falls back to "desktop" right now, without
-             * waiting for the cooldown — but only while that scene is still
-             * the one wident reports; a scene that changed meanwhile is
-             * evaluated on its own terms */
+            /* the reported scene falls back to the empty entry — every
+             * domain on its default — right now, without waiting for the
+             * cooldown, but only while that scene is still the one wident
+             * reports; a scene that changed meanwhile is evaluated on its
+             * own terms */
             refollow = g_strcmp0(m->reported, op->scene) == 0;
         }
-        /* a failed "desktop" target has nothing below it to fall back to:
-         * retrying the same targets would loop, so it is only logged */
+        /* a failure while the empty entry is being applied has nothing
+         * below it to fall back to: the defaults are the bottom, retrying
+         * them would loop, so it is only logged */
     }
     auto_op_free(op);
     if (m->stopped)
@@ -247,6 +241,7 @@ static void auto_clear_cooldown(PmAuto *m)
 typedef struct {
     PmObj        *o;
     PmSceneTarget t;     /* id / params borrowed from the table */
+    gboolean      fallback;  /* the target is the empty entry's */
 } PmAutoCand;
 
 static PmAutoOp *find_op(PmAuto *m, PmObj *o)
@@ -263,7 +258,7 @@ static PmAutoOp *find_op(PmAuto *m, PmObj *o)
 }
 
 static void auto_start_switch(PmAuto *m, PmObj *o, const gchar *scene,
-                              const PmSceneTarget *t)
+                              const PmSceneTarget *t, gboolean fallback)
 {
     PmAutoOp *op = g_new0(PmAutoOp, 1);
 
@@ -271,6 +266,7 @@ static void auto_start_switch(PmAuto *m, PmObj *o, const gchar *scene,
     op->o = o;
     op->scene = g_strdup(scene);
     op->strategy = g_strdup(t->id);
+    op->fallback = fallback;
     g_ptr_array_add(m->ops, op);
     g_message("schedmgrd: scene '%s': switching %s to '%s'", scene, o->name,
               t->id);
@@ -278,16 +274,35 @@ static void auto_start_switch(PmAuto *m, PmObj *o, const gchar *scene,
                                    auto_op_done, op);
 }
 
-static void auto_collect_domain(PmAuto *m, PmObj *o, const PmSceneTarget *t,
-                                GPtrArray *cands, gboolean *wait)
+gboolean pm_auto_resolve_target(const PmSceneTarget *entry,
+                                const gchar *default_strategy,
+                                PmSceneTarget *out)
 {
+    if (entry && entry->id) {
+        *out = *entry;
+        return TRUE;
+    }
+    if (!default_strategy || !*default_strategy)
+        return FALSE;
+    out->id = (gchar *)default_strategy;   /* borrowed, like the entry's */
+    out->params = NULL;
+    return TRUE;
+}
+
+static void auto_collect_domain(PmAuto *m, PmObj *o, const PmSceneTarget *t,
+                                gboolean fallback, GPtrArray *cands,
+                                gboolean *wait)
+{
+    PmSceneTarget want;
     PmAutoCand *c;
 
     if (!o || !o->auto_on || !o->available)
         return;
-    if (pm_auto_target_matches(t, o->current, o->current_params))
+    if (!pm_auto_resolve_target(t, o->default_strategy, &want))
         return;
-    if (g_strcmp0(t->id, "none") == 0 &&
+    if (pm_auto_target_matches(&want, o->current, o->current_params))
+        return;
+    if (g_strcmp0(want.id, "none") == 0 &&
         pm_unload_rejected_unknown(o->kind, o->current)) {
         /* a scheduler this daemon did not start cannot be unloaded; the
          * domain keeps it and the scene is not turned into a failure */
@@ -303,38 +318,61 @@ static void auto_collect_domain(PmAuto *m, PmObj *o, const PmSceneTarget *t,
     }
     c = g_new0(PmAutoCand, 1);
     c->o = o;
-    c->t = *t;
+    c->t = want;
+    c->fallback = fallback;
     g_ptr_array_add(cands, c);
 }
 
 static void auto_collect_devices(PmAuto *m, const PmScenePolicy *pol,
-                                 GPtrArray *cands, gboolean *wait)
+                                 gboolean fallback, GPtrArray *cands,
+                                 gboolean *wait)
 {
     PmApp *app = m->app;
+    GHashTable *named = pol ? pol->dev_elevators : NULL;
     GHashTableIter it;
     gpointer k, v;
+    guint i;
 
-    if (!pol->dev_elevators)
-        return;
-    g_hash_table_iter_init(&it, pol->dev_elevators);
-    while (g_hash_table_iter_next(&it, &k, &v)) {
-        const gchar *dev = k, *elevator = v;
-        PmObj *d = pm_app_find_device(app, dev);
+    /* a device the entry names but the machine does not have is skipped,
+     * never a reason to give up on the scene; one line per scene and
+     * device */
+    if (named) {
+        g_hash_table_iter_init(&it, named);
+        while (g_hash_table_iter_next(&it, &k, &v)) {
+            const gchar *dev = k;
+
+            if (pm_app_find_device(app, dev))
+                continue;
+            {
+                gchar *key = g_strdup_printf("%s/%s", pol->id, dev);
+
+                if (!g_hash_table_contains(m->missing_logged, key)) {
+                    g_warning("schedmgrd: scene '%s' names device '%s', which "
+                              "is not present; skipping its elevator", pol->id,
+                              dev);
+                    g_hash_table_add(m->missing_logged, key);
+                } else {
+                    g_free(key);
+                }
+            }
+        }
+    }
+
+    for (i = 0; i < app->devices->len; i++) {
+        PmObj *d = g_ptr_array_index(app->devices, i);
+        const gchar *elevator = named ? g_hash_table_lookup(named, d->name)
+                                      : NULL;
         PmAutoCand *c;
 
-        if (!d) {
-            /* a device that is not (or no longer) present is skipped, never a
-             * reason to give up on the scene; one line per scene and device */
-            gchar *key = g_strdup_printf("%s/%s", pol->id, dev);
-
-            if (!g_hash_table_contains(m->missing_logged, key)) {
-                g_warning("schedmgrd: scene '%s' names device '%s', which is "
-                          "not present; skipping its elevator", pol->id, dev);
-                g_hash_table_add(m->missing_logged, key);
-            } else {
-                g_free(key);
-            }
-            continue;
+        if (!elevator) {
+            /* the key is omitted: the device keeps the elevator
+             * RestoreDefault would give it, which is the default of
+             * [Io.DeviceDefaults] or [Io] DefaultStrategy.  A device without
+             * a configured default is left exactly as it is, because
+             * RestoreDefault reports NoDefault for it and changes nothing. */
+            elevator = d->default_strategy;
+            if (!elevator || !*elevator)
+                continue;
         }
         if (!d->available)
             continue;
@@ -348,14 +386,15 @@ static void auto_collect_devices(PmAuto *m, const PmScenePolicy *pol,
         c->o = d;
         c->t.id = (gchar *)elevator;
         c->t.params = NULL;
+        c->fallback = fallback;
         g_ptr_array_add(cands, c);
     }
 }
 
 /* one evaluation pass over the three domains (or the one @only object when a
  * UseAuto() hook asks for a single domain).  @force skips the cooldown, which
- * the first evaluation of a boot and the desktop fallback after a failure
- * use. */
+ * the first evaluation of a boot and the fallback to the defaults after a
+ * failure use. */
 static void auto_pass_body(PmAuto *m, gboolean force, PmObj *only)
 {
     PmApp *app = m->app;
@@ -363,28 +402,23 @@ static void auto_pass_body(PmAuto *m, gboolean force, PmObj *only)
     const PmScenePolicy *pol;
     PmObj *domains[3];
     GPtrArray *cands;
-    gboolean wait = FALSE;
+    gboolean fallback, wait = FALSE;
     guint i;
 
     if (m->stopped)
         return;
-    choice = pm_auto_scene_choose(app->scene_table, m->reported, m->failed);
-    if (choice.unknown &&
-        !g_hash_table_contains(m->unknown_logged, m->reported)) {
-        g_warning("schedmgrd: wident reports scene '%s', which the scene table "
-                  "does not map; using '%s'", m->reported, PM_AUTO_DESKTOP);
-        g_hash_table_add(m->unknown_logged, g_strdup(m->reported));
-    }
+    choice = pm_auto_scene_choose(m->reported, m->failed);
     /* Manager1.Scene mirrors wident's report, not the table entry the
      * domains end up on */
     pm_app_set_scene(app, m->reported ? m->reported : "");
-    pol = pm_scene_lookup(app->scene_table, choice.scene);
-    if (!pol) {
-        /* unreachable: the table is validated to hold the desktop entry */
-        auto_clear_cooldown(m);
-        auto_schedule_retry(m, FALSE);
-        return;
-    }
+    /* a scene the table does not hold is an empty entry, and so is a scene
+     * that failed earlier in this boot */
+    pol = choice.failed ? NULL : pm_scene_lookup(app->scene_table,
+                                                 choice.scene);
+    if (!pol && !choice.failed)
+        g_debug("schedmgrd: the scene table has no entry for scene '%s'; "
+                "every domain follows RestoreDefault", choice.scene);
+    fallback = pol == NULL;
 
     domains[0] = app->cpu;
     domains[1] = app->cache;
@@ -393,17 +427,18 @@ static void auto_pass_body(PmAuto *m, gboolean force, PmObj *only)
 
     for (i = 0; i < G_N_ELEMENTS(domains); i++) {
         PmObj *o = domains[i];
-        const PmSceneTarget *t;
+        const PmSceneTarget *t = NULL;
 
         if (only && only != o)
             continue;
-        t = i == 0 ? &pol->cpu : (i == 1 ? &pol->cache : &pol->io);
-        auto_collect_domain(m, o, t, cands, &wait);
+        if (pol)
+            t = i == 0 ? &pol->cpu : (i == 1 ? &pol->cache : &pol->io);
+        auto_collect_domain(m, o, t, fallback, cands, &wait);
     }
     /* the per-device elevators are part of the Io domain: they follow the Io
      * mode, and a UseAuto() on a device object evaluates the whole Io side */
     if (app->io && app->io->auto_on && (!only || only == app->io))
-        auto_collect_devices(m, pol, cands, &wait);
+        auto_collect_devices(m, pol, fallback, cands, &wait);
 
     if (cands->len == 0) {
         m->bypass_cooldown = FALSE;
@@ -441,7 +476,7 @@ static void auto_pass_body(PmAuto *m, gboolean force, PmObj *only)
     for (i = 0; i < cands->len; i++) {
         PmAutoCand *c = g_ptr_array_index(cands, i);
 
-        auto_start_switch(m, c->o, choice.scene, &c->t);
+        auto_start_switch(m, c->o, choice.scene, &c->t, c->fallback);
     }
     g_ptr_array_free(cands, TRUE);
     /* a batch just started: a timer left from the previous deferral must not
@@ -739,8 +774,6 @@ PmAuto *pm_auto_start(PmApp *app)
 
     m->app = app;
     m->failed = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
-    m->unknown_logged = g_hash_table_new_full(g_str_hash, g_str_equal, g_free,
-                                              NULL);
     m->missing_logged = g_hash_table_new_full(g_str_hash, g_str_equal, g_free,
                                               NULL);
     m->ops = g_ptr_array_new();
@@ -788,7 +821,6 @@ void pm_auto_stop(PmAuto *m)
         auto_op_free(g_ptr_array_index(m->ops, i));
     g_ptr_array_free(m->ops, TRUE);
     g_hash_table_destroy(m->failed);
-    g_hash_table_destroy(m->unknown_logged);
     g_hash_table_destroy(m->missing_logged);
     g_free(m->owner);
     g_free(m->reported);

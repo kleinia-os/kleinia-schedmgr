@@ -42,15 +42,17 @@ dbus-broker-launch（监听套接字占 fd 3，sd_listen_fds 约定）；两条�
   固定成 manual（pin 只发生在请求已获授权、即将执行时）。
 阶段 G（sim 后端 + Enable=true + 假 wident，冷却期为 0）：场景报到后三域
   按映射表切换（含逐盘 elevator）且不置 pin；目标与当前相同时不切换；手动
-  ApplyStrategy 后该域不再跟随、UseAuto 后立即按当前场景生效；表里没有的
-  场景落 desktop 并记一次日志；表里有的设备不存在时只跳过该条；wident 放弃
-  总线名后落 desktop、重新出现后恢复跟随；revision 更低的全量快照被丢弃；
-  GetSystemState 返回 null 时场景不变。
+  ApplyStrategy 后该域不再跟随、UseAuto 后立即按当前场景生效；条目只写一个
+  域时其余域回到各自的默认（条目没写的盘原样不动）；表里没有的场景按空条目
+  （三域默认）处理且不记警告；表里有的设备不存在时只跳过该条；wident 放弃
+  总线名后同样按空条目运行、重新出现后恢复跟随；revision 更低的全量快照被
+  丢弃；GetSystemState 返回 null 时场景不变。
 阶段 H（sim 后端 + CooldownSec=2）：启动后的首次评估不受冷却期限制；冷却
   期内的场景变化被推迟，到期后按当时的主导场景生效（不回放中间场景）；切换
-  失败的场景立即落 desktop，之后同一场景不再尝试。
+  失败的场景立即回退到空条目，之后同一场景不再尝试。
 阶段 I（system 后端 + Enable=true 冷启动）：状态文件里 Mode=manual 的域照旧
-  重放记录的策略，Mode=auto 的域跳过恢复、由决策模块按 desktop 生效。
+  重放记录的策略，Mode=auto 的域跳过恢复、由决策模块按当前场景（这里是空表
+  带来的空条目）生效。
 
 工具需求：cc + pkg-config + gio-2.0 + json-c（编译 PM_SYSFS_ROOT 变体
 daemon）、python3 + PyGObject（假权威与假 wident）、dbus-run-session 或
@@ -1753,19 +1755,25 @@ while True:
             write_stub(scene_bin, name, "import sys\nsys.exit(0)\n")
         scene_table = os.path.join(tmpdir, "scene-table.ini")
         with open(scene_table, "w") as f:
+            # 表里没有 desktop 条目：无主导场景、wident 不在、场景失败都落
+            # 空条目（按 RestoreDefault 评估），不需要任何人声明它
             f.write(
-                "[Scene.desktop]\nCpu=none\nCache=none\nIo=none\n"
                 "[Scene.work]\nCpu=scx_simple\nCache=cax_lhd\nIo=iox_wedf\n"
                 "IoDevice.sda=mq-deadline\n"
                 # 目标与 work 完全一致的第二个场景：切换一次都不该发生
                 "[Scene.game]\nCpu=scx_central\nCache=cax_s3fifo\n"
                 "Io=iox_merge\n"
                 "[Scene.other]\nCpu=scx_agent\nCache=cax_mru\nIo=iox_fifo\n"
+                # 只写了一个域：省略的域按各自的 DefaultStrategy 处理，
+                # [Cache]/[Io] 都没配默认，因此它们完全不动
+                "[Scene.cpuonly]\nCpu=scx_simple\n"
+                # 只写 Io：[Cpu] DefaultStrategy=none，省略的 CPU 键回 none
+                "[Scene.ioonly]\nIo=iox_wedf\n"
                 # sim 不认识 scx_broken：这一场的 CPU 切换必然失败
                 "[Scene.broken]\nCpu=scx_broken\nCache=none\nIo=none\n"
                 # 表里有、机器上没有的设备只跳过该条
-                "[Scene.withghost]\nCpu=none\nCache=none\nIo=none\n"
-                "IoDevice.nvme9n9=bfq\n")
+                "[Scene.withghost]\nCpu=scx_agent\nCache=cax_mru\n"
+                "Io=iox_fifo\nIoDevice.nvme9n9=bfq\n")
 
         def scene_config(path, cooldown):
             with open(path, "w") as f:
@@ -1891,18 +1899,20 @@ while True:
         check("UseAuto 之后该域回到 auto",
               prop(CPU_PATH, "io.kleinia.Sched1", "Mode") == (True, "auto"))
 
-        # 表里没有的场景 → desktop
+        # 表里没有的场景 → 空条目（三域默认）
         wident_call("SetState", GLib.Variant("(st)", ("nope", 8)))
         wident_call("EmitSystemChanged")
         check("未知场景的 Scene 属性照实报告",
               wait_prop(ROOT_PATH, "io.kleinia.Manager1", "Scene", "nope"),
               str(scene_of()))
-        check("未知场景落 desktop（三域都不跑策略）",
+        check("未知场景按空条目处理（有默认的 CPU 回 none，没配默认的域不动）",
               wait_prop(CPU_PATH, "io.kleinia.Sched1", "CurrentStrategy", "")
-              and wait_prop(ROOT_PATH + "/Cache", "io.kleinia.Sched1",
-                            "CurrentStrategy", ""))
-        check("未知场景只记一条日志",
-              log_count(scene_log, "does not map") == 1,
+              and prop(ROOT_PATH + "/Cache", "io.kleinia.Sched1",
+                       "CurrentStrategy") == (True, "cax_s3fifo")
+              and prop(ROOT_PATH + "/Io", "io.kleinia.Sched1",
+                       "CurrentStrategy") == (True, "iox_merge"))
+        check("未知场景不再记「does not map」警告",
+              log_count(scene_log, "does not map") == 0,
               str(log_count(scene_log, "does not map")))
 
         # 设备不存在：跳过该条，不让整个场景失败
@@ -1917,8 +1927,47 @@ while True:
               log_count(scene_log, "failed") == 0,
               str(log_count(scene_log, "failed")))
 
-        # wident 离开总线 → 落 desktop；重新出现并报告场景后恢复跟随
-        wident_call("SetState", GLib.Variant("(st)", ("work", 11)))
+        # 只写了一个域的条目：省略的域按 RestoreDefault 处理——[Cpu] 配了
+        # DefaultStrategy=none，[Cache]/[Io] 都没配，于是这两域完全不动，
+        # 没写在条目里的盘也原样不动
+        wident_call("SetState", GLib.Variant("(st)", ("cpuonly", 10)))
+        wident_call("EmitSystemChanged")
+        check("只配 Cpu 的场景把 CPU 切到 scx_simple",
+              wait_prop(CPU_PATH, "io.kleinia.Sched1", "CurrentStrategy",
+                        "scx_simple"))
+        check("只配 Cpu 的场景不会停掉正在跑的页缓存策略（[Cache] 没有默认）",
+              prop(ROOT_PATH + "/Cache", "io.kleinia.Sched1",
+                   "CurrentStrategy") == (True, "cax_mru"),
+              str(prop(ROOT_PATH + "/Cache", "io.kleinia.Sched1",
+                       "CurrentStrategy")))
+        check("只配 Cpu 的场景不会停掉正在跑的 IO 策略（[Io] 没有默认）",
+              prop(ROOT_PATH + "/Io", "io.kleinia.Sched1",
+                   "CurrentStrategy") == (True, "iox_fifo"),
+              str(prop(ROOT_PATH + "/Io", "io.kleinia.Sched1",
+                       "CurrentStrategy")))
+        check("条目没写的盘保持它原来的 elevator（sda 仍是 mq-deadline）",
+              wait_prop(ROOT_PATH + "/Io/sda", "io.kleinia.Sched1",
+                        "CurrentStrategy", "mq-deadline"),
+              str(prop(ROOT_PATH + "/Io/sda", "io.kleinia.Sched1",
+                       "CurrentStrategy")))
+
+        # 反过来：只写 Io 的条目里，省略的 CPU 键回配置的默认 none
+        wident_call("SetState", GLib.Variant("(st)", ("ioonly", 11)))
+        wident_call("EmitSystemChanged")
+        check("只配 Io 的场景把全局 IO 切到 iox_wedf",
+              wait_prop(ROOT_PATH + "/Io", "io.kleinia.Sched1",
+                        "CurrentStrategy", "iox_wedf"))
+        check("只配 Io 的场景把 CPU 切回配置的默认（none）",
+              wait_prop(CPU_PATH, "io.kleinia.Sched1", "CurrentStrategy", ""),
+              str(prop(CPU_PATH, "io.kleinia.Sched1", "CurrentStrategy")))
+        check("只配 Io 的场景仍不碰没有默认的页缓存域",
+              prop(ROOT_PATH + "/Cache", "io.kleinia.Sched1",
+                   "CurrentStrategy") == (True, "cax_mru"),
+              str(prop(ROOT_PATH + "/Cache", "io.kleinia.Sched1",
+                       "CurrentStrategy")))
+
+        # wident 离开总线 → 空条目；配置了默认的 CPU 回 none，其余域不动
+        wident_call("SetState", GLib.Variant("(st)", ("work", 12)))
         wident_call("EmitSystemChanged")
         check("wident 报到 work 后 CPU 切到 scx_simple",
               wait_prop(CPU_PATH, "io.kleinia.Sched1", "CurrentStrategy",
@@ -1927,10 +1976,14 @@ while True:
         check("wident 离开总线后 Scene 变空串",
               wait_prop(ROOT_PATH, "io.kleinia.Manager1", "Scene", ""),
               str(scene_of()))
-        check("wident 不在时三域落 desktop",
+        check("wident 不在时按空条目评估（CPU 回 none，没配默认的域不动）",
               wait_prop(CPU_PATH, "io.kleinia.Sched1", "CurrentStrategy", "")
-              and wait_prop(ROOT_PATH + "/Io", "io.kleinia.Sched1",
-                            "CurrentStrategy", ""))
+              and prop(ROOT_PATH + "/Cache", "io.kleinia.Sched1",
+                       "CurrentStrategy") == (True, "cax_lhd")
+              and prop(ROOT_PATH + "/Io", "io.kleinia.Sched1",
+                       "CurrentStrategy") == (True, "iox_wedf"),
+              str(prop(ROOT_PATH + "/Io", "io.kleinia.Sched1",
+                       "CurrentStrategy")))
         check("wident 重新出现并报告场景后恢复跟随",
               wait_prop(ROOT_PATH, "io.kleinia.Manager1", "Scene", "work",
                         8.0)
@@ -2011,11 +2064,11 @@ while True:
                         "scx_agent", 8.0) and scene_of() == "other",
               str(prop(CPU_PATH, "io.kleinia.Sched1", "CurrentStrategy")))
 
-        # 切换失败：立即（不受冷却期限制）落 desktop，同一场景不再尝试
+        # 切换失败：立即（不受冷却期限制）回退到空条目，同一场景不再尝试
         pump(2.2)
         wident_call("SetState", GLib.Variant("(st)", ("broken", 63)))
         wident_call("EmitSystemChanged")
-        check("失败的场景立即落 desktop（三域都不跑策略）",
+        check("失败的场景立即回退到空条目（三域都不跑策略）",
               wait_prop(CPU_PATH, "io.kleinia.Sched1", "CurrentStrategy", "")
               and wait_prop(ROOT_PATH + "/Io", "io.kleinia.Sched1",
                             "CurrentStrategy", ""),
@@ -2036,7 +2089,7 @@ while True:
 
         # ---- 阶段 I：Enable=true 的冷启动 -----------------------------
         # 状态文件里 CPU 是 manual（记录 scx_heartbeat，照旧恢复）、Cache 是
-        # auto（记录 cax_lhd，跳过恢复并按 desktop 的 none 生效）
+        # auto（记录 cax_lhd，跳过恢复并按空条目——即默认——生效）
         cold_bin = os.path.join(tmpdir, "cold-bin")
         os.makedirs(cold_bin)
         cold_pid = os.path.join(tmpdir, "cold.pid")
@@ -2058,7 +2111,8 @@ while True:
 ''')
         cold_table = os.path.join(tmpdir, "scene-cold.ini")
         with open(cold_table, "w") as f:
-            f.write("[Scene.desktop]\nCpu=none\nCache=none\nIo=none\n")
+            # 只有注释的空表：没有场景可配，任何场景都是空条目
+            f.write("# no scene: every domain follows RestoreDefault\n")
         cold_conf = os.path.join(tmpdir, "schedmgr-cold.conf")
         with open(cold_conf, "w") as f:
             f.write("[Cpu]\nSchedDirs = %s\nDefaultStrategy = none\n"
@@ -2093,7 +2147,7 @@ while True:
               wait_prop(CPU_PATH, "io.kleinia.Sched1", "CurrentStrategy",
                         "scx_heartbeat", 20.0),
               str(prop(CPU_PATH, "io.kleinia.Sched1", "CurrentStrategy")))
-        check("auto 域不做状态文件恢复（Cache 停在 desktop 的 none）",
+        check("auto 域不做状态文件恢复（Cache 停在默认，即不跑策略）",
               prop(ROOT_PATH + "/Cache", "io.kleinia.Sched1",
                    "CurrentStrategy") == (True, ""),
               str(prop(ROOT_PATH + "/Cache", "io.kleinia.Sched1",

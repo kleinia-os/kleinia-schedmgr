@@ -280,7 +280,8 @@ static gchar *device_obj_path(const gchar *dev)
  * while [Auto] Enable is off: every domain then reports "manual" whatever
  * the stored state says.  Scene is the dominant scene wident last reported
  * and is empty when there is none or wident is not running; the daemon
- * still applies the desktop entry of the table in that case. */
+ * evaluates the empty scene entry in that case, i.e. every domain follows
+ * RestoreDefault. */
 static gchar *domain_mode_text(const gchar *path, const gchar *scene)
 {
     gchar *mode = get_prop_s(path, PM_IFACE_POLICY, "Mode");

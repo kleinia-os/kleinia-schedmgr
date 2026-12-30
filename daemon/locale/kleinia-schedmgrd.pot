@@ -53,7 +53,7 @@ msgstr ""
 msgid "Bulk scans do not push the data you use out of the way. The scanning threads have to be registered first."
 msgstr ""
 
-#: schedmgr-core.c:1616
+#: schedmgr-core.c:1618
 msgid "CPU"
 msgstr ""
 
@@ -93,7 +93,7 @@ msgstr ""
 msgid "Desktop"
 msgstr ""
 
-#: schedmgr-core.c:1618
+#: schedmgr-core.c:1620
 msgid "Disk"
 msgstr ""
 
@@ -277,7 +277,7 @@ msgstr ""
 msgid "Nothing is reordered, so the cost is the lowest."
 msgstr ""
 
-#: schedmgr-core.c:1617
+#: schedmgr-core.c:1619
 msgid "Page Cache"
 msgstr ""
 
@@ -461,11 +461,11 @@ msgstr ""
 msgid "agent-aware sched_ext scheduler (acb build)"
 msgstr ""
 
-#: schedmgr.c:292
+#: schedmgr.c:293
 msgid "auto · scene: %s"
 msgstr ""
 
-#: schedmgr.c:294
+#: schedmgr.c:295
 msgid "auto · scene: none"
 msgstr ""
 
@@ -477,7 +477,7 @@ msgstr ""
 msgid "central-pool sched_ext scheduler"
 msgstr ""
 
-#: schedmgr.c:314
+#: schedmgr.c:315
 msgid "disabled in the configuration ([Auto] Enable=false)"
 msgstr ""
 
@@ -497,7 +497,7 @@ msgstr ""
 msgid "layered user-defined scheduling policy"
 msgstr ""
 
-#: schedmgr.c:290
+#: schedmgr.c:291
 msgid "manual"
 msgstr ""
 
@@ -541,7 +541,7 @@ msgstr ""
 msgid "schedmgr policy manager"
 msgstr ""
 
-#: schedmgr-core.c:1649
+#: schedmgr-core.c:1651
 msgid "scx_io scheduler selected but no iox policy is running"
 msgstr ""
 

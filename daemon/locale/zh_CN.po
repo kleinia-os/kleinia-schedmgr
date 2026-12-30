@@ -53,7 +53,7 @@ msgstr "预算公平队列调度器"
 msgid "Bulk scans do not push the data you use out of the way. The scanning threads have to be registered first."
 msgstr "批量扫描不会挤走常用数据。需要先登记扫描线程。"
 
-#: schedmgr-core.c:1616
+#: schedmgr-core.c:1618
 msgid "CPU"
 msgstr "CPU"
 
@@ -93,7 +93,7 @@ msgstr "延迟评分"
 msgid "Desktop"
 msgstr "桌面"
 
-#: schedmgr-core.c:1618
+#: schedmgr-core.c:1620
 msgid "Disk"
 msgstr "磁盘"
 
@@ -277,7 +277,7 @@ msgstr "不想调参数"
 msgid "Nothing is reordered, so the cost is the lowest."
 msgstr "不重新排序，开销最小。"
 
-#: schedmgr-core.c:1617
+#: schedmgr-core.c:1619
 msgid "Page Cache"
 msgstr "页缓存"
 
@@ -461,11 +461,11 @@ msgstr "适合尝鲜，CPU 热插拔后需要重新启动策略"
 msgid "agent-aware sched_ext scheduler (acb build)"
 msgstr "智能体感知的 sched_ext 调度器（acb 构建）"
 
-#: schedmgr.c:292
+#: schedmgr.c:293
 msgid "auto · scene: %s"
 msgstr "自动 · 场景：%s"
 
-#: schedmgr.c:294
+#: schedmgr.c:295
 msgid "auto · scene: none"
 msgstr "自动 · 场景：无"
 
@@ -477,7 +477,7 @@ msgstr "无法读取调度器文件"
 msgid "central-pool sched_ext scheduler"
 msgstr "中央池 sched_ext 调度器"
 
-#: schedmgr.c:314
+#: schedmgr.c:315
 msgid "disabled in the configuration ([Auto] Enable=false)"
 msgstr "已在配置里关闭（[Auto] Enable=false）"
 
@@ -497,7 +497,7 @@ msgstr "内核缺少 iosched_ext（scx_io 调度器）"
 msgid "layered user-defined scheduling policy"
 msgstr "用户自定义的分层调度策略"
 
-#: schedmgr.c:290
+#: schedmgr.c:291
 msgid "manual"
 msgstr "手动"
 
@@ -541,7 +541,7 @@ msgstr "当前内核没有启用 sched_ext"
 msgid "schedmgr policy manager"
 msgstr "schedmgr 策略管理器"
 
-#: schedmgr-core.c:1649
+#: schedmgr-core.c:1651
 msgid "scx_io scheduler selected but no iox policy is running"
 msgstr "已选择 scx_io 调度器，但没有正在运行的 iox 策略"
 

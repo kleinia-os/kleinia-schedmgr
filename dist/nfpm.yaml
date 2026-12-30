@@ -28,8 +28,8 @@ depends:
 # Weak deps only: dnf installs them on desktop images while headless hosts
 # (and the dist/Containerfile demo image using plain `rpm -Uvh`) stay untouched.
 # kleinia-wident supplies the scene feed the automatic mode follows; without
-# it schedmgrd keeps every domain on the desktop scene, so it is a weak dep
-# and the systemd unit carries no ordering on it.
+# it schedmgrd sees no dominant scene and every domain follows RestoreDefault,
+# so it is a weak dep and the systemd unit carries no ordering on it.
 recommends:
   - python3-gobject
   - gtk4

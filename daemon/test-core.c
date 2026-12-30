@@ -1648,20 +1648,11 @@ static GPtrArray *catalog_ids(const PmCatalog *cat, PmSection sec)
     return out;
 }
 
-/* the shipped table must load against the shipped catalog and carry the
- * mapping the package promises */
+/* the shipped table must load against the shipped catalog; it declares no
+ * scene, so every scene is an empty entry and the domains keep their
+ * defaults until an administrator writes an override */
 static void test_auto_shipped_table(void)
 {
-    static const struct {
-        const gchar *scene, *cpu, *io;
-    } expect[] = {
-        { "desktop",        "scx_bpfland", "none" },
-        { "game",           "scx_lavd",    "iox_wedf" },
-        { "video-call",     "scx_flash",   "iox_sp_edf" },
-        { "video-playback", "scx_flash",   "iox_prio" },
-        { "audio-playback", "scx_flash",   "none" },
-        { "batch-compute",  "scx_p2dq",    "iox_prio" },
-    };
     gchar *table = find_shipped_data("daemon/scene-policies.ini");
     gchar *catpath = find_shipped_data("daemon/strategies.ini");
     GPtrArray *cpu, *cache, *io, *elev;
@@ -1669,7 +1660,6 @@ static void test_auto_shipped_table(void)
     PmCatalog *cat;
     PmSceneTable *t;
     GError *e = NULL;
-    guint i;
 
     if (!table || !catpath)
         g_error("cannot locate daemon/scene-policies.ini and "
@@ -1691,21 +1681,11 @@ static void test_auto_shipped_table(void)
     if (!t)
         g_error("the shipped scene table does not load: %s", e->message);
 
-    for (i = 0; i < G_N_ELEMENTS(expect); i++) {
-        const PmScenePolicy *p = pm_scene_lookup(t, expect[i].scene);
-
-        g_assert_nonnull(p);
-        g_assert_cmpstr(p->cpu.id, ==, expect[i].cpu);
-        g_assert_cmpstr(p->cache.id, ==, "none");
-        g_assert_cmpstr(p->io.id, ==, expect[i].io);
-        /* the draft names no arguments and no per-device elevators */
-        g_assert_null(p->cpu.params);
-        g_assert_null(p->cache.params);
-        g_assert_null(p->io.params);
-        g_assert_cmpuint(g_hash_table_size(p->dev_elevators), ==, 0);
-    }
-    g_assert_cmpuint(t->scenes->len, ==, G_N_ELEMENTS(expect));
-    /* a scene the table does not know has no entry at all */
+    g_assert_cmpuint(t->scenes->len, ==, 0);
+    /* no scene, the pseudo scene included, has an entry at all: the lookup
+     * answers NULL and the caller drives the domains to their defaults */
+    g_assert_null(pm_scene_lookup(t, PM_AUTO_DESKTOP));
+    g_assert_null(pm_scene_lookup(t, "game"));
     g_assert_null(pm_scene_lookup(t, "no-such-scene"));
     g_assert_null(pm_scene_lookup(t, ""));
 
@@ -1727,13 +1707,6 @@ static void test_auto_scene_table(void)
         const gchar *text;
         const gchar *needle;
     } bad[] = {
-        /* all three domain keys are mandatory */
-        { "[Scene.desktop]\nCache=none\nIo=none\n",
-          "[Scene.desktop] Cpu" },
-        { "[Scene.desktop]\nCpu=scx_a\nIo=none\n",
-          "[Scene.desktop] Cache" },
-        { "[Scene.desktop]\nCpu=scx_a\nCache=none\n",
-          "[Scene.desktop] Io" },
         /* strategy ids are checked against the domain's directory */
         { "[Scene.desktop]\nCpu=scx_missing\nCache=none\nIo=none\n",
           "[Scene.desktop] Cpu" },
@@ -1746,15 +1719,17 @@ static void test_auto_scene_table(void)
           "Cache=none\nIo=none\n", "[Scene.desktop] CpuParams" },
         { "[Scene.desktop]\nCpu=none\nCpuParams=--x\nCache=none\nIo=none\n",
           "[Scene.desktop] CpuParams" },
+        /* arguments of a domain the group leaves at its default have no
+         * target to attach to */
+        { "[Scene.desktop]\nCpuParams=--x\n", "[Scene.desktop] CpuParams" },
+        { "[Scene.desktop]\nCpu=scx_a\nCacheParams=-w /tmp\n",
+          "[Scene.desktop] CacheParams" },
         /* closed group: an unknown key is a typo, not an extension point */
         { "[Scene.desktop]\nCpu=scx_a\nCache=none\nIo=none\nCpuParam=x\n",
           "[Scene.desktop] CpuParam" },
         /* elevators come from the catalog's Device.* entries */
         { "[Scene.desktop]\nCpu=scx_a\nCache=none\nIo=none\n"
           "IoDevice.sda=weird\n", "[Scene.desktop] IoDevice.sda" },
-        /* the fallback scene must exist */
-        { "[Scene.game]\nCpu=scx_a\nCache=none\nIo=none\n",
-          "[Scene.desktop]" },
         /* only [Scene.<id>] groups belong in a table */
         { "[Settings]\nCpu=scx_a\n",            "[Auto] Table" },
         /* not a key file at all */
@@ -1775,7 +1750,13 @@ static void test_auto_scene_table(void)
                          "[Scene.game]\n"
                          "Cpu=none\n"
                          "Cache=cax_a\n"
-                         "Io=none\n";
+                         "Io=none\n"
+                         "\n"
+                         "[Scene.partial]\n"
+                         "Cpu=scx_a\n"
+                         "\n"
+                         "[Scene.noneonly]\n"
+                         "Cache=none\n";
     const gchar *override = "[Scene.game]\n"
                             "Cpu=scx_a\n"
                             "Cache=none\n"
@@ -1814,7 +1795,34 @@ static void test_auto_scene_table(void)
     g_assert_cmpstr(g_hash_table_lookup(p->dev_elevators, "sda"), ==,
                     "kyber");
     g_assert_nonnull(pm_scene_lookup(t, "game"));
+    g_assert_nonnull(pm_scene_lookup(t, "partial"));
+    p = pm_scene_lookup(t, "partial");
+    /* a key the group leaves out is not written at all: the domain keeps
+     * its default, which a policy id and an explicit "none" both are not */
+    g_assert_cmpstr(p->cpu.id, ==, "scx_a");
+    g_assert_null(p->cpu.params);
+    g_assert_null(p->cache.id);
+    g_assert_null(p->cache.params);
+    g_assert_null(p->io.id);
+    g_assert_null(p->io.params);
+    g_assert_cmpuint(g_hash_table_size(p->dev_elevators), ==, 0);
+    p = pm_scene_lookup(t, "noneonly");
+    g_assert_nonnull(p);
+    g_assert_null(p->cpu.id);
+    g_assert_cmpstr(p->cache.id, ==, "none");
+    g_assert_null(p->io.id);
     g_assert_null(pm_scene_lookup(t, "extra"));
+    pm_scene_table_free(t);
+
+    /* a table without a single scene is legal: only comments, no groups */
+    write_text_file(tpath, "# no scene configured\n#\n# [Scene.game]\n");
+    t = pm_scene_table_load(tpath, NULL, allowed, &e);
+    if (!t)
+        g_error("an empty scene table did not load: %s", e->message);
+    g_assert_cmpuint(t->scenes->len, ==, 0);
+    g_assert_null(pm_scene_lookup(t, PM_AUTO_DESKTOP));
+    g_assert_null(pm_scene_lookup(t, "game"));
+    g_assert_cmpuint(g_hash_table_size(t->index), ==, 0);
     pm_scene_table_free(t);
 
     /* a missing table (automatic mode on) is fatal */
@@ -1993,73 +2001,41 @@ static void test_auto_mode(void)
 /* which table entry drives the domains for a reported scene */
 static void test_auto_scene_choice(void)
 {
-    static const gchar *const cpu[] = { "scx_a", NULL };
-    static const gchar *const cache[] = { "cax_a", NULL };
-    static const gchar *const io[] = { "iox_a", NULL };
-    static const gchar *const elev[] = { "none", "mq-deadline", NULL };
-    PmSceneAllowed *allowed = test_allowed(cpu, cache, io, elev);
-    gchar *dir = g_dir_make_tmp("schedmgr-choice-XXXXXX", NULL);
-    gchar *tpath = g_build_filename(dir, "table.ini", NULL);
-    PmSceneTable *t;
     GHashTable *failed;
     PmAutoSceneChoice c;
-    GError *e = NULL;
-
-    g_file_set_contents(tpath,
-                        "[Scene.desktop]\nCpu=scx_a\nCache=cax_a\nIo=none\n"
-                        "[Scene.game]\nCpu=scx_a\nCache=cax_a\nIo=iox_a\n",
-                        -1, NULL);
-    t = pm_scene_table_load(tpath, NULL, allowed, &e);
-    g_assert_no_error(e);
-    g_assert_nonnull(t);
 
     /* no dominant scene (wident absent, or reporting null): desktop */
-    c = pm_auto_scene_choose(t, NULL, NULL);
+    c = pm_auto_scene_choose(NULL, NULL);
     g_assert_cmpstr(c.scene, ==, PM_AUTO_DESKTOP);
-    g_assert_false(c.unknown);
     g_assert_false(c.failed);
-    c = pm_auto_scene_choose(t, "", NULL);
+    c = pm_auto_scene_choose("", NULL);
     g_assert_cmpstr(c.scene, ==, PM_AUTO_DESKTOP);
 
-    /* a scene the table holds drives the domains itself */
-    c = pm_auto_scene_choose(t, "game", NULL);
+    /* the reported scene drives the domains itself, whether the table holds
+     * an entry for it or not: the missing entry is the caller's empty entry */
+    c = pm_auto_scene_choose("game", NULL);
     g_assert_cmpstr(c.scene, ==, "game");
-    g_assert_false(c.unknown);
+    g_assert_false(c.failed);
+    c = pm_auto_scene_choose("no-such-scene", NULL);
+    g_assert_cmpstr(c.scene, ==, "no-such-scene");
     g_assert_false(c.failed);
 
-    /* an id the table does not know falls back to desktop, flagged so the
-     * module can log it once */
-    c = pm_auto_scene_choose(t, "no-such-scene", NULL);
-    g_assert_cmpstr(c.scene, ==, PM_AUTO_DESKTOP);
-    g_assert_true(c.unknown);
-    g_assert_false(c.failed);
-
-    /* a scene that failed earlier in this boot is not attempted again */
+    /* a scene that failed earlier in this boot is answered as failed, which
+     * sends the domains to the empty entry instead of its own targets */
     failed = g_hash_table_new(g_str_hash, g_str_equal);
     g_hash_table_add(failed, (gpointer)"game");
-    c = pm_auto_scene_choose(t, "game", failed);
-    g_assert_cmpstr(c.scene, ==, PM_AUTO_DESKTOP);
-    g_assert_true(c.failed);
-    /* the desktop entry itself being marked does not shadow a working
-     * scene that is dominant */
-    g_hash_table_add(failed, (gpointer)PM_AUTO_DESKTOP);
-    g_hash_table_remove(failed, "game");
-    c = pm_auto_scene_choose(t, "game", failed);
+    c = pm_auto_scene_choose("game", failed);
     g_assert_cmpstr(c.scene, ==, "game");
+    g_assert_true(c.failed);
+    /* another scene is not affected by it */
+    c = pm_auto_scene_choose("other", failed);
+    g_assert_false(c.failed);
+    /* and a scene that succeeds again after a restart of the daemon is not
+     * remembered: the set is per boot */
+    g_hash_table_remove(failed, "game");
+    c = pm_auto_scene_choose("game", failed);
     g_assert_false(c.failed);
     g_hash_table_destroy(failed);
-
-    /* a NULL table still answers desktop */
-    c = pm_auto_scene_choose(NULL, "game", NULL);
-    g_assert_cmpstr(c.scene, ==, PM_AUTO_DESKTOP);
-    g_assert_true(c.unknown);
-
-    pm_scene_table_free(t);
-    pm_scene_allowed_free(allowed);
-    g_unlink(tpath);
-    g_free(tpath);
-    g_rmdir(dir);
-    g_free(dir);
 }
 
 /* the minimum distance between two automatic switches */
@@ -2102,6 +2078,47 @@ static void test_auto_target_matches(void)
     g_assert_false(pm_auto_target_matches(&t, "scx_simple", params2));
 }
 
+/* the target a scene entry names for one domain: its own keys, or the
+ * domain's RestoreDefault target when the group leaves the key out */
+static void test_auto_resolve_target(void)
+{
+    PmSceneTarget named, omitted, explicit_none, out;
+    gchar *params[] = { "--slice-ms", "20", NULL };
+
+    /* the entry names the domain: its strategy and argv are the target */
+    named.id = (gchar *)"scx_simple";
+    named.params = params;
+    g_assert_true(pm_auto_resolve_target(&named, "scx_agent", &out));
+    g_assert_true(out.id == named.id);
+    g_assert_true(out.params == params);
+
+    /* an explicit "none" stays "none": the configuration default does not
+     * replace it */
+    explicit_none.id = (gchar *)"none";
+    explicit_none.params = NULL;
+    g_assert_true(pm_auto_resolve_target(&explicit_none, "scx_agent", &out));
+    g_assert_cmpstr(out.id, ==, "none");
+    g_assert_null(out.params);
+
+    /* the group leaves the key out and a default is configured: the target
+     * is that default, without arguments */
+    omitted.id = NULL;
+    omitted.params = NULL;
+    g_assert_true(pm_auto_resolve_target(&omitted, "scx_agent", &out));
+    g_assert_cmpstr(out.id, ==, "scx_agent");
+    g_assert_null(out.params);
+    /* the same for an empty entry (no scene entry at all) */
+    g_assert_true(pm_auto_resolve_target(NULL, "scx_agent", &out));
+    g_assert_cmpstr(out.id, ==, "scx_agent");
+    g_assert_null(out.params);
+
+    /* ... and without a configured default the evaluation has no candidate
+     * for the domain, exactly like RestoreDefault's NoDefault */
+    g_assert_false(pm_auto_resolve_target(&omitted, NULL, &out));
+    g_assert_false(pm_auto_resolve_target(&omitted, "", &out));
+    g_assert_false(pm_auto_resolve_target(NULL, "", &out));
+}
+
 /* ---------------- misc ---------------- */
 
 static void test_kernel_release(void)
@@ -2137,6 +2154,7 @@ int main(int argc, char **argv)
     g_test_add_func("/auto/scene-choice", test_auto_scene_choice);
     g_test_add_func("/auto/cooldown", test_auto_cooldown);
     g_test_add_func("/auto/target-matches", test_auto_target_matches);
+    g_test_add_func("/auto/resolve-target", test_auto_resolve_target);
     g_test_add_func("/scan/prefix-exes", test_scan_prefix_exes);
     g_test_add_func("/io/effective-name", test_effective_io_strategy);
     g_test_add_func("/cache/cgroup-name", test_cache_cgroup_valid);

@@ -1113,7 +1113,8 @@ static void scene_policy_free(gpointer data)
     g_free(p);
 }
 
-/* one "<id>=<strategy or none>" line plus its optional argv line */
+/* one "<id>=<strategy or none>" line plus its optional argv line; a group
+ * that omits the key leaves the domain on its default (out->id stays NULL) */
 static gboolean scene_target_parse(GKeyFile *kf, const gchar *group,
                                    const gchar *key, const gchar *params_key,
                                    const GPtrArray *allowed,
@@ -1124,10 +1125,18 @@ static gboolean scene_target_parse(GKeyFile *kf, const gchar *group,
     gint argc = 0;
 
     if (!g_key_file_has_key(kf, group, key, NULL)) {
-        g_set_error(error, PM_ERROR, PM_ERR_FAILED,
-                    "[%s] %s: missing; every scene names all three domains "
-                    "(write 'none' for a domain it does not use)", group, key);
-        return FALSE;
+        /* arguments of a domain that is not named have nothing to attach
+         * to: the omitted key means "default, no extra arguments" */
+        if (g_key_file_has_key(kf, group, params_key, NULL)) {
+            g_set_error(error, PM_ERROR, PM_ERR_FAILED,
+                        "[%s] %s: names arguments for a domain the group "
+                        "leaves at its default; write %s as well or drop it",
+                        group, params_key, key);
+            return FALSE;
+        }
+        out->id = NULL;
+        out->params = NULL;
+        return TRUE;
     }
     id = g_key_file_get_string(kf, group, key, NULL);
     if (!id || !*id) {
@@ -1362,15 +1371,8 @@ PmSceneTable *pm_scene_table_load(const gchar *table, const gchar *override,
         }
     }
 
-    /* "desktop" carries the mapping of "no dominant scene", an unknown
-     * scene id, a wident that is not on the bus and a scene that failed to
-     * apply; a table without it leaves the daemon nothing to fall back to */
-    if (!g_hash_table_contains(t->index, "desktop")) {
-        g_set_error(error, PM_ERROR, PM_ERR_FAILED,
-                    "[Scene.desktop]: the table has no desktop entry; every "
-                    "unknown, missing or failed scene falls back to it");
-        goto fail;
-    }
+    /* the table may name no scene at all: every scene is then an empty
+     * entry and every domain follows RestoreDefault */
     return t;
 
 fail:
