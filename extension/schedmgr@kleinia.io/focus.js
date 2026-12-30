@@ -15,6 +15,8 @@ import GLib from 'gi://GLib';
 
 export const FOCUS_BUS_NAME = 'io.kleinia.Desktop';
 export const FOCUS_OBJECT_PATH = '/io/kleinia/Desktop';
+/** 消费方 wident 的总线名（系统总线，由系统守护进程持有） */
+export const WIDENT_BUS_NAME = 'io.kleinia.Wident';
 
 const FOCUS_INTERFACE = 'io.kleinia.Focus1';
 
@@ -35,6 +37,10 @@ export const FOCUS_XML = `
 </node>`;
 
 const COALESCE_MS = 50; // 连续变化只发最终状态：一次性定时器的合并窗口（非轮询）
+// wident 重新出现后隔这么久按当时状态重发一次。wident 重启时手上没有任何
+// 场景，而两个信号只在变化时发，它得等用户切一次窗口才恢复；这段延迟留给它
+// 连上总线并登记好订阅，之后的一次重发就足以补上它缺的初始状态。
+export const WIDENT_RESEND_DELAY_MS = 500;
 const NO_FOCUS = ['', 0, '', false]; // 没有焦点窗口时的 FocusChanged 载荷
 
 /** 异步回调与定时器里统一吞错，只记日志，绝不抛回 shell 主循环 */
@@ -86,6 +92,11 @@ function windowsPayload(windows) {
  * 两个信号都是边沿触发：内容与上次发出的相同就不发。拿到总线名之后先把当前
  * 状态各发一次（没有焦点窗口时为 FocusChanged("", 0, "", false)），之后只在
  * 变化时发。list_windows() 返回 null 的窗口源永不触发 WindowsChanged。
+ *
+ * 消费方 wident（系统总线上的 io.kleinia.Wident）重启后手上没有状态，而边沿
+ * 触发意味着它要等用户切一次窗口才有焦点。为此发布器同时盯着这个名字：它
+ * 出现后隔 WIDENT_RESEND_DELAY_MS 按当时状态强制重发一次（越过“内容相同就
+ * 不发”的比较），名字消失不重发——没有消费方时发出去也没人收。
  */
 export class FocusPublisher {
     /**
@@ -94,14 +105,26 @@ export class FocusPublisher {
      *   这里必须传入 Gio.bus_get_sync(Gio.BusType.SESSION, null) 得到的同一条：
      *   信号只有从持有总线名的那条连接发出，按总线名订阅的一方才收得到
      * @param {object} source 窗口源
+     * @param {object} [options]
+     * @param {Gio.DBusConnection} [options.systemConnection] 盯 wident 用的系统
+     *   总线连接；省略时取 Gio.bus_get_sync(Gio.BusType.SYSTEM, null)，测试则
+     *   注入自己的总线连接
+     * @param {number} [options.resendDelayMs] wident 出现到重发的延迟，默认
+     *   WIDENT_RESEND_DELAY_MS
      */
-    constructor(connection, source) {
+    constructor(connection, source, {systemConnection = null,
+                                     resendDelayMs = WIDENT_RESEND_DELAY_MS} = {}) {
         this._connection = connection;
         this._source = source;
+        this._systemConnection = systemConnection;
+        this._resendDelayMs = resendDelayMs;
         this._nameOwnerId = 0;
         this._registrationId = 0;
         this._sourceIds = [];
+        this._widentWatchId = 0;
+        this._resendTimerId = 0;
         this._timerId = 0;
+        this._forcePublish = false;
         this._ownsName = false;
         this._lastFocus = null;   // 上次发出的 FocusChanged 载荷（JSON），null = 未发过
         this._lastWindows = null; // 上次发出的 WindowsChanged 载荷（JSON）
@@ -125,6 +148,7 @@ export class FocusPublisher {
                 this._source.on_focus_changed(() => this._schedule()));
             this._sourceIds.push(
                 this._source.on_windows_changed(() => this._schedule()));
+            this._watchWident();
         } catch (e) {
             warn('focus publisher start', e);
             this.stop();
@@ -132,12 +156,21 @@ export class FocusPublisher {
         return this._nameOwnerId !== 0;
     }
 
-    /** 成对注销定时器、窗口源连接、对象注册与总线名；可重复调用 */
+    /** 成对注销定时器、窗口源连接、对象注册、wident 监视与总线名；可重复调用 */
     stop() {
         this._ownsName = false;
         if (this._timerId) {
             GLib.Source.remove(this._timerId);
             this._timerId = 0;
+        }
+        this._forcePublish = false;
+        if (this._resendTimerId) {
+            GLib.Source.remove(this._resendTimerId);
+            this._resendTimerId = 0;
+        }
+        if (this._widentWatchId) {
+            Gio.bus_unwatch_name(this._widentWatchId);
+            this._widentWatchId = 0;
         }
         for (const id of this._sourceIds) {
             try {
@@ -178,43 +211,96 @@ export class FocusPublisher {
         this.stop();
     }
 
-    /** 安排一次合并发布；合并窗口内已有定时器在等就不重复安排 */
-    _schedule() {
-        if (this._timerId || !this._ownsName)
+    /**
+     * 盯系统总线上的 io.kleinia.Wident：名字新获得所有者时安排一次重发。
+     * 开始监视时名字已经有人（扩展启用时 wident 正在跑）同样会报一次出现，
+     * 那次重发的内容与刚占名发出的初始状态相同，消费方按最后一次状态处理。
+     * 系统总线取不到时焦点发布照常，只是 wident 重启后要等一次焦点变化。
+     */
+    _watchWident() {
+        try {
+            const connection = this._systemConnection ??
+                Gio.bus_get_sync(Gio.BusType.SYSTEM, null);
+            this._widentWatchId = Gio.bus_watch_name_on_connection(connection,
+                WIDENT_BUS_NAME, Gio.BusNameWatcherFlags.NONE,
+                () => this._onWidentAppeared(), () => {});
+        } catch (e) {
+            warn('wident name watch', e);
+        }
+    }
+
+    /**
+     * wident 出现：延迟到期后经合并定时器重发当前状态。名字消失（wident
+     * 退出、被接管）什么都不做；已有一个重发在等时不再叠加。
+     */
+    _onWidentAppeared() {
+        try {
+            if (this._resendTimerId)
+                return;
+            this._resendTimerId = GLib.timeout_add(GLib.PRIORITY_DEFAULT,
+                this._resendDelayMs, () => {
+                    this._resendTimerId = 0;
+                    try {
+                        this._schedule(true);
+                    } catch (e) {
+                        warn('wident resend', e);
+                    }
+                    return GLib.SOURCE_REMOVE;
+                });
+        } catch (e) {
+            warn('wident appeared', e);
+        }
+    }
+
+    /**
+     * 安排一次合并发布；合并窗口内已有定时器在等就不重复安排。
+     * force=true 要求这次发布越过“内容相同就不发”的比较（wident 出现后的重发），
+     * 定时器已在等时同样把要求记在 _forcePublish 上，由那次发布一并完成。
+     */
+    _schedule(force = false) {
+        if (!this._ownsName) {
+            this._forcePublish = false;
+            return;
+        }
+        if (force)
+            this._forcePublish = true;
+        if (this._timerId)
             return;
         this._timerId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, COALESCE_MS,
             () => this._flush());
     }
 
-    /** 定时器到期：回读窗口源的当前状态，变了才发；发完定时器即移除 */
+    /** 定时器到期：回读窗口源的当前状态，变了才发（force 时无条件发）；发完定时器即移除 */
     _flush() {
         this._timerId = 0;
+        const force = this._forcePublish;
+        this._forcePublish = false;
         try {
-            this._publishFocus();
-            this._publishWindows();
+            this._publishFocus(force);
+            this._publishWindows(force);
         } catch (e) {
             warn('focus publisher flush', e);
         }
         return GLib.SOURCE_REMOVE;
     }
 
-    _publishFocus() {
+    _publishFocus(force = false) {
         const window = this._source.focus_window;
         const payload = window ? focusPayload(window) : NO_FOCUS;
         const key = JSON.stringify(payload);
-        if (key === this._lastFocus)
+        if (!force && key === this._lastFocus)
             return;
         this._emit('FocusChanged', new GLib.Variant('(susb)', payload));
         this._lastFocus = key;
     }
 
-    _publishWindows() {
+    _publishWindows(force = false) {
         const windows = this._source.list_windows();
         if (windows === null)
             return; // 窗口源不支持窗口列表：降级为只发焦点
         const rows = windowsPayload(windows);
         const key = JSON.stringify(rows);
-        if (key === this._lastWindows)
+        if (!force && key === this._lastWindows)
             return;
         this._emit('WindowsChanged', new GLib.Variant('(a(ub))', [rows]));
         this._lastWindows = key;

@@ -1275,6 +1275,8 @@ export default class SchedMgrExtension extends Extension {
     /**
      * 接口探测 → session 连接 → 发布器占名 → 窗口源接入 Mutter。
      * 中途任何一步失败都整体回收；缺哪个 Mutter 接口在日志里写明。
+     * 发布器在 start() 里同时盯上系统总线的 io.kleinia.Wident（见 focus.js），
+     * stop() 时连同监视与重发定时器一起收掉，启用/禁用与这里同一条路径。
      */
     _startFocusPublisher() {
         try {

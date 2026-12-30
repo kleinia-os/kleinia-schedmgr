@@ -8,15 +8,15 @@
 //
 // 用假窗口源驱动扩展同源的 FocusPublisher（../schedmgr@kleinia.io/focus.js），
 // 按总线名订阅并接收 FocusChanged / WindowsChanged，断言线上签名、载荷与边沿
-// 触发行为（含 50 ms 合并、stop() 成对注销、总线名冲突）。全绿 exit 0，任一
-// 失败 exit 1，看门狗超时 exit 2。
+// 触发行为（含 50 ms 合并、wident 出现后的重发、stop() 成对注销、总线名冲突）。
+// 全绿 exit 0，任一失败 exit 1，看门狗超时 exit 2。
 
 import GLib from 'gi://GLib';
 import Gio from 'gi://Gio';
 import System from 'system';
 
 import {
-    FOCUS_BUS_NAME, FOCUS_OBJECT_PATH, FocusPublisher,
+    FOCUS_BUS_NAME, FOCUS_OBJECT_PATH, FocusPublisher, WIDENT_BUS_NAME,
 } from '../schedmgr@kleinia.io/focus.js';
 
 const SETTLE_MS = 100; // 比 50 ms 合并窗口长：等到此刻合并定时器必然已经发完
@@ -231,10 +231,10 @@ function nameOwner(conn) {
 }
 
 /** 先订阅 NameOwnerChanged 再做会让出总线名的操作，等总线名被释放 */
-function waitNameReleased(conn, timeoutMs = 5000) {
+function waitNameReleased(conn, name = FOCUS_BUS_NAME, timeoutMs = 5000) {
     return new Promise((resolve, reject) => {
         const subId = conn.signal_subscribe(DBUS, DBUS, 'NameOwnerChanged',
-            DBUS_PATH, FOCUS_BUS_NAME, Gio.DBusSignalFlags.NONE,
+            DBUS_PATH, name, Gio.DBusSignalFlags.NONE,
             (_c, _sender, _path, _iface, _signal, params) => {
                 if (params.deepUnpack()[2] === '')
                     finish(true);
@@ -249,27 +249,27 @@ function waitNameReleased(conn, timeoutMs = 5000) {
             if (released)
                 resolve();
             else
-                reject(new Error(`timeout: ${FOCUS_BUS_NAME} not released`));
+                reject(new Error(`timeout: ${name} not released`));
         }
     });
 }
 
 /** 在给定连接上占住总线名，拿到名之后 resolve 出 owner id（用来扮演别的进程） */
-function ownName(connection, timeoutMs = 5000) {
+function ownName(connection, name = FOCUS_BUS_NAME, timeoutMs = 5000) {
     return new Promise((resolve, reject) => {
         const timerId = GLib.timeout_add(GLib.PRIORITY_DEFAULT, timeoutMs, () => {
-            reject(new Error(`timeout: ${FOCUS_BUS_NAME} not acquired`));
+            reject(new Error(`timeout: ${name} not acquired`));
             return GLib.SOURCE_REMOVE;
         });
         const ownerId = Gio.bus_own_name_on_connection(connection,
-            FOCUS_BUS_NAME, Gio.BusNameOwnerFlags.NONE,
+            name, Gio.BusNameOwnerFlags.NONE,
             () => {
                 GLib.Source.remove(timerId);
                 resolve(ownerId);
             },
             () => {
                 GLib.Source.remove(timerId);
-                reject(new Error(`${FOCUS_BUS_NAME} lost on the other connection`));
+                reject(new Error(`${name} lost on the other connection`));
             });
     });
 }
@@ -571,6 +571,92 @@ async function main() {
     fresh.stop();
     await releasedFinally;
     check(nameOwner(conn) === '', 'no bus name is left behind at the end');
+
+    // ---- io.kleinia.Wident 出现时按当前状态重发一次 ----------------------
+    // 私有总线被当作系统总线注入：发布器在 session 总线上广播，在注入的连接上
+    // 盯 wident。延迟取短值，发布器自己的 50 ms 合并窗口不变。
+    const WIDENT_DELAY_MS = 300;
+    const systemSide = Gio.DBusConnection.new_for_address_sync(
+        GLib.getenv('DBUS_SESSION_BUS_ADDRESS'),
+        Gio.DBusConnectionFlags.AUTHENTICATION_CLIENT |
+        Gio.DBusConnectionFlags.MESSAGE_BUS_CONNECTION, null, null);
+    const resendSource = new FakeWindowSource();
+    editor.workspace = 0; // 前面把它挪到了工作区 1，这里要它回到当前工作区的窗口列表里
+    resendSource.windows = [editor, terminal];
+    resendSource.focus_window = terminal;
+    const resendPublisher = new FocusPublisher(conn, resendSource,
+        {systemConnection: systemSide, resendDelayMs: WIDENT_DELAY_MS});
+    const resendFocusBase = focusEvents.length;
+    const resendWindowsBase = windowsEvents.length;
+    check(resendPublisher.start(), 'a publisher watching wident starts');
+    await until(() => focusEvents.length >= resendFocusBase + 1,
+        'initial FocusChanged of the wident-watching publisher');
+    await until(() => windowsEvents.length >= resendWindowsBase + 1,
+        'initial WindowsChanged of the wident-watching publisher');
+    await sleep(SETTLE_MS);
+
+    // 此刻焦点与窗口列表都没有变化：只有越过“内容相同就不发”的重发才会再来信号
+    const widentOwner = await ownName(systemSide, WIDENT_BUS_NAME);
+    await sleep(Math.floor(WIDENT_DELAY_MS / 3));
+    check(focusEvents.length === resendFocusBase + 1 &&
+          windowsEvents.length === resendWindowsBase + 1,
+        'nothing is resent before the delay elapses',
+        `focus ${focusEvents.length - resendFocusBase}, ` +
+        `windows ${windowsEvents.length - resendWindowsBase}`);
+    await until(() => focusEvents.length >= resendFocusBase + 2,
+        'FocusChanged resent when io.kleinia.Wident appears');
+    await until(() => windowsEvents.length >= resendWindowsBase + 2,
+        'WindowsChanged resent when io.kleinia.Wident appears');
+    check(same(last(focusEvents), ['kitty', 777, 'build — 终端', true]),
+        'the resent FocusChanged carries the current focus window',
+        shown(last(focusEvents)));
+    check(same(last(windowsEvents), [[777, true], [4242, true]]),
+        'the resent WindowsChanged carries the current window list',
+        shown(last(windowsEvents)));
+    await sleep(SETTLE_MS * 2);
+    check(focusEvents.length === resendFocusBase + 2 &&
+          windowsEvents.length === resendWindowsBase + 2,
+        'one appearance resends exactly once',
+        `focus ${focusEvents.length - resendFocusBase}, ` +
+        `windows ${windowsEvents.length - resendWindowsBase}`);
+
+    const widentGone = waitNameReleased(systemSide, WIDENT_BUS_NAME);
+    Gio.bus_unown_name(widentOwner);
+    await widentGone;
+    await sleep(WIDENT_DELAY_MS + SETTLE_MS * 2);
+    check(focusEvents.length === resendFocusBase + 2 &&
+          windowsEvents.length === resendWindowsBase + 2,
+        'the name going away resends nothing',
+        `focus ${focusEvents.length - resendFocusBase}, ` +
+        `windows ${windowsEvents.length - resendWindowsBase}`);
+
+    // 重发定时器在等的时候禁用：定时器随 stop() 一起移除
+    const widentBack = await ownName(systemSide, WIDENT_BUS_NAME);
+    const releasedResend = waitNameReleased(conn);
+    resendPublisher.stop();
+    await releasedResend;
+    await sleep(WIDENT_DELAY_MS + SETTLE_MS * 2);
+    check(focusEvents.length === resendFocusBase + 2 &&
+          windowsEvents.length === resendWindowsBase + 2,
+        'stop() drops a pending resend',
+        `focus ${focusEvents.length - resendFocusBase}, ` +
+        `windows ${windowsEvents.length - resendWindowsBase}`);
+    check(resendSource.listenerCount === 0,
+        'the stopped publisher leaves no window source listeners',
+        `left ${resendSource.listenerCount}`);
+
+    const widentReleasedAgain = waitNameReleased(systemSide, WIDENT_BUS_NAME);
+    Gio.bus_unown_name(widentBack);
+    await widentReleasedAgain;
+    const widentAfterStop = await ownName(systemSide, WIDENT_BUS_NAME);
+    await sleep(WIDENT_DELAY_MS + SETTLE_MS * 2);
+    check(focusEvents.length === resendFocusBase + 2 &&
+          windowsEvents.length === resendWindowsBase + 2,
+        'a stopped publisher resends nothing when io.kleinia.Wident appears',
+        `focus ${focusEvents.length - resendFocusBase}, ` +
+        `windows ${windowsEvents.length - resendWindowsBase}`);
+    Gio.bus_unown_name(widentAfterStop);
+    systemSide.close_sync(null);
 
     conn.signal_unsubscribe(subId);
     check(same([...wireTypes].sort(),
