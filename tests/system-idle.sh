@@ -15,7 +15,7 @@
 # --scope user（监听套接字占 fd 3，sd_listen_fds 约定）。两条通路都不可
 # 用时显式失败并说明缺什么；后台进程一律按 PID 回收。
 #
-# 工具需求：cc + pkg-config + glib2（gio-2.0）、dbus-run-session 或
+# 工具需求：cc + pkg-config + glib2（gio-2.0）+ json-c、dbus-run-session 或
 # dbus-broker-launch + python3（私有总线）。缺哪个都显式失败。
 #
 # 用法：bash tests/system-idle.sh
@@ -88,12 +88,15 @@ done
 
 GLB_CFLAGS="$(pkg-config --cflags gio-2.0)" || die "gio-2.0 development files are missing"
 GLB_LIBS="$(pkg-config --libs gio-2.0)" || die "gio-2.0 development files are missing"
+JSON_CFLAGS="$(pkg-config --cflags json-c)" || die "json-c development files are missing"
+JSON_LIBS="$(pkg-config --libs json-c)" || die "json-c development files are missing"
 # shellcheck disable=SC2086
-cc -O2 -g -Wall -Wextra -std=gnu11 -DPM_SYSFS_ROOT="\"$FAKESYS\"" $GLB_CFLAGS \
+cc -O2 -g -Wall -Wextra -std=gnu11 -DPM_SYSFS_ROOT="\"$FAKESYS\"" $GLB_CFLAGS $JSON_CFLAGS \
     -o "$TMP/schedmgrd-sysfs" \
     "$DAEMON_DIR/schedmgrd.c" "$DAEMON_DIR/schedmgr-core.c" \
     "$DAEMON_DIR/dbus-server.c" "$DAEMON_DIR/backend-sim.c" \
-    "$DAEMON_DIR/backend-system.c" $GLB_LIBS \
+    "$DAEMON_DIR/scene-auto.c" "$DAEMON_DIR/backend-system.c" \
+    $GLB_LIBS $JSON_LIBS \
     || die "cannot build the PM_SYSFS_ROOT daemon variant"
 
 mkdir -p "$TMP/state"

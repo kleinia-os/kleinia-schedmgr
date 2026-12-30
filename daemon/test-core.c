@@ -14,6 +14,7 @@
 #include <unistd.h>
 
 #include "schedmgr-core.h"
+#include "scene-auto.h"
 
 /* ---------------- scheduler list parsing ---------------- */
 
@@ -317,8 +318,9 @@ static void test_state_roundtrip(void)
     g_hash_table_insert(io, g_strdup("nvme0n1"), g_strdup("none"));
 
     /* [cache] Strategy/Params and [io] Global persist too */
-    g_assert_true(pm_state_save(dir, "scx_agent", params,
-                                "cax_mru", cparams, "iox_wedf", io, NULL));
+    g_assert_true(pm_state_save(dir, "scx_agent", params, "auto",
+                                "cax_mru", cparams, "manual", "iox_wedf", io,
+                                "auto", NULL));
 
     memset(&st, 0, sizeof(st));
     pm_state_load(&st, dir);
@@ -339,7 +341,8 @@ static void test_state_roundtrip(void)
     pm_state_clear(&st);
 
     /* stopped state persists Strategy="" without params / global */
-    g_assert_true(pm_state_save(dir, "", NULL, "", NULL, "", io, NULL));
+    g_assert_true(pm_state_save(dir, "", NULL, NULL, "", NULL, NULL, "", io,
+                                NULL, NULL));
     pm_state_load(&st, dir);
     g_assert_true(st.existed);
     g_assert_cmpstr(st.cpu_strategy, ==, "");
@@ -382,8 +385,8 @@ static void test_state_shutdown_write(void)
      * sda follows the global policy, nvme0n1 stays native */
     g_hash_table_insert(io, g_strdup("sda"), g_strdup("iox_fifo"));
     g_hash_table_insert(io, g_strdup("nvme0n1"), g_strdup("mq-deadline"));
-    g_assert_true(pm_state_save(dir, "scx_agent", NULL, "cax_lhd", NULL,
-                                "iox_fifo", io, NULL));
+    g_assert_true(pm_state_save(dir, "scx_agent", NULL, NULL, "cax_lhd", NULL,
+                                NULL, "iox_fifo", io, NULL, NULL));
     pm_state_load(&st, dir);
     g_assert_true(st.existed);
     g_assert_cmpstr(st.cpu_strategy, ==, "scx_agent");
@@ -451,7 +454,7 @@ static void test_config_load(void)
 
     g_file_set_contents(path, conf, -1, NULL);
     /* pm_config_load applies the defaults itself before reading */
-    pm_config_load(&cfg, path);
+    g_assert_true(pm_config_load(&cfg, path, NULL));
     g_assert_cmpstr(cfg.sched_dirs, ==, "/opt/scx:/usr/bin");
     g_assert_cmpstr(cfg.cpu_default, ==, "scx_simple");
     g_assert_cmpstr(cfg.cax_dirs, ==, "/opt/cax:/usr/bin");
@@ -466,7 +469,7 @@ static void test_config_load(void)
     pm_config_free(&cfg);
 
     /* missing file keeps defaults */
-    pm_config_load(&cfg, "/nonexistent/schedmgr.conf");
+    g_assert_true(pm_config_load(&cfg, "/nonexistent/schedmgr.conf", NULL));
     g_assert_cmpstr(cfg.sched_dirs, ==, "/usr/bin");
     g_assert_cmpint(cfg.io_poll_sec, ==, 5);
     g_assert_cmpstr(cfg.iox_dirs, ==,
@@ -512,6 +515,8 @@ static void test_config_drift(void)
                                              "SkipPrefixes",
                                              "PollIntervalSec", "IoxDirs",
                                              NULL };
+    static const gchar *const known_auto[] = { "Enable", "CooldownSec",
+                                               "Table", "Override", NULL };
     gchar *conf = find_shipped_conf();
     GKeyFile *kf;
     gchar **keys = NULL;
@@ -570,6 +575,18 @@ static void test_config_drift(void)
     }
     g_strfreev(keys);
 
+    keys = g_key_file_get_keys(kf, "Auto", &len, NULL);
+    for (i = 0; keys && i < len; i++) {
+        gboolean ok = FALSE;
+        for (j = 0; known_auto[j]; j++)
+            if (g_strcmp0(keys[i], known_auto[j]) == 0)
+                ok = TRUE;
+        if (!ok)
+            g_error("unknown [Auto] key in packaging/schedmgr.conf: %s",
+                    keys[i]);
+    }
+    g_strfreev(keys);
+
     /* values must be valid */
     {
         gint poll = g_key_file_get_integer(kf, "Io", "PollIntervalSec", NULL);
@@ -618,7 +635,7 @@ static void test_config_drift(void)
     }
 
     /* and the parser must accept everything the file ships */
-    pm_config_load(&cfg, conf);
+    g_assert_true(pm_config_load(&cfg, conf, NULL));
     g_assert_cmpstr(cfg.cpu_default, ==, "none");
     g_assert_cmpstr(cfg.iox_dirs, ==,
                     "/usr/bin:/usr/local/bin:/var/usrlocal/bin");
@@ -627,6 +644,13 @@ static void test_config_drift(void)
     g_assert_cmpstr(cfg.cache_watch_dir, ==, "/var/tmp");
     g_assert_cmpstr(cfg.cache_cgroup, ==,
                     "/sys/fs/cgroup/cache_ext_schedmgr");
+    /* the shipped [Auto] block: the switch is off by default and the paths
+     * are the packaged ones */
+    g_assert_false(cfg.auto_enabled);
+    g_assert_cmpint(cfg.auto_cooldown_sec, ==, 60);
+    g_assert_cmpstr(cfg.auto_table, ==, PM_SCENE_TABLE_PATH);
+    g_assert_cmpstr(cfg.auto_override, ==,
+                    "/etc/kleinia/schedmgr/scene-policies.ini");
     pm_config_free(&cfg);
 
     g_key_file_free(kf);
@@ -1455,8 +1479,10 @@ static void test_state_dump_deterministic(void)
     g_hash_table_insert(io2, g_strdup("nvme0n1"), g_strdup("mq-deadline"));
     g_hash_table_insert(io2, g_strdup("sda"), g_strdup("kyber"));
 
-    p1 = pm_state_dump("scx_agent", params, "cax_mru", NULL, "iox_fifo", io1);
-    p2 = pm_state_dump("scx_agent", params, "cax_mru", NULL, "iox_fifo", io2);
+    p1 = pm_state_dump("scx_agent", params, "auto", "cax_mru", NULL, "auto",
+                       "iox_fifo", io1, "auto");
+    p2 = pm_state_dump("scx_agent", params, "auto", "cax_mru", NULL, "auto",
+                       "iox_fifo", io2, "auto");
     g_assert_nonnull(p1);
     g_assert_cmpstr(p1, ==, p2);
     g_free(p1);
@@ -1465,21 +1491,615 @@ static void test_state_dump_deterministic(void)
     /* empty device values are omitted from the dump */
     g_hash_table_remove_all(io1);
     g_hash_table_insert(io1, g_strdup("sda"), g_strdup(""));
-    p1 = pm_state_dump("", NULL, "", NULL, "", io1);
+    p1 = pm_state_dump("", NULL, NULL, "", NULL, NULL, "", io1, NULL);
     g_assert_null(strstr(p1, "sda"));
     g_free(p1);
 
     /* the CPU sentinel "unknown" (scheduler not started by this
      * daemon) serializes as no strategy, never as a strategy name */
-    p1 = pm_state_dump("unknown", NULL, "", NULL, "", NULL);
+    p1 = pm_state_dump("unknown", NULL, NULL, "", NULL, NULL, "", NULL, NULL);
     g_assert_null(strstr(p1, "unknown"));
-    p2 = pm_state_dump("", NULL, "", NULL, "", NULL);
+    p2 = pm_state_dump("", NULL, NULL, "", NULL, NULL, "", NULL, NULL);
     g_assert_cmpstr(p1, ==, p2);
     g_free(p1);
     g_free(p2);
 
     g_hash_table_destroy(io1);
     g_hash_table_destroy(io2);
+}
+
+/* ---------------- [Auto] configuration and scene mapping ---------------- */
+
+/* locate a data file shipped next to the daemon sources (make check runs in
+ * daemon/) */
+static gchar *find_shipped_data(const gchar *rel)
+{
+    static const gchar *const roots[] = { "..", ".", NULL };
+    gint i;
+
+    for (i = 0; roots[i]; i++) {
+        gchar *p = g_build_filename(roots[i], rel, NULL);
+
+        if (g_file_test(p, G_FILE_TEST_EXISTS))
+            return p;
+        g_free(p);
+    }
+    return NULL;
+}
+
+static void write_text_file(const gchar *path, const gchar *text)
+{
+    g_assert_true(g_file_set_contents(path, text, -1, NULL));
+}
+
+/* the [Auto] section: defaults, the shipped values and the values that must
+ * stop the startup instead of being replaced by a default */
+static void test_auto_config(void)
+{
+    gchar *dir = g_dir_make_tmp("schedmgr-auto-XXXXXX", NULL);
+    gchar *path = g_build_filename(dir, "schedmgr.conf", NULL);
+    static const struct {
+        const gchar *text;
+        const gchar *needle;
+    } bad[] = {
+        { "[Auto]\nEnable=maybe\n",            "[Auto] Enable" },
+        { "[Auto]\nCooldownSec=-1\n",          "[Auto] CooldownSec" },
+        { "[Auto]\nCooldownSec=abc\n",         "[Auto] CooldownSec" },
+        { "[Auto]\nTable=\n",                  "[Auto] Table" },
+        { "[Auto]\nTable=relative.ini\n",      "[Auto] Table" },
+        { "[Auto]\nOverride=\n",               "[Auto] Override" },
+        { "[Auto]\nOverride=sub/x.ini\n",      "[Auto] Override" },
+    };
+    PmConfig cfg;
+    GError *e = NULL;
+    guint i;
+
+    /* defaults: automatic mode off, 60 s cooldown, packaged table */
+    pm_config_defaults(&cfg);
+    g_assert_false(cfg.auto_enabled);
+    g_assert_cmpint(cfg.auto_cooldown_sec, ==, 60);
+    g_assert_cmpstr(cfg.auto_table, ==, PM_SCENE_TABLE_PATH);
+    g_assert_cmpstr(cfg.auto_override, ==,
+                    "/etc/kleinia/schedmgr/scene-policies.ini");
+    pm_config_free(&cfg);
+
+    /* every key is read; CooldownSec=0 is legal */
+    write_text_file(path,
+                    "[Auto]\n"
+                    "Enable=true\n"
+                    "CooldownSec=0\n"
+                    "Table=/etc/kleinia/table.ini\n"
+                    "Override=/etc/kleinia/override.ini\n");
+    g_assert_true(pm_config_load(&cfg, path, &e));
+    g_assert_no_error(e);
+    g_assert_true(cfg.auto_enabled);
+    g_assert_cmpint(cfg.auto_cooldown_sec, ==, 0);
+    g_assert_cmpstr(cfg.auto_table, ==, "/etc/kleinia/table.ini");
+    g_assert_cmpstr(cfg.auto_override, ==, "/etc/kleinia/override.ini");
+    pm_config_free(&cfg);
+
+    /* an empty [Auto] group keeps every default */
+    write_text_file(path, "[Auto]\n");
+    g_assert_true(pm_config_load(&cfg, path, &e));
+    g_assert_false(cfg.auto_enabled);
+    g_assert_cmpint(cfg.auto_cooldown_sec, ==, 60);
+    g_assert_cmpstr(cfg.auto_table, ==, PM_SCENE_TABLE_PATH);
+    pm_config_free(&cfg);
+
+    /* invalid values are refused, naming their section and key */
+    for (i = 0; i < G_N_ELEMENTS(bad); i++) {
+        GError *err = NULL;
+
+        write_text_file(path, bad[i].text);
+        g_assert_false(pm_config_load(&cfg, path, &err));
+        g_assert_nonnull(err);
+        if (!strstr(err->message, bad[i].needle))
+            g_error("config error '%s' does not name '%s'", err->message,
+                    bad[i].needle);
+        g_clear_error(&err);
+        pm_config_free(&cfg);
+    }
+
+    g_unlink(path);
+    g_free(path);
+    g_rmdir(dir);
+    g_free(dir);
+}
+
+/* a set of ids a scene table may name, without touching any directory */
+static PmSceneAllowed *test_allowed(const gchar *const *cpu,
+                                    const gchar *const *cache,
+                                    const gchar *const *io,
+                                    const gchar *const *elevators)
+{
+    GPtrArray **slots[4] = { NULL, NULL, NULL, NULL };
+    const gchar *const *lists[4];
+    PmSceneAllowed *a = g_new0(PmSceneAllowed, 1);
+    guint i, k;
+
+    slots[0] = &a->cpu;
+    slots[1] = &a->cache;
+    slots[2] = &a->io;
+    slots[3] = &a->elevators;
+    lists[0] = cpu;
+    lists[1] = cache;
+    lists[2] = io;
+    lists[3] = elevators;
+    for (i = 0; i < 4; i++) {
+        *slots[i] = g_ptr_array_new_with_free_func(g_free);
+        for (k = 0; lists[i] && lists[i][k]; k++)
+            g_ptr_array_add(*slots[i], g_strdup(lists[i][k]));
+    }
+    return a;
+}
+
+/* the ids the shipped strategies.ini registers per section */
+static GPtrArray *catalog_ids(const PmCatalog *cat, PmSection sec)
+{
+    GPtrArray *out = g_ptr_array_new_with_free_func(g_free);
+    guint i;
+
+    for (i = 0; i < cat->sections[sec]->len; i++) {
+        const PmStrategyInfo *si = g_ptr_array_index(cat->sections[sec], i);
+
+        g_ptr_array_add(out, g_strdup(si->id));
+    }
+    g_ptr_array_add(out, NULL);
+    return out;
+}
+
+/* the shipped table must load against the shipped catalog and carry the
+ * mapping the package promises */
+static void test_auto_shipped_table(void)
+{
+    static const struct {
+        const gchar *scene, *cpu, *io;
+    } expect[] = {
+        { "desktop",        "scx_bpfland", "none" },
+        { "game",           "scx_lavd",    "iox_wedf" },
+        { "video-call",     "scx_flash",   "iox_sp_edf" },
+        { "video-playback", "scx_flash",   "iox_prio" },
+        { "audio-playback", "scx_flash",   "none" },
+        { "batch-compute",  "scx_p2dq",    "iox_prio" },
+    };
+    gchar *table = find_shipped_data("daemon/scene-policies.ini");
+    gchar *catpath = find_shipped_data("daemon/strategies.ini");
+    GPtrArray *cpu, *cache, *io, *elev;
+    PmSceneAllowed *allowed;
+    PmCatalog *cat;
+    PmSceneTable *t;
+    GError *e = NULL;
+    guint i;
+
+    if (!table || !catpath)
+        g_error("cannot locate daemon/scene-policies.ini and "
+                "daemon/strategies.ini (run via make check)");
+    cat = pm_catalog_load(catpath, &e);
+    g_assert_no_error(e);
+
+    cpu = catalog_ids(cat, PM_SECTION_CPU);
+    cache = catalog_ids(cat, PM_SECTION_CACHE);
+    io = catalog_ids(cat, PM_SECTION_IO);
+    /* per-device elevators: the catalog's Device.* ids, like the daemon
+     * builds them from the catalog */
+    elev = catalog_ids(cat, PM_SECTION_DEVICE);
+    allowed = test_allowed((const gchar *const *)cpu->pdata,
+                           (const gchar *const *)cache->pdata,
+                           (const gchar *const *)io->pdata,
+                           (const gchar *const *)elev->pdata);
+    t = pm_scene_table_load(table, "/nonexistent/override.ini", allowed, &e);
+    if (!t)
+        g_error("the shipped scene table does not load: %s", e->message);
+
+    for (i = 0; i < G_N_ELEMENTS(expect); i++) {
+        const PmScenePolicy *p = pm_scene_lookup(t, expect[i].scene);
+
+        g_assert_nonnull(p);
+        g_assert_cmpstr(p->cpu.id, ==, expect[i].cpu);
+        g_assert_cmpstr(p->cache.id, ==, "none");
+        g_assert_cmpstr(p->io.id, ==, expect[i].io);
+        /* the draft names no arguments and no per-device elevators */
+        g_assert_null(p->cpu.params);
+        g_assert_null(p->cache.params);
+        g_assert_null(p->io.params);
+        g_assert_cmpuint(g_hash_table_size(p->dev_elevators), ==, 0);
+    }
+    g_assert_cmpuint(t->scenes->len, ==, G_N_ELEMENTS(expect));
+    /* a scene the table does not know has no entry at all */
+    g_assert_null(pm_scene_lookup(t, "no-such-scene"));
+    g_assert_null(pm_scene_lookup(t, ""));
+
+    pm_scene_table_free(t);
+    pm_scene_allowed_free(allowed);
+    g_ptr_array_free(cpu, TRUE);
+    g_ptr_array_free(cache, TRUE);
+    g_ptr_array_free(io, TRUE);
+    g_ptr_array_free(elev, TRUE);
+    pm_catalog_free(cat);
+    g_free(table);
+    g_free(catpath);
+}
+
+/* loading, argv splitting, the admin override and every rejection */
+static void test_auto_scene_table(void)
+{
+    static const struct {
+        const gchar *text;
+        const gchar *needle;
+    } bad[] = {
+        /* all three domain keys are mandatory */
+        { "[Scene.desktop]\nCache=none\nIo=none\n",
+          "[Scene.desktop] Cpu" },
+        { "[Scene.desktop]\nCpu=scx_a\nIo=none\n",
+          "[Scene.desktop] Cache" },
+        { "[Scene.desktop]\nCpu=scx_a\nCache=none\n",
+          "[Scene.desktop] Io" },
+        /* strategy ids are checked against the domain's directory */
+        { "[Scene.desktop]\nCpu=scx_missing\nCache=none\nIo=none\n",
+          "[Scene.desktop] Cpu" },
+        { "[Scene.desktop]\nCpu=scx_a\nCache=cax_missing\nIo=none\n",
+          "[Scene.desktop] Cache" },
+        { "[Scene.desktop]\nCpu=scx_a\nCache=none\nIo=iox_missing\n",
+          "[Scene.desktop] Io" },
+        /* *Params must be shell-quotable, and "none" takes none */
+        { "[Scene.desktop]\nCpu=scx_a\nCpuParams=--x 'open\n"
+          "Cache=none\nIo=none\n", "[Scene.desktop] CpuParams" },
+        { "[Scene.desktop]\nCpu=none\nCpuParams=--x\nCache=none\nIo=none\n",
+          "[Scene.desktop] CpuParams" },
+        /* closed group: an unknown key is a typo, not an extension point */
+        { "[Scene.desktop]\nCpu=scx_a\nCache=none\nIo=none\nCpuParam=x\n",
+          "[Scene.desktop] CpuParam" },
+        /* elevators come from the catalog's Device.* entries */
+        { "[Scene.desktop]\nCpu=scx_a\nCache=none\nIo=none\n"
+          "IoDevice.sda=weird\n", "[Scene.desktop] IoDevice.sda" },
+        /* the fallback scene must exist */
+        { "[Scene.game]\nCpu=scx_a\nCache=none\nIo=none\n",
+          "[Scene.desktop]" },
+        /* only [Scene.<id>] groups belong in a table */
+        { "[Settings]\nCpu=scx_a\n",            "[Auto] Table" },
+        /* not a key file at all */
+        { "this is not an ini file\n",         "[Auto] Table" },
+    };
+    static const gchar *const cpu_ids[] = { "scx_a", NULL };
+    static const gchar *const cache_ids[] = { "cax_a", NULL };
+    static const gchar *const io_ids[] = { "iox_x", NULL };
+    static const gchar *const elevators[] = { "kyber", "mq-deadline", "none",
+                                              NULL };
+    const gchar *table = "[Scene.desktop]\n"
+                         "Cpu=scx_a\n"
+                         "CpuParams=--slice-ms 20 'a b'\n"
+                         "Cache=none\n"
+                         "Io=iox_x\n"
+                         "IoDevice.sda=kyber\n"
+                         "\n"
+                         "[Scene.game]\n"
+                         "Cpu=none\n"
+                         "Cache=cax_a\n"
+                         "Io=none\n";
+    const gchar *override = "[Scene.game]\n"
+                            "Cpu=scx_a\n"
+                            "Cache=none\n"
+                            "Io=iox_x\n"
+                            "IoDevice.nvme0n1=mq-deadline\n"
+                            "\n"
+                            "[Scene.extra]\n"
+                            "Cpu=none\n"
+                            "Cache=none\n"
+                            "Io=none\n";
+    gchar *dir = g_dir_make_tmp("schedmgr-table-XXXXXX", NULL);
+    gchar *tpath = g_build_filename(dir, "table.ini", NULL);
+    gchar *opath = g_build_filename(dir, "override.ini", NULL);
+    PmSceneAllowed *allowed = test_allowed(cpu_ids, cache_ids, io_ids,
+                                           elevators);
+    PmSceneTable *t;
+    const PmScenePolicy *p;
+    GError *e = NULL;
+    guint i;
+
+    /* the table alone: three domains, argv split, per-device elevators */
+    write_text_file(tpath, table);
+    t = pm_scene_table_load(tpath, NULL, allowed, &e);
+    if (!t)
+        g_error("table did not load: %s", e->message);
+    p = pm_scene_lookup(t, "desktop");
+    g_assert_nonnull(p);
+    g_assert_cmpstr(p->cpu.id, ==, "scx_a");
+    g_assert_cmpuint(g_strv_length(p->cpu.params), ==, 3);
+    g_assert_cmpstr(p->cpu.params[0], ==, "--slice-ms");
+    g_assert_cmpstr(p->cpu.params[1], ==, "20");
+    g_assert_cmpstr(p->cpu.params[2], ==, "a b");
+    g_assert_cmpstr(p->cache.id, ==, "none");
+    g_assert_null(p->cache.params);
+    g_assert_cmpstr(p->io.id, ==, "iox_x");
+    g_assert_cmpstr(g_hash_table_lookup(p->dev_elevators, "sda"), ==,
+                    "kyber");
+    g_assert_nonnull(pm_scene_lookup(t, "game"));
+    g_assert_null(pm_scene_lookup(t, "extra"));
+    pm_scene_table_free(t);
+
+    /* a missing table (automatic mode on) is fatal */
+    g_assert_false(g_file_test("/nonexistent/table.ini", G_FILE_TEST_EXISTS));
+    t = pm_scene_table_load("/nonexistent/table.ini", NULL, allowed, &e);
+    g_assert_null(t);
+    g_assert_nonnull(e);
+    g_assert_nonnull(strstr(e->message, "[Auto] Table"));
+    g_clear_error(&e);
+
+    /* an absent override is not in effect, a broken one is an admin error */
+    write_text_file(tpath, table);
+    t = pm_scene_table_load(tpath, "/nonexistent/override.ini", allowed, &e);
+    g_assert_no_error(e);
+    g_assert_nonnull(t);
+    g_assert_null(pm_scene_lookup(t, "extra"));
+    pm_scene_table_free(t);
+
+    write_text_file(opath, "not an ini file\n");
+    t = pm_scene_table_load(tpath, opath, allowed, &e);
+    g_assert_null(t);
+    g_assert_nonnull(e);
+    g_assert_nonnull(strstr(e->message, "[Auto] Override"));
+    g_clear_error(&e);
+
+    /* the override replaces a whole scene entry and adds new ids */
+    write_text_file(opath, override);
+    t = pm_scene_table_load(tpath, opath, allowed, &e);
+    if (!t)
+        g_error("overridden table did not load: %s", e->message);
+    p = pm_scene_lookup(t, "game");
+    g_assert_nonnull(p);
+    g_assert_cmpstr(p->cpu.id, ==, "scx_a");
+    g_assert_cmpstr(p->cache.id, ==, "none");
+    g_assert_cmpstr(p->io.id, ==, "iox_x");
+    g_assert_cmpstr(g_hash_table_lookup(p->dev_elevators, "nvme0n1"), ==,
+                    "mq-deadline");
+    /* the replaced entry keeps the position of the base table */
+    g_assert_true(g_ptr_array_index(t->scenes, 1) == p);
+    /* the base entry's own lines survive untouched */
+    p = pm_scene_lookup(t, "desktop");
+    g_assert_nonnull(p);
+    g_assert_cmpstr(g_hash_table_lookup(p->dev_elevators, "sda"), ==,
+                    "kyber");
+    g_assert_nonnull(pm_scene_lookup(t, "extra"));
+    pm_scene_table_free(t);
+
+    /* every rejection names the group (or the [Auto] key that pointed at
+     * the file) and the key that caused it */
+    for (i = 0; i < G_N_ELEMENTS(bad); i++) {
+        GError *err = NULL;
+
+        write_text_file(tpath, bad[i].text);
+        t = pm_scene_table_load(tpath, NULL, allowed, &err);
+        g_assert_null(t);
+        g_assert_nonnull(err);
+        if (!strstr(err->message, bad[i].needle))
+            g_error("table error '%s' does not name '%s'", err->message,
+                    bad[i].needle);
+        g_clear_error(&err);
+    }
+
+    pm_scene_allowed_free(allowed);
+    g_unlink(tpath);
+    g_unlink(opath);
+    g_free(tpath);
+    g_free(opath);
+    g_rmdir(dir);
+    g_free(dir);
+}
+
+/* Mode: defaults, the disabled-mode report, pinning by an explicit request,
+ * the internal apply path that does not pin, and the state.ini round trip */
+static void test_auto_mode(void)
+{
+    gchar *dir = g_dir_make_tmp("schedmgr-mode-XXXXXX", NULL);
+    PmApp app;
+    PmObj *dev;
+    PmState st;
+    GHashTable *io;
+    gchar *text;
+
+    memset(&app, 0, sizeof(app));
+    pm_config_defaults(&app.cfg);
+    g_free(app.cfg.state_dir);
+    app.cfg.state_dir = g_strdup(dir);
+    app.cfg.auto_enabled = TRUE;
+    app.backend = &pm_sim_backend;
+    app.backend_is_sim = TRUE;
+    app.conns = g_ptr_array_new();
+    app.devices = g_ptr_array_new();
+    app.cpu = pm_obj_new(&app, PM_KIND_CPU, "Cpu");
+    app.cache = pm_obj_new(&app, PM_KIND_CACHE, "Cache");
+    app.io = pm_obj_new(&app, PM_KIND_IO, "Io");
+    dev = pm_app_add_device(&app, "sda", "SATA SSD", TRUE, "", "kyber",
+                            "kyber", "SATA SSD", 1);
+
+    /* no record and automatic mode on: automatic */
+    g_assert_cmpstr(pm_obj_mode(app.cpu), ==, "auto");
+    g_assert_cmpstr(pm_obj_mode(app.cache), ==, "auto");
+    g_assert_cmpstr(pm_obj_mode(app.io), ==, "auto");
+
+    /* an explicit request pins the domain and announces it */
+    pm_obj_set_auto_mode(app.cpu, FALSE);
+    g_assert_cmpstr(pm_obj_mode(app.cpu), ==, "manual");
+    g_assert_cmpstr(pm_obj_mode(app.cache), ==, "auto");
+    pm_obj_set_auto_mode(app.cpu, TRUE);
+    g_assert_cmpstr(pm_obj_mode(app.cpu), ==, "auto");
+
+    /* a device request pins the Io domain it belongs to */
+    pm_obj_set_auto_mode(dev, FALSE);
+    g_assert_cmpstr(pm_obj_mode(app.io), ==, "manual");
+    g_assert_cmpstr(pm_obj_mode(dev), ==, "manual");
+    pm_obj_set_auto_mode(app.io, TRUE);
+    g_assert_cmpstr(pm_obj_mode(app.io), ==, "auto");
+
+    /* the internal apply entry (cold start recovery, decision module) is
+     * not a manual choice: the mode survives it */
+    pm_backend_apply_async(app.cpu, "scx_simple", NULL, NULL);
+    g_assert_cmpstr(pm_obj_mode(app.cpu), ==, "auto");
+    g_assert_cmpstr(app.cpu->current, ==, "scx_simple");
+    pm_backend_stop_async(app.cpu, NULL);
+    g_assert_cmpstr(pm_obj_mode(app.cpu), ==, "auto");
+
+    /* [Auto] Enable=false: every domain reports manual, whatever is stored */
+    g_assert_true(app.cpu->auto_on);
+    app.cfg.auto_enabled = FALSE;
+    g_assert_cmpstr(pm_obj_mode(app.cpu), ==, "manual");
+    g_assert_cmpstr(pm_obj_mode(app.io), ==, "manual");
+    app.cfg.auto_enabled = TRUE;
+    g_assert_cmpstr(pm_obj_mode(app.cpu), ==, "auto");
+
+    /* Mode survives the state file; an absent record stays absent */
+    io = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
+    g_hash_table_insert(io, g_strdup("sda"), g_strdup("kyber"));
+    text = pm_state_dump("scx_simple", NULL, "auto", "", NULL, "manual",
+                         "", io, "auto");
+    g_assert_nonnull(strstr(text, "Mode=auto"));
+    g_assert_nonnull(strstr(text, "Mode=manual"));
+    g_assert_true(pm_state_save_text(dir, text, NULL));
+    g_free(text);
+
+    memset(&st, 0, sizeof(st));
+    pm_state_load(&st, dir);
+    g_assert_cmpstr(st.cpu_mode, ==, "auto");
+    g_assert_cmpstr(st.cache_mode, ==, "manual");
+    g_assert_cmpstr(st.io_mode, ==, "auto");
+    /* the io Mode line is not a device */
+    g_assert_null(g_hash_table_lookup(st.io, "Mode"));
+    g_assert_cmpstr(g_hash_table_lookup(st.io, "sda"), ==, "kyber");
+    pm_state_clear(&st);
+
+    /* a dump without modes carries no Mode key at all */
+    text = pm_state_dump("", NULL, NULL, "", NULL, NULL, "", NULL, NULL);
+    g_assert_null(strstr(text, "Mode"));
+    g_free(text);
+
+    pm_obj_free(dev);
+    g_ptr_array_set_size(app.devices, 0);
+    pm_obj_free(app.cpu);
+    pm_obj_free(app.cache);
+    pm_obj_free(app.io);
+    g_ptr_array_free(app.devices, TRUE);
+    g_ptr_array_free(app.conns, TRUE);
+    g_hash_table_destroy(io);
+    pm_config_free(&app.cfg);
+    text = g_build_filename(dir, "state.ini", NULL);
+    g_unlink(text);
+    g_free(text);
+    g_rmdir(dir);
+    g_free(dir);
+}
+
+/* ---------------- scene-driven decision module (pure parts) ---------------- */
+
+/* which table entry drives the domains for a reported scene */
+static void test_auto_scene_choice(void)
+{
+    static const gchar *const cpu[] = { "scx_a", NULL };
+    static const gchar *const cache[] = { "cax_a", NULL };
+    static const gchar *const io[] = { "iox_a", NULL };
+    static const gchar *const elev[] = { "none", "mq-deadline", NULL };
+    PmSceneAllowed *allowed = test_allowed(cpu, cache, io, elev);
+    gchar *dir = g_dir_make_tmp("schedmgr-choice-XXXXXX", NULL);
+    gchar *tpath = g_build_filename(dir, "table.ini", NULL);
+    PmSceneTable *t;
+    GHashTable *failed;
+    PmAutoSceneChoice c;
+    GError *e = NULL;
+
+    g_file_set_contents(tpath,
+                        "[Scene.desktop]\nCpu=scx_a\nCache=cax_a\nIo=none\n"
+                        "[Scene.game]\nCpu=scx_a\nCache=cax_a\nIo=iox_a\n",
+                        -1, NULL);
+    t = pm_scene_table_load(tpath, NULL, allowed, &e);
+    g_assert_no_error(e);
+    g_assert_nonnull(t);
+
+    /* no dominant scene (wident absent, or reporting null): desktop */
+    c = pm_auto_scene_choose(t, NULL, NULL);
+    g_assert_cmpstr(c.scene, ==, PM_AUTO_DESKTOP);
+    g_assert_false(c.unknown);
+    g_assert_false(c.failed);
+    c = pm_auto_scene_choose(t, "", NULL);
+    g_assert_cmpstr(c.scene, ==, PM_AUTO_DESKTOP);
+
+    /* a scene the table holds drives the domains itself */
+    c = pm_auto_scene_choose(t, "game", NULL);
+    g_assert_cmpstr(c.scene, ==, "game");
+    g_assert_false(c.unknown);
+    g_assert_false(c.failed);
+
+    /* an id the table does not know falls back to desktop, flagged so the
+     * module can log it once */
+    c = pm_auto_scene_choose(t, "no-such-scene", NULL);
+    g_assert_cmpstr(c.scene, ==, PM_AUTO_DESKTOP);
+    g_assert_true(c.unknown);
+    g_assert_false(c.failed);
+
+    /* a scene that failed earlier in this boot is not attempted again */
+    failed = g_hash_table_new(g_str_hash, g_str_equal);
+    g_hash_table_add(failed, (gpointer)"game");
+    c = pm_auto_scene_choose(t, "game", failed);
+    g_assert_cmpstr(c.scene, ==, PM_AUTO_DESKTOP);
+    g_assert_true(c.failed);
+    /* the desktop entry itself being marked does not shadow a working
+     * scene that is dominant */
+    g_hash_table_add(failed, (gpointer)PM_AUTO_DESKTOP);
+    g_hash_table_remove(failed, "game");
+    c = pm_auto_scene_choose(t, "game", failed);
+    g_assert_cmpstr(c.scene, ==, "game");
+    g_assert_false(c.failed);
+    g_hash_table_destroy(failed);
+
+    /* a NULL table still answers desktop */
+    c = pm_auto_scene_choose(NULL, "game", NULL);
+    g_assert_cmpstr(c.scene, ==, PM_AUTO_DESKTOP);
+    g_assert_true(c.unknown);
+
+    pm_scene_table_free(t);
+    pm_scene_allowed_free(allowed);
+    g_unlink(tpath);
+    g_free(tpath);
+    g_rmdir(dir);
+    g_free(dir);
+}
+
+/* the minimum distance between two automatic switches */
+static void test_auto_cooldown(void)
+{
+    /* the first switch after startup is never held back */
+    g_assert_true(pm_auto_cooldown_elapsed(1000, 0, 60));
+    /* a second one waits for the full distance */
+    g_assert_false(pm_auto_cooldown_elapsed(1000, 1000, 60));
+    g_assert_false(pm_auto_cooldown_elapsed(1059, 1000, 60));
+    g_assert_true(pm_auto_cooldown_elapsed(1060, 1000, 60));
+    g_assert_true(pm_auto_cooldown_elapsed(2000, 1000, 60));
+    /* CooldownSec = 0 lets every change through */
+    g_assert_true(pm_auto_cooldown_elapsed(1000, 1000, 0));
+}
+
+/* target of a scene entry against what the object runs */
+static void test_auto_target_matches(void)
+{
+    PmSceneTarget t;
+    gchar *params1[] = { "-w", "/var/tmp", NULL };
+    gchar *params2[] = { "-w", "/tmp", NULL };
+
+    /* "none" means "no policy running", which is the empty current strategy */
+    t.id = (gchar *)"none";
+    t.params = NULL;
+    g_assert_true(pm_auto_target_matches(&t, "", NULL));
+    g_assert_true(pm_auto_target_matches(&t, NULL, NULL));
+    g_assert_false(pm_auto_target_matches(&t, "scx_simple", NULL));
+
+    t.id = (gchar *)"scx_simple";
+    g_assert_true(pm_auto_target_matches(&t, "scx_simple", NULL));
+    g_assert_false(pm_auto_target_matches(&t, "scx_agent", NULL));
+    g_assert_false(pm_auto_target_matches(&t, "", NULL));
+
+    /* the argv is part of the target; no argv and an empty argv are the same */
+    t.params = params1;
+    g_assert_false(pm_auto_target_matches(&t, "scx_simple", NULL));
+    g_assert_true(pm_auto_target_matches(&t, "scx_simple", params1));
+    g_assert_false(pm_auto_target_matches(&t, "scx_simple", params2));
 }
 
 /* ---------------- misc ---------------- */
@@ -1510,6 +2130,13 @@ int main(int argc, char **argv)
     g_test_add_func("/config/defaults", test_config_defaults);
     g_test_add_func("/config/load", test_config_load);
     g_test_add_func("/config/drift", test_config_drift);
+    g_test_add_func("/auto/config", test_auto_config);
+    g_test_add_func("/auto/scene-table", test_auto_scene_table);
+    g_test_add_func("/auto/shipped-table", test_auto_shipped_table);
+    g_test_add_func("/auto/mode", test_auto_mode);
+    g_test_add_func("/auto/scene-choice", test_auto_scene_choice);
+    g_test_add_func("/auto/cooldown", test_auto_cooldown);
+    g_test_add_func("/auto/target-matches", test_auto_target_matches);
     g_test_add_func("/scan/prefix-exes", test_scan_prefix_exes);
     g_test_add_func("/io/effective-name", test_effective_io_strategy);
     g_test_add_func("/cache/cgroup-name", test_cache_cgroup_valid);

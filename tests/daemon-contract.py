@@ -30,10 +30,31 @@ dbus-broker-launch（监听套接字占 fd 3，sd_listen_fds 约定）；两条�
     采集文件大小保持有界；
   * 周期写 stderr 的加载器在 daemon 停止再启动后仍然存活、被接管，
     且其后的输出继续进入新 daemon 的日志。
+阶段 D（sim 后端）：ListDomains/ListStrategies/属性契约，以及
+  [Auto] 关闭时的 Mode=manual、UseAuto 报错、AutoEnabled/Scene 与
+  introspection 里自动模式面的有无。
+阶段 E（sim 后端 + Enable=true）：Mode 默认 auto、ApplyStrategy 置
+  manual 并播报 ModeChanged、UseAuto 切回 auto、Mode 在 state.ini 里
+  持久化并跨重启保留。
+阶段 F（system 后端 + Enable=true + 假 polkit）：UseAuto 被拒绝时不改
+  Mode，授权通过后回到 auto，且 CheckAuthorization 的动作与
+  ApplyStrategy 相同；被拒绝的 ApplyStrategy 既不改变该域状态，也不把它
+  固定成 manual（pin 只发生在请求已获授权、即将执行时）。
+阶段 G（sim 后端 + Enable=true + 假 wident，冷却期为 0）：场景报到后三域
+  按映射表切换（含逐盘 elevator）且不置 pin；目标与当前相同时不切换；手动
+  ApplyStrategy 后该域不再跟随、UseAuto 后立即按当前场景生效；表里没有的
+  场景落 desktop 并记一次日志；表里有的设备不存在时只跳过该条；wident 放弃
+  总线名后落 desktop、重新出现后恢复跟随；revision 更低的全量快照被丢弃；
+  GetSystemState 返回 null 时场景不变。
+阶段 H（sim 后端 + CooldownSec=2）：启动后的首次评估不受冷却期限制；冷却
+  期内的场景变化被推迟，到期后按当时的主导场景生效（不回放中间场景）；切换
+  失败的场景立即落 desktop，之后同一场景不再尝试。
+阶段 I（system 后端 + Enable=true 冷启动）：状态文件里 Mode=manual 的域照旧
+  重放记录的策略，Mode=auto 的域跳过恢复、由决策模块按 desktop 生效。
 
-工具需求：cc + pkg-config + gio-2.0（编译 PM_SYSFS_ROOT 变体 daemon）、
-python3 + PyGObject（假权威）、dbus-run-session 或 dbus-broker-launch
-（私有总线）。缺哪个都显式失败。
+工具需求：cc + pkg-config + gio-2.0 + json-c（编译 PM_SYSFS_ROOT 变体
+daemon）、python3 + PyGObject（假权威与假 wident）、dbus-run-session 或
+dbus-broker-launch（私有总线）。缺哪个都显式失败。
 
 用法：python3 tests/daemon-contract.py
 """
@@ -136,10 +157,33 @@ def wait_name(conn, deadline_s=10.0):
     return False
 
 
-def spawn_daemon(daemon_bin, log_path, tmpdir, backend, config_path=None):
+def subscribe_signals(conn, records):
+    """把总线上所有信号记进 records：先调用再触发动作，随后 pump()
+    让回调在默认主上下文里跑完，再断言收到了哪些信号。"""
+
+    def on_signal(_conn, _sender, path, iface, member, params):
+        records.append((path, iface, member, params.unpack()))
+
+    return conn.signal_subscribe(None, None, None, None, None,
+                                 Gio.DBusSignalFlags.NONE, on_signal)
+
+
+def pump(seconds=1.0):
+    """在默认主上下文里泵一会儿事件：同步调用之外的信号与回调只有在这
+    里才会被分派。"""
+    ctx = GLib.MainContext.default()
+    deadline = time.time() + seconds
+    while time.time() < deadline:
+        while ctx.iteration(False):
+            pass
+        time.sleep(0.02)
+
+
+def spawn_daemon(daemon_bin, log_path, tmpdir, backend, config_path=None,
+                 state_dir=None):
     env = dict(os.environ, DBUS_SESSION_BUS_ADDRESS=BUS_ADDRESS)
     argv = [daemon_bin, "--backend=%s" % backend, "--session",
-            "--state-dir=%s" % os.path.join(tmpdir, "state"),
+            "--state-dir=%s" % (state_dir or os.path.join(tmpdir, "state")),
             "--strategies=%s" % STRATEGIES]
     if config_path:
         argv.append("--config=%s" % config_path)
@@ -168,7 +212,7 @@ def build_sysfs_daemon(repo, output, fakesys):
     """编译一个 PM_SYSFS_ROOT 指向合成树的 daemon 变体（产物只落在
     本脚本的临时目录，绝不进仓库）。"""
     cflags = subprocess.run(
-        ["pkg-config", "--cflags", "gio-2.0"], capture_output=True,
+        ["pkg-config", "--cflags", "gio-2.0", "json-c"], capture_output=True,
         text=True, check=True).stdout.split()
     cmd = ["cc", "-O2", "-g", "-Wall", "-std=gnu11",
            '-DPM_SYSFS_ROOT="%s"' % fakesys] + cflags + [
@@ -177,9 +221,10 @@ def build_sysfs_daemon(repo, output, fakesys):
         os.path.join(repo, "daemon", "schedmgr-core.c"),
         os.path.join(repo, "daemon", "dbus-server.c"),
         os.path.join(repo, "daemon", "backend-sim.c"),
+        os.path.join(repo, "daemon", "scene-auto.c"),
         os.path.join(repo, "daemon", "backend-system.c")]
     libs = subprocess.run(
-        ["pkg-config", "--libs", "gio-2.0"], capture_output=True,
+        ["pkg-config", "--libs", "gio-2.0", "json-c"], capture_output=True,
         text=True, check=True).stdout.split()
     subprocess.run(cmd + libs, check=True)
 
@@ -202,7 +247,12 @@ def run_authority(mode_file, log_file):
     def handle(conn, sender, path, iface, method, params, inv):
         with open(mode_file) as f:
             mode = f.read().split()
-        log("CheckAuthorization mode=%s" % " ".join(mode))
+        try:
+            action = params.unpack()[1]
+        except (ValueError, TypeError, AttributeError):
+            action = "?"
+        log("CheckAuthorization mode=%s action=%s"
+            % (" ".join(mode), action))
         kind = mode[0]
         delay = float(mode[1]) if kind == "allow" and len(mode) > 1 else 0.3
         result = {"allow": (True, False, {}),
@@ -230,6 +280,38 @@ def spawn_authority(script, mode_file, polkit_log):
         [sys.executable, script, "--authority", mode_file, polkit_log],
         env=dict(os.environ, DBUS_SESSION_BUS_ADDRESS=BUS_ADDRESS),
         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def spawn_wident(log_path):
+    """假 wident 发布者（子进程模式）：持有 io.kleinia.Wident，按
+    io.kleinia.Wident.Control1 的指令改状态、发 SystemChanged、放弃总线名。"""
+    script = os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                          "fake-wident.py")
+    return subprocess.Popen(
+        [sys.executable, script],
+        env=dict(os.environ, DBUS_SESSION_BUS_ADDRESS=BUS_ADDRESS),
+        stdout=open(log_path, "w"), stderr=subprocess.STDOUT)
+
+
+def wait_log_line(log_path, needle, deadline_s=8.0):
+    deadline = time.time() + deadline_s
+    while time.time() < deadline:
+        try:
+            with open(log_path) as f:
+                if needle in f.read():
+                    return True
+        except OSError:
+            pass
+        time.sleep(0.05)
+    return False
+
+
+def log_count(log_path, needle):
+    try:
+        with open(log_path, errors="replace") as f:
+            return sum(1 for line in f if needle in line)
+    except OSError:
+        return 0
 
 
 def wait_authority_ready(polkit_log, deadline_s=8.0):
@@ -1424,7 +1506,611 @@ while True:
               (True, "") and
               prop(dev_path, "io.kleinia.Sched1", "LastChangedAt") ==
               (True, 0))
+
+        # ---- 自动模式：关闭时对外只有 manual ------------------------
+        check("未配置 [Auto] 时 AutoEnabled 为 false、Scene 为空串",
+              prop(ROOT_PATH, "io.kleinia.Manager1", "AutoEnabled") ==
+              (True, False) and
+              prop(ROOT_PATH, "io.kleinia.Manager1", "Scene") == (True, ""))
+        check("[Auto] Enable=false 时三域 Mode 恒为 manual",
+              all(prop(path, "io.kleinia.Sched1", "Mode") == (True, "manual")
+                  for path in (CPU_PATH, ROOT_PATH + "/Cache",
+                               ROOT_PATH + "/Io")))
+        ok, _, msg = call(conn, BUS_NAME, CPU_PATH, "io.kleinia.Sched1",
+                          "UseAuto", None)
+        check("Enable=false 时 UseAuto 报错并说明自动模式已在配置里关闭",
+              (not ok) and "NotSupported" in msg
+              and "[Auto] Enable=false" in msg,
+              "ok=%s msg=%s" % (ok, msg))
+        check("设备对象不对外暴露 Mode（模式属于 Io 域）",
+              (not prop(dev_path, "io.kleinia.Sched1", "Mode")[0]) or
+              prop(dev_path, "io.kleinia.Sched1", "Mode") == (True, "manual"))
+        ok, val, msg = call(conn, BUS_NAME, CPU_PATH,
+                            "org.freedesktop.DBus.Introspectable",
+                            "Introspect")
+        xml = val[0] if ok else ""
+        check("域对象的 Sched1 introspection 带 UseAuto/Mode/ModeChanged",
+              ok and "UseAuto" in xml and
+              "<property name='Mode' type='s' access='read'/>" in xml and
+              "<signal name='ModeChanged'>" in xml, msg)
+        ok, val, msg = call(conn, BUS_NAME, dev_path,
+                            "org.freedesktop.DBus.Introspectable",
+                            "Introspect")
+        xml = val[0] if ok else ""
+        check("设备对象的 Sched1 introspection 不带自动模式面",
+              ok and "UseAuto" not in xml and
+              "name='Mode'" not in xml, msg)
         stop(sim_daemon)
+
+        # ---- 阶段 E：sim 后端的自动模式（Enable=true） --------------
+        # 只有这里会写 state.ini 的 Mode：用独立 state 目录，别影响别的
+        # 阶段对 state.ini 的断言
+        auto_bin = os.path.join(tmpdir, "auto-bin")
+        os.makedirs(auto_bin)
+        for name in ("scx_agent", "cax_mru", "iox_fifo"):
+            write_stub(auto_bin, name, "import sys\nsys.exit(0)\n")
+        auto_table = os.path.join(tmpdir, "scene-policies.ini")
+        with open(auto_table, "w") as f:
+            f.write("[Scene.desktop]\n"
+                    "Cpu=scx_agent\nCpuParams=\n"
+                    "Cache=cax_mru\nCacheParams=\n"
+                    "Io=iox_fifo\nIoParams=\n")
+        auto_conf = os.path.join(tmpdir, "schedmgr-auto.conf")
+        auto_state = os.path.join(tmpdir, "state-auto")
+        with open(auto_conf, "w") as f:
+            f.write("[Cpu]\nSchedDirs = %s\nDefaultStrategy = none\n"
+                    "[Cache]\nCaxDirs = %s\nCgroup = %s\n"
+                    "[Io]\nIoxDirs = %s\n"
+                    "[Auto]\nEnable = true\nCooldownSec = 0\n"
+                    "Table = %s\nOverride = %s\n"
+                    % (auto_bin, auto_bin,
+                       os.path.join(tmpdir, "cache_ext_schedmgr"),
+                       auto_bin, auto_table,
+                       os.path.join(tmpdir, "no-override.ini")))
+        auto_log = os.path.join(tmpdir, "schedmgrd-sim-auto.log")
+
+        def start_auto_daemon(log_path):
+            proc = spawn_daemon(os.path.join(repo, "daemon", "schedmgrd"),
+                                log_path, tmpdir, "sim", config_path=auto_conf,
+                                state_dir=auto_state)
+            procs.append(proc)
+            if not wait_name(conn):
+                print("FAIL: auto-mode schedmgrd never claimed %s"
+                      % BUS_NAME, flush=True)
+                with open(log_path) as f:
+                    print(f.read(), flush=True)
+            return proc
+
+        auto_daemon = start_auto_daemon(auto_log)
+        check("Enable=true 时 AutoEnabled 为 true",
+              prop(ROOT_PATH, "io.kleinia.Manager1", "AutoEnabled") ==
+              (True, True))
+        check("Enable=true 且无记录时三域默认 auto",
+              all(prop(path, "io.kleinia.Sched1", "Mode") == (True, "auto")
+                  for path in (CPU_PATH, ROOT_PATH + "/Cache",
+                               ROOT_PATH + "/Io")))
+
+        signals = []
+        sub = subscribe_signals(conn, signals)
+        ok, _, msg = call(conn, BUS_NAME, CPU_PATH, "io.kleinia.Sched1",
+                          "ApplyStrategy", GLib.Variant("(s)", ("scx_agent",)))
+        pump(0.5)
+        check("sim（Enable=true）应用 scx_agent 成功", ok, msg)
+        check("ApplyStrategy 之后该域 Mode 变为 manual",
+              prop(CPU_PATH, "io.kleinia.Sched1", "Mode") == (True, "manual"))
+        check("ModeChanged 报出 manual",
+              (CPU_PATH, "io.kleinia.Sched1", "ModeChanged", ("manual",))
+              in signals, str([s[2:] for s in signals]))
+        check("Mode 属性也以 PropertiesChanged 播报",
+              any(s[1] == "org.freedesktop.DBus.Properties" and
+                  s[2] == "PropertiesChanged" and s[3][0] ==
+                  "io.kleinia.Sched1" and "Mode" in s[3][1] for s in signals),
+              str([s[2:] for s in signals]))
+
+        signals.clear()
+        ok, _, msg = call(conn, BUS_NAME, CPU_PATH, "io.kleinia.Sched1",
+                          "UseAuto", None)
+        pump(0.5)
+        check("UseAuto 把域切回 auto", ok and
+              prop(CPU_PATH, "io.kleinia.Sched1", "Mode") == (True, "auto"),
+              msg)
+        check("UseAuto 后 ModeChanged 报出 auto",
+              (CPU_PATH, "io.kleinia.Sched1", "ModeChanged", ("auto",))
+              in signals, str([s[2:] for s in signals]))
+        conn.signal_unsubscribe(sub)
+
+        # Mode 持久化在 state.ini 里（只有 system 后端写状态文件）：阶段 F
+        # 用同一份 state 目录重启守护进程再断言（见下）
+        ok, _, msg = call(conn, BUS_NAME, ROOT_PATH + "/Cache",
+                          "io.kleinia.Sched1", "ApplyStrategy",
+                          GLib.Variant("(s)", ("cax_mru",)))
+        check("sim（Enable=true）应用 cax_mru 成功", ok, msg)
+        stop(auto_daemon)
+
+        # ---- 阶段 F：UseAuto 走与 ApplyStrategy 相同的 polkit 动作 ---
+        # CPU 域在合成 sysfs 上（sched_ext 关闭）只有 unknown 哨兵，卸载
+        # 会被拒；Cache 域在空载时可以直接停止，所以用 Cache 演示 pin 与
+        # Mode 的持久化
+        cache_path = ROOT_PATH + "/Cache"
+        with open(mode_file, "w") as f:
+            f.write("deny\n")
+        with open(polkit_log, "w") as f:
+            f.truncate(0)
+        authority = spawn_authority(script, mode_file, polkit_log)
+        procs.append(authority)
+        if not wait_authority_ready(polkit_log):
+            print("FAIL: fake polkit authority never came up for phase F",
+                  flush=True)
+            return 1
+        sys_auto_state = os.path.join(tmpdir, "state-sysauto")
+        sys_auto_log = os.path.join(tmpdir, "schedmgrd-system-auto.log")
+        # 阶段 F 只看 Mode/polkit 的往返：桌面场景写成"三域都不跑策略"，
+        # 让决策模块在启动时无事可做，不和加载器时序纠缠
+        sys_auto_table = os.path.join(tmpdir, "scene-sys.ini")
+        with open(sys_auto_table, "w") as f:
+            f.write("[Scene.desktop]\n"
+                    "Cpu=none\nCpuParams=\n"
+                    "Cache=none\nCacheParams=\n"
+                    "Io=none\nIoParams=\n")
+        sys_auto_conf = os.path.join(tmpdir, "schedmgr-sysauto.conf")
+        with open(sys_auto_conf, "w") as f:
+            f.write("[Cpu]\nSchedDirs = %s\nDefaultStrategy = none\n"
+                    "[Cache]\nCaxDirs = %s\nCgroup = %s\n"
+                    "[Io]\nIoxDirs = %s\n"
+                    "[Auto]\nEnable = true\nCooldownSec = 0\n"
+                    "Table = %s\nOverride = %s\n"
+                    % (auto_bin, auto_bin,
+                       os.path.join(tmpdir, "cache_ext_schedmgr"),
+                       auto_bin, sys_auto_table,
+                       os.path.join(tmpdir, "no-override.ini")))
+
+        def start_sys_auto():
+            proc = spawn_daemon(
+                os.path.join(tmpdir, "schedmgrd-sysfs"), sys_auto_log, tmpdir,
+                "system", config_path=sys_auto_conf, state_dir=sys_auto_state)
+
+            procs.append(proc)
+            if not wait_name(conn):
+                print("FAIL: system-backend schedmgrd (auto) never claimed %s"
+                      % BUS_NAME, flush=True)
+                with open(sys_auto_log) as f:
+                    print(f.read(), flush=True)
+            return proc
+
+        sys_auto_daemon = start_sys_auto()
+        check("system（Enable=true）的 Cache 域默认 auto",
+              prop(cache_path, "io.kleinia.Sched1", "Mode") == (True, "auto"))
+        ok, _, msg = call(conn, BUS_NAME, cache_path, "io.kleinia.Sched1",
+                          "UseAuto", None)
+        check("UseAuto 被 polkit 拒绝 → NotAuthorized",
+              (not ok) and "NotAuthorized" in msg,
+              "ok=%s msg=%s" % (ok, msg))
+        check("被拒绝的 UseAuto 不改 Mode",
+              prop(cache_path, "io.kleinia.Sched1", "Mode") == (True, "auto"))
+
+        # 被拒绝的变更请求既不改域状态，也不把域固定成 manual（pin 只发生在
+        # 请求已获授权、即将执行时）
+        signals = []
+        sub = subscribe_signals(conn, signals)
+        ok, _, msg = call(conn, BUS_NAME, cache_path, "io.kleinia.Sched1",
+                          "ApplyStrategy", GLib.Variant("(s)", ("none",)))
+        pump(0.6)
+        check("被 polkit 拒绝的 ApplyStrategy 返回 NotAuthorized",
+              (not ok) and "NotAuthorized" in msg, "ok=%s msg=%s" % (ok, msg))
+        check("被拒绝的请求不会把域固定成 manual",
+              prop(cache_path, "io.kleinia.Sched1", "Mode") == (True, "auto"),
+              str(signals[-3:]))
+        check("被拒绝的请求不播报 ModeChanged",
+              not any(s[2] == "ModeChanged" for s in signals),
+              str([s[2:] for s in signals]))
+        conn.signal_unsubscribe(sub)
+
+        # 让域进入 manual：一次明确的 StopStrategy（空载 Cache 上成功）
+        with open(mode_file, "w") as f:
+            f.write("allow 0.05\n")
+        ok, _, msg = call(conn, BUS_NAME, cache_path, "io.kleinia.Sched1",
+                          "StopStrategy", None)
+        check("system（Enable=true）停止空闲 Cache 域成功", ok, msg)
+        check("StopStrategy 之后该域 Mode 变为 manual",
+              prop(cache_path, "io.kleinia.Sched1", "Mode") ==
+              (True, "manual"))
+        stop(sys_auto_daemon)
+
+        # Mode 写进 state.ini 并跨重启保留
+        sys_auto_state_ini = os.path.join(sys_auto_state, "state.ini")
+        state_text = (open(sys_auto_state_ini).read()
+                      if os.path.exists(sys_auto_state_ini) else "")
+        check("state.ini 记录 [cache] Mode=manual",
+              "[cache]" in state_text and "Mode=manual" in state_text,
+              state_text.replace("\n", " ") or "<missing>")
+        sys_auto_daemon = start_sys_auto()
+        check("重启后 Cache 的 Mode 仍是 manual（Mode 持久化往返）",
+              prop(cache_path, "io.kleinia.Sched1", "Mode") ==
+              (True, "manual"))
+
+        # 授权通过后 UseAuto 把域切回 auto，polkit 动作与 ApplyStrategy 相同
+        with open(polkit_log, "w") as f:
+            f.truncate(0)
+        ok, _, msg = call(conn, BUS_NAME, cache_path, "io.kleinia.Sched1",
+                          "UseAuto", None)
+        check("授权通过后 UseAuto 成功", ok, msg)
+        check("UseAuto 让域回到 auto",
+              prop(cache_path, "io.kleinia.Sched1", "Mode") == (True, "auto"))
+        with open(polkit_log) as f:
+            actions = [l.split("action=")[-1].strip()
+                       for l in f if "CheckAuthorization" in l]
+        check("UseAuto 的 polkit 动作与 ApplyStrategy 相同（%s）"
+              % "io.kleinia.schedmgr.apply",
+              actions == ["io.kleinia.schedmgr.apply"], str(actions))
+        stop(sys_auto_daemon)
+
+        # ---- 阶段 G：场景驱动的自动选策略（sim + 假 wident） ----------
+        scene_bin = os.path.join(tmpdir, "scene-bin")
+        os.makedirs(scene_bin)
+        for name in ("scx_agent", "scx_simple", "scx_central", "scx_broken",
+                     "cax_mru", "cax_lhd", "cax_s3fifo", "iox_fifo",
+                     "iox_wedf", "iox_merge"):
+            write_stub(scene_bin, name, "import sys\nsys.exit(0)\n")
+        scene_table = os.path.join(tmpdir, "scene-table.ini")
+        with open(scene_table, "w") as f:
+            f.write(
+                "[Scene.desktop]\nCpu=none\nCache=none\nIo=none\n"
+                "[Scene.work]\nCpu=scx_simple\nCache=cax_lhd\nIo=iox_wedf\n"
+                "IoDevice.sda=mq-deadline\n"
+                # 目标与 work 完全一致的第二个场景：切换一次都不该发生
+                "[Scene.game]\nCpu=scx_central\nCache=cax_s3fifo\n"
+                "Io=iox_merge\n"
+                "[Scene.other]\nCpu=scx_agent\nCache=cax_mru\nIo=iox_fifo\n"
+                # sim 不认识 scx_broken：这一场的 CPU 切换必然失败
+                "[Scene.broken]\nCpu=scx_broken\nCache=none\nIo=none\n"
+                # 表里有、机器上没有的设备只跳过该条
+                "[Scene.withghost]\nCpu=none\nCache=none\nIo=none\n"
+                "IoDevice.nvme9n9=bfq\n")
+
+        def scene_config(path, cooldown):
+            with open(path, "w") as f:
+                f.write("[Cpu]\nSchedDirs = %s\nDefaultStrategy = none\n"
+                        "[Cache]\nCaxDirs = %s\nCgroup = %s\n"
+                        "[Io]\nIoxDirs = %s\n"
+                        "[Auto]\nEnable = true\nCooldownSec = %d\n"
+                        "Table = %s\nOverride = %s\n"
+                        % (scene_bin, scene_bin,
+                           os.path.join(tmpdir, "cache_ext_schedmgr"),
+                           scene_bin, cooldown, scene_table,
+                           os.path.join(tmpdir, "no-override.ini")))
+            return path
+
+        wident_log = os.path.join(tmpdir, "fake-wident.log")
+        wident = spawn_wident(wident_log)
+        procs.append(wident)
+        check("假 wident 持有 io.kleinia.Wident",
+              wait_log_line(wident_log, "fake-wident: ready"), wident_log)
+
+        def wident_call(method, params=None):
+            return call(conn, "io.kleinia.Wident", "/io/kleinia/Wident",
+                        "io.kleinia.Wident.Control1", method, params)
+
+        def scene_of():
+            ok, value, _ = call(conn, BUS_NAME, ROOT_PATH,
+                                "org.freedesktop.DBus.Properties", "Get",
+                                GLib.Variant("(ss)", ("io.kleinia.Manager1",
+                                                      "Scene")))
+            return value[0] if ok else None
+
+        def wait_prop(path, iface, name, want, deadline_s=6.0):
+            deadline = time.time() + deadline_s
+            while time.time() < deadline:
+                ok, value, _ = call(conn, BUS_NAME, path,
+                                    "org.freedesktop.DBus.Properties", "Get",
+                                    GLib.Variant("(ss)", (iface, name)))
+                if ok and value[0] == want:
+                    return True
+                pump(0.05)
+            return False
+
+        def start_scene_daemon(conf, log_path, state_dir):
+            proc = spawn_daemon(os.path.join(repo, "daemon", "schedmgrd"),
+                                log_path, tmpdir, "sim", config_path=conf,
+                                state_dir=state_dir)
+            procs.append(proc)
+            if not wait_name(conn):
+                print("FAIL: scene daemon never claimed %s" % BUS_NAME,
+                      flush=True)
+                with open(log_path) as f:
+                    print(f.read(), flush=True)
+            return proc
+
+        scene_conf = scene_config(os.path.join(tmpdir, "schedmgr-scene.conf"),
+                                  0)
+        scene_log = os.path.join(tmpdir, "schedmgrd-scene.log")
+        scene_daemon = start_scene_daemon(
+            scene_conf, scene_log, os.path.join(tmpdir, "state-scene"))
+        check("场景模块启动时 Scene 是空串（还没有主导场景）",
+              wait_prop(ROOT_PATH, "io.kleinia.Manager1", "Scene", ""),
+              str(scene_of()))
+        check("场景模块启动后三域仍是 auto",
+              all(prop(p, "io.kleinia.Sched1", "Mode") == (True, "auto")
+                  for p in (CPU_PATH, ROOT_PATH + "/Cache",
+                            ROOT_PATH + "/Io")))
+
+        # 场景报告 → 三域按表切换（含逐盘 elevator），且不置 pin
+        wident_call("SetState", GLib.Variant("(st)", ("work", 5)))
+        wident_call("EmitSystemChanged")
+        check("场景 work 报到后 CPU 切到表里的 scx_simple",
+              wait_prop(CPU_PATH, "io.kleinia.Sched1", "CurrentStrategy",
+                        "scx_simple"))
+        check("场景 work 报到后页缓存切到 cax_lhd",
+              wait_prop(ROOT_PATH + "/Cache", "io.kleinia.Sched1",
+                        "CurrentStrategy", "cax_lhd"))
+        check("场景 work 报到后全局 IO 切到 iox_wedf",
+              wait_prop(ROOT_PATH + "/Io", "io.kleinia.Sched1",
+                        "CurrentStrategy", "iox_wedf"))
+        check("场景 work 的逐盘 elevator 落到 sda",
+              wait_prop(ROOT_PATH + "/Io/sda", "io.kleinia.Sched1",
+                        "CurrentStrategy", "mq-deadline"))
+        check("Scene 属性反映 wident 报告的场景",
+              scene_of() == "work", str(scene_of()))
+        check("自动切换不置 pin（三域仍报 auto）",
+              all(prop(p, "io.kleinia.Sched1", "Mode") == (True, "auto")
+                  for p in (CPU_PATH, ROOT_PATH + "/Cache",
+                            ROOT_PATH + "/Io")))
+
+        # 目标与当前相同的场景：不产生任何切换
+        signals = []
+        sub = subscribe_signals(conn, signals)
+        wident_call("SetState", GLib.Variant("(st)", ("work", 6)))
+        wident_call("EmitSystemChanged")
+        pump(1.0)
+        check("目标与当前相同时不切换（CPU 仍是 scx_simple）",
+              prop(CPU_PATH, "io.kleinia.Sched1", "CurrentStrategy") ==
+              (True, "scx_simple"))
+        check("目标与当前相同时没有 StrategyChanged",
+              not any(s[2] == "StrategyChanged" and s[0] == CPU_PATH
+                      for s in signals), str([s[2:] for s in signals]))
+        conn.signal_unsubscribe(sub)
+
+        # 手动固定一个域：它不再跟随场景；UseAuto 后立刻按当前场景生效
+        ok, _, msg = call(conn, BUS_NAME, CPU_PATH, "io.kleinia.Sched1",
+                          "ApplyStrategy", GLib.Variant("(s)", ("scx_agent",)))
+        check("场景模块运行中仍可手动 ApplyStrategy", ok, msg)
+        check("手动 ApplyStrategy 把 CPU 固定成 manual",
+              prop(CPU_PATH, "io.kleinia.Sched1", "Mode") == (True, "manual"))
+        wident_call("SetState", GLib.Variant("(st)", ("game", 7)))
+        wident_call("EmitSystemChanged")
+        check("其余两域跟随新场景（页缓存 cax_s3fifo）",
+              wait_prop(ROOT_PATH + "/Cache", "io.kleinia.Sched1",
+                        "CurrentStrategy", "cax_s3fifo"))
+        check("manual 的 CPU 不跟随场景（仍是 scx_agent）",
+              prop(CPU_PATH, "io.kleinia.Sched1", "CurrentStrategy") ==
+              (True, "scx_agent"))
+        ok, _, msg = call(conn, BUS_NAME, CPU_PATH, "io.kleinia.Sched1",
+                          "UseAuto", None)
+        check("UseAuto 立即按当前场景生效（CPU 切到 game 的 scx_central）",
+              ok and wait_prop(CPU_PATH, "io.kleinia.Sched1",
+                               "CurrentStrategy", "scx_central"), msg)
+        check("UseAuto 之后该域回到 auto",
+              prop(CPU_PATH, "io.kleinia.Sched1", "Mode") == (True, "auto"))
+
+        # 表里没有的场景 → desktop
+        wident_call("SetState", GLib.Variant("(st)", ("nope", 8)))
+        wident_call("EmitSystemChanged")
+        check("未知场景的 Scene 属性照实报告",
+              wait_prop(ROOT_PATH, "io.kleinia.Manager1", "Scene", "nope"),
+              str(scene_of()))
+        check("未知场景落 desktop（三域都不跑策略）",
+              wait_prop(CPU_PATH, "io.kleinia.Sched1", "CurrentStrategy", "")
+              and wait_prop(ROOT_PATH + "/Cache", "io.kleinia.Sched1",
+                            "CurrentStrategy", ""))
+        check("未知场景只记一条日志",
+              log_count(scene_log, "does not map") == 1,
+              str(log_count(scene_log, "does not map")))
+
+        # 设备不存在：跳过该条，不让整个场景失败
+        wident_call("SetState", GLib.Variant("(st)", ("withghost", 9)))
+        wident_call("EmitSystemChanged")
+        check("场景里的设备不存在时只跳过该条",
+              wait_prop(ROOT_PATH, "io.kleinia.Manager1", "Scene",
+                        "withghost"))
+        check("缺失设备记一条日志",
+              wait_log_line(scene_log, "nvme9n9", 3.0), scene_log)
+        check("缺失设备不让场景失败",
+              log_count(scene_log, "failed") == 0,
+              str(log_count(scene_log, "failed")))
+
+        # wident 离开总线 → 落 desktop；重新出现并报告场景后恢复跟随
+        wident_call("SetState", GLib.Variant("(st)", ("work", 11)))
+        wident_call("EmitSystemChanged")
+        check("wident 报到 work 后 CPU 切到 scx_simple",
+              wait_prop(CPU_PATH, "io.kleinia.Sched1", "CurrentStrategy",
+                        "scx_simple"))
+        wident_call("DropName", GLib.Variant("(u)", (1200,)))
+        check("wident 离开总线后 Scene 变空串",
+              wait_prop(ROOT_PATH, "io.kleinia.Manager1", "Scene", ""),
+              str(scene_of()))
+        check("wident 不在时三域落 desktop",
+              wait_prop(CPU_PATH, "io.kleinia.Sched1", "CurrentStrategy", "")
+              and wait_prop(ROOT_PATH + "/Io", "io.kleinia.Sched1",
+                            "CurrentStrategy", ""))
+        check("wident 重新出现并报告场景后恢复跟随",
+              wait_prop(ROOT_PATH, "io.kleinia.Manager1", "Scene", "work",
+                        8.0)
+              and wait_prop(CPU_PATH, "io.kleinia.Sched1", "CurrentStrategy",
+                            "scx_simple", 8.0))
+
+        # 过期的全量快照：GetSystemState 的应答比后来的 SystemChanged 旧
+        wident_call("SetState", GLib.Variant("(st)", ("game", 21)))
+        wident_call("SetReplyDelay", GLib.Variant("(u)", (1500,)))
+        wident_call("DropName", GLib.Variant("(u)", (300,)))
+        pump(0.8)
+        wident_call("SetState", GLib.Variant("(st)", ("other", 30)))
+        wident_call("EmitSystemChanged")
+        check("revision 更高的 SystemChanged 立刻生效",
+              wait_prop(CPU_PATH, "io.kleinia.Sched1", "CurrentStrategy",
+                        "scx_agent"))
+        pump(1.8)
+        check("revision 更低的全量快照被丢弃（Scene 仍是 other）",
+              scene_of() == "other" and
+              prop(CPU_PATH, "io.kleinia.Sched1", "CurrentStrategy") ==
+              (True, "scx_agent"), str(scene_of()))
+
+        # GetSystemState 答 null：wident 暂不可用，场景不变
+        wident_call("SetState", GLib.Variant("(st)", ("work", 40)))
+        wident_call("ReturnNull", GLib.Variant("(b)", (True,)))
+        wident_call("DropName", GLib.Variant("(u)", (300,)))
+        pump(0.8)
+        wident_call("SetState", GLib.Variant("(st)", ("game", 50)))
+        wident_call("EmitSystemChanged")
+        check("null 快照之前报到的场景照常生效",
+              wait_prop(CPU_PATH, "io.kleinia.Sched1", "CurrentStrategy",
+                        "scx_central"))
+        pump(1.8)
+        check("GetSystemState 返回 null 时场景不变",
+              scene_of() == "game" and
+              prop(CPU_PATH, "io.kleinia.Sched1", "CurrentStrategy") ==
+              (True, "scx_central"), str(scene_of()))
+        check("null 应答记一条日志",
+              log_count(scene_log, "reports no system state") >= 1)
+        wident_call("ReturnNull", GLib.Variant("(b)", (False,)))
+        stop(scene_daemon)
+
+        # ---- 阶段 H：冷却期与失败场景回退（CooldownSec=2） ------------
+        wident_call("SetReplyDelay", GLib.Variant("(u)", (0,)))
+        wident_call("SetState", GLib.Variant("(st)", ("", 0)))
+        slow_conf = scene_config(
+            os.path.join(tmpdir, "schedmgr-scene-slow.conf"), 2)
+        slow_log = os.path.join(tmpdir, "schedmgrd-scene-slow.log")
+        slow_daemon = start_scene_daemon(
+            slow_conf, slow_log, os.path.join(tmpdir, "state-scene-slow"))
+        check("冷却期用例的起点是 desktop",
+              wait_prop(ROOT_PATH, "io.kleinia.Manager1", "Scene", "") and
+              prop(CPU_PATH, "io.kleinia.Sched1", "CurrentStrategy") ==
+              (True, ""))
+
+        wident_call("SetState", GLib.Variant("(st)", ("work", 60)))
+        wident_call("EmitSystemChanged")
+        check("启动后的首次评估不受冷却期限制",
+              wait_prop(CPU_PATH, "io.kleinia.Sched1", "CurrentStrategy",
+                        "scx_simple", 3.0),
+              str(prop(CPU_PATH, "io.kleinia.Sched1", "CurrentStrategy")))
+        wident_call("SetState", GLib.Variant("(st)", ("game", 61)))
+        wident_call("EmitSystemChanged")
+        pump(0.6)
+        check("冷却期内的第二次变化被推迟（CPU 仍是 scx_simple）",
+              prop(CPU_PATH, "io.kleinia.Sched1", "CurrentStrategy") ==
+              (True, "scx_simple"))
+        check("推迟时记一条冷却日志",
+              log_count(slow_log, "cooldown expires") >= 1)
+        wident_call("SetState", GLib.Variant("(st)", ("other", 62)))
+        wident_call("EmitSystemChanged")
+        pump(0.4)
+        check("冷却期内再换场景仍按推迟处理",
+              prop(CPU_PATH, "io.kleinia.Sched1", "CurrentStrategy") ==
+              (True, "scx_simple"))
+        check("冷却到期后按当时的主导场景生效（other，不是 game）",
+              wait_prop(CPU_PATH, "io.kleinia.Sched1", "CurrentStrategy",
+                        "scx_agent", 8.0) and scene_of() == "other",
+              str(prop(CPU_PATH, "io.kleinia.Sched1", "CurrentStrategy")))
+
+        # 切换失败：立即（不受冷却期限制）落 desktop，同一场景不再尝试
+        pump(2.2)
+        wident_call("SetState", GLib.Variant("(st)", ("broken", 63)))
+        wident_call("EmitSystemChanged")
+        check("失败的场景立即落 desktop（三域都不跑策略）",
+              wait_prop(CPU_PATH, "io.kleinia.Sched1", "CurrentStrategy", "")
+              and wait_prop(ROOT_PATH + "/Io", "io.kleinia.Sched1",
+                            "CurrentStrategy", ""),
+              str(prop(CPU_PATH, "io.kleinia.Sched1", "CurrentStrategy")))
+        check("失败日志含场景 id 与原因",
+              log_count(slow_log, "scene 'broken': switching Cpu to "
+                                  "'scx_broken' failed:") == 1, slow_log)
+        wident_call("EmitSystemChanged")
+        pump(1.2)
+        check("已失败的场景再次成为主导时不再尝试",
+              prop(CPU_PATH, "io.kleinia.Sched1", "CurrentStrategy") ==
+              (True, "") and
+              log_count(slow_log, "no such strategy: scx_broken") == 1,
+              str(log_count(slow_log, "no such strategy: scx_broken")))
+        check("Scene 仍反映 wident 的报告（broken）",
+              scene_of() == "broken", str(scene_of()))
+        stop(slow_daemon)
+
+        # ---- 阶段 I：Enable=true 的冷启动 -----------------------------
+        # 状态文件里 CPU 是 manual（记录 scx_heartbeat，照旧恢复）、Cache 是
+        # auto（记录 cax_lhd，跳过恢复并按 desktop 的 none 生效）
+        cold_bin = os.path.join(tmpdir, "cold-bin")
+        os.makedirs(cold_bin)
+        cold_pid = os.path.join(tmpdir, "cold.pid")
+        write_stub(cold_bin, "scx_heartbeat", '''import os, signal, sys, time
+with open(%r, "w") as f:
+    f.write("enabled\\n")
+with open(%r, "w") as f:
+    f.write(str(os.getpid()))
+signal.signal(signal.SIGINT, lambda *a: sys.exit(0))
+signal.signal(signal.SIGTERM, lambda *a: sys.exit(0))
+while True:
+    time.sleep(0.2)
+''' % (se_state, cold_pid))
+        write_stub(cold_bin, "cax_lhd", '''import signal, sys, time
+signal.signal(signal.SIGINT, lambda *a: sys.exit(0))
+signal.signal(signal.SIGTERM, lambda *a: sys.exit(0))
+while True:
+    time.sleep(0.2)
+''')
+        cold_table = os.path.join(tmpdir, "scene-cold.ini")
+        with open(cold_table, "w") as f:
+            f.write("[Scene.desktop]\nCpu=none\nCache=none\nIo=none\n")
+        cold_conf = os.path.join(tmpdir, "schedmgr-cold.conf")
+        with open(cold_conf, "w") as f:
+            f.write("[Cpu]\nSchedDirs = %s\nDefaultStrategy = none\n"
+                    "[Cache]\nCaxDirs = %s\nCgroup = %s\n"
+                    "[Io]\nIoxDirs = %s\n"
+                    "[Auto]\nEnable = true\nCooldownSec = 0\n"
+                    "Table = %s\nOverride = %s\n"
+                    % (cold_bin, cold_bin,
+                       os.path.join(tmpdir, "cache_ext_schedmgr"),
+                       cold_bin, cold_table,
+                       os.path.join(tmpdir, "no-override.ini")))
+        cold_state = os.path.join(tmpdir, "state-cold")
+        os.makedirs(cold_state)
+        with open(os.path.join(cold_state, "state.ini"), "w") as f:
+            f.write("[cpu]\nStrategy=scx_heartbeat\nMode=manual\n"
+                    "[cache]\nStrategy=cax_lhd\nMode=auto\n"
+                    "[io]\nMode=auto\n")
+        with open(se_state, "w") as f:
+            f.write("disabled\n")
+        cold_log = os.path.join(tmpdir, "schedmgrd-cold.log")
+        cold_daemon = spawn_daemon(
+            os.path.join(tmpdir, "schedmgrd-sysfs"), cold_log, tmpdir,
+            "system", config_path=cold_conf, state_dir=cold_state)
+        procs.append(cold_daemon)
+        if not wait_name(conn):
+            print("FAIL: cold-start schedmgrd never claimed %s" % BUS_NAME,
+                  flush=True)
+            with open(cold_log) as f:
+                print(f.read(), flush=True)
+            return 1
+        check("manual 域照旧恢复状态文件里的策略（CPU 跑起 scx_heartbeat）",
+              wait_prop(CPU_PATH, "io.kleinia.Sched1", "CurrentStrategy",
+                        "scx_heartbeat", 20.0),
+              str(prop(CPU_PATH, "io.kleinia.Sched1", "CurrentStrategy")))
+        check("auto 域不做状态文件恢复（Cache 停在 desktop 的 none）",
+              prop(ROOT_PATH + "/Cache", "io.kleinia.Sched1",
+                   "CurrentStrategy") == (True, ""),
+              str(prop(ROOT_PATH + "/Cache", "io.kleinia.Sched1",
+                       "CurrentStrategy")))
+        check("冷启动不改 Mode（cpu manual / cache auto）",
+              prop(CPU_PATH, "io.kleinia.Sched1", "Mode") == (True, "manual")
+              and prop(ROOT_PATH + "/Cache", "io.kleinia.Sched1", "Mode") ==
+              (True, "auto"))
+        stop(cold_daemon)
+        try:
+            with open(cold_pid) as f:
+                os.kill(int(f.read()), 9)
+        except (OSError, ValueError):
+            pass
+        with open(se_state, "w") as f:
+            f.write("disabled\n")
+        stop(wident)
 
         return 0
     finally:

@@ -66,8 +66,8 @@ DOMAINS = [
         "domain": DOM_DAEMON,
         "kind": "c",
         "root": os.path.join(REPO_DIR, "daemon"),
-        "sources": ["schedmgrd.c", "schedmgr-core.c", "dbus-server.c",
-                    "backend-sim.c", "backend-system.c"],
+        "sources": ["schedmgrd.c", "schedmgr.c", "schedmgr-core.c",
+                    "dbus-server.c", "backend-sim.c", "backend-system.c"],
         "gkey_files": [
             ("strategies.ini",
              ("Name", "Description", "SuitedFor", "Group",

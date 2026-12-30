@@ -23,7 +23,11 @@ daemon/schedmgrd，可用 KLEINIA_CLIENT_SIM_DAEMON 覆盖。
   * 连续两次 ApplyStrategy 后 PreviousStrategy 与 LastChangedAt 更新；
   * 设备 BlockDevice1 的 Model/SizeBytes 可读；
   * Sim1.SetAvailable(io,false) 后向设备应用 iox_* 触发真实
-    StrategyFailed，客户端原样透传路径、策略与原因。
+    StrategyFailed，客户端原样透传路径、策略与原因；
+  * 命令行 schedmgr status 每个域报出模式：自动模式关闭时三域均为
+    manual 并说明配置里已关闭，自动模式打开且无 wident 时三域均为
+    auto · scene: none（本脚本用 C.UTF-8 跑 CLI，断言的 msgid 即
+    kleinia-schedmgrd 域里的英文原文）。
 
 用法：python3 tests/client-sim.py
 """
@@ -47,6 +51,8 @@ REPO_DIR = os.path.dirname(HERE)
 APP_DIR = os.path.join(REPO_DIR, "app")
 DAEMON = os.environ.get(
     "KLEINIA_CLIENT_SIM_DAEMON", os.path.join(REPO_DIR, "daemon", "schedmgrd"))
+CLI = os.environ.get(
+    "KLEINIA_CLIENT_SIM_CLI", os.path.join(REPO_DIR, "daemon", "schedmgr"))
 BUS_NAME = "io.kleinia.SchedMgr"
 ROOT_PATH = "/io/kleinia/SchedMgr"
 CPU_PATH = ROOT_PATH + "/Cpu"
@@ -88,6 +94,33 @@ Name=Multi-queue deadline
 Description=Per-device deadline queues.
 SuitedFor=General IO
 Group=Desktop
+"""
+
+# 桌面场景什么都不切：自动模式打开时决策模块据此评估，本脚本的其余断言
+# 就不会被它的切换干扰
+SCENE_TABLE = """\
+[Scene.desktop]
+Cpu=none
+CpuParams=
+Cache=none
+CacheParams=
+Io=none
+IoParams=
+"""
+
+CLI_CONFIG_OFF = """\
+[Cpu]
+DefaultStrategy=none
+"""
+
+CLI_CONFIG_ON = """\
+[Cpu]
+DefaultStrategy=none
+
+[Auto]
+Enable = true
+CooldownSec = 0
+Table = %s
 """
 
 
@@ -158,11 +191,106 @@ def start_broker(tmpdir):
     raise RuntimeError("dbus-broker-launch never answered a bus call")
 
 
+def domain_block(output, name):
+    """status 输出里 `Domain: <name> (...)` 那一段（到下一个空行为止），
+    与 e2e-sim.sh 的 check_domain 同一切法。"""
+    block = []
+    inside = False
+    for line in output.splitlines():
+        if line.startswith("Domain: %s " % name):
+            inside = True
+            continue
+        if not inside:
+            continue
+        if not line.strip():
+            break
+        block.append(line)
+    return "\n".join(block)
+
+
+def cli_status(catalog, tmpdir, tag, config_text):
+    """用一份 @config_text 配好的 sim 守护进程跑一次 `schedmgr status`，
+    返回 (rc, stdout+stderr)。守护进程在返回前就收掉，下一轮才能重新
+    拿到总线名。CLI 固定用 C.UTF-8：断言写的是 kleinia-schedmgrd 域的
+    msgid 原文，不随宿主的 locale 变化。"""
+    work = os.path.join(tmpdir, tag)
+    os.makedirs(work)
+    config = os.path.join(work, "schedmgr.conf")
+    with open(config, "w", encoding="utf-8") as fh:
+        fh.write(config_text)
+    log_path = os.path.join(work, "schedmgrd.log")
+    env = dict(os.environ, LANG="C.UTF-8", LC_ALL="C.UTF-8", LANGUAGE="")
+    with open(log_path, "w", encoding="utf-8") as log:
+        daemon = subprocess.Popen(
+            [DAEMON, "--backend=sim", "--session",
+             "--strategies=%s" % catalog,
+             "--state-dir=%s" % os.path.join(work, "state"),
+             "--config=%s" % config],
+            stdout=log, stderr=subprocess.STDOUT, env=env)
+        try:
+            deadline = time.monotonic() + 15
+            while True:
+                run = subprocess.run([CLI, "--session", "status"], env=env,
+                                     capture_output=True, text=True)
+                if run.returncode == 0:
+                    return 0, run.stdout
+                if time.monotonic() > deadline:
+                    with open(log_path, encoding="utf-8",
+                              errors="replace") as fh:
+                        print("---- daemon log ----\n%s" % fh.read()[-2000:],
+                              flush=True)
+                    return run.returncode, run.stdout + run.stderr
+                time.sleep(0.05)
+        finally:
+            daemon.terminate()
+            try:
+                daemon.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                daemon.kill()
+
+
+def cli_status_checks(catalog, tmpdir):
+    """命令行 status 的模式列：自动模式关闭时三域都是 manual 并说明配置
+    里已关闭；打开且总线上没有 wident 时三域都跟随 desktop，场景为空。"""
+    if not os.path.exists(CLI):
+        fail("cli status: schedmgr binary not found: %s" % CLI)
+        return
+    table = os.path.join(tmpdir, "scene-policies.ini")
+    with open(table, "w", encoding="utf-8") as fh:
+        fh.write(SCENE_TABLE)
+
+    rc, out = cli_status(catalog, tmpdir, "cli-off", CLI_CONFIG_OFF)
+    check("cli status exits 0 with the automatic mode off", rc == 0,
+          "rc=%d: %s" % (rc, out[-200:]))
+    check("cli status names the automatic mode as disabled in the config",
+          "Auto mode:     disabled in the configuration "
+          "([Auto] Enable=false)" in out, out[:300])
+    check("cli status: all three domains report manual",
+          out.count("  Mode:          manual") == 3, out[:400])
+    for name in ("Cpu", "Cache", "Io"):
+        block = domain_block(out, name)
+        check("cli status: %s reports manual" % name,
+              "  Mode:          manual" in block, block)
+        check("cli status: %s names no scene" % name,
+              "auto \u00b7" not in block, block)
+
+    rc, out = cli_status(catalog, tmpdir, "cli-on", CLI_CONFIG_ON % table)
+    check("cli status exits 0 with the automatic mode on", rc == 0,
+          "rc=%d: %s" % (rc, out[-200:]))
+    check("cli status drops the disabled note while the automatic mode runs",
+          "Auto mode:" not in out, out[:300])
+    check("cli status: all three domains follow the scene table",
+          out.count("  Mode:          auto \u00b7 scene: none") == 3, out[:400])
+    for name in ("Cpu", "Cache", "Io"):
+        block = domain_block(out, name)
+        check("cli status: %s follows the desktop scene" % name,
+              "  Mode:          auto \u00b7 scene: none" in block, block)
+
+
 def main():
     if "--inner" not in sys.argv[1:]:
         return outer_main()
     return inner_main()
-
 
 def outer_main():
     tmpdir = tempfile.mkdtemp(prefix="client-sim-")
@@ -213,6 +341,11 @@ def inner_main():
         fh.write("[Cpu]\nDefaultStrategy=none\n")
     log_path = os.path.join(tmpdir, "schedmgrd.log")
     log = open(log_path, "w", encoding="utf-8")
+
+    # 命令行 status 先在同一个私有总线上跑两个单独的守护进程（自动模式
+    # 关/开各一次），它们返回前都已收掉，不与会话客户端这一轮抢总线名
+    cli_status_checks(catalog, tmpdir)
+
     daemon = subprocess.Popen(
         [DAEMON, "--backend=sim", "--session",
          "--strategies=%s" % catalog,

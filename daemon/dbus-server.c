@@ -30,7 +30,11 @@
 
 /* ---------------- introspection fragments ---------------- */
 
-#define XML_POLICY \
+/* Sched1 as every object implements it.  The three policy domains add the
+ * automatic-mode face (XML_POLICY_AUTO) between its head and tail; the
+ * per-device objects keep the plain interface, because a device answers
+ * for the Io domain's mode rather than owning one. */
+#define XML_POLICY_HEAD \
 "<interface name='" PM_IFACE_POLICY "'>\n" \
 "    <method name='ListStrategies'>\n" \
 "      <arg name='strategies' type='a(sssss)' direction='out'/>\n" \
@@ -63,8 +67,19 @@
 "    <signal name='StrategyFailed'>\n" \
 "      <arg name='strategy' type='s'/>\n" \
 "      <arg name='reason' type='s'/>\n" \
-"    </signal>\n" \
-"  </interface>"
+"    </signal>\n"
+
+#define XML_POLICY_AUTO \
+"    <method name='UseAuto'/>\n" \
+"    <property name='Mode' type='s' access='read'/>\n" \
+"    <signal name='ModeChanged'>\n" \
+"      <arg name='mode' type='s'/>\n" \
+"    </signal>\n"
+
+#define XML_POLICY_TAIL "  </interface>"
+
+#define XML_POLICY  (XML_POLICY_HEAD XML_POLICY_TAIL)
+#define XML_DOMAIN  (XML_POLICY_HEAD XML_POLICY_AUTO XML_POLICY_TAIL)
 
 #define XML_MANAGER \
 "<interface name='" PM_IFACE_MANAGER "'>\n" \
@@ -74,6 +89,8 @@
 "    <property name='Version' type='u' access='read'/>\n" \
 "    <property name='Backend' type='s' access='read'/>\n" \
 "    <property name='KernelRelease' type='s' access='read'/>\n" \
+"    <property name='AutoEnabled' type='b' access='read'/>\n" \
+"    <property name='Scene' type='s' access='read'/>\n" \
 "  </interface>"
 
 #define XML_IO \
@@ -139,7 +156,7 @@
 "    </method>\n" \
 "  </interface>"
 
-static GDBusInterfaceInfo *info_policy, *info_manager, *info_io,
+static GDBusInterfaceInfo *info_policy, *info_domain, *info_manager, *info_io,
                           *info_block_device, *info_sim, *info_props,
                           *info_introspect, *info_peer;
 
@@ -147,6 +164,7 @@ static void ensure_infos(void)
 {
     struct { const gchar *xml; const gchar *name; GDBusInterfaceInfo **out; } tabs[] = {
         { XML_POLICY,     PM_IFACE_POLICY,    &info_policy },
+        { XML_DOMAIN,     PM_IFACE_POLICY,    &info_domain },
         { XML_MANAGER,    PM_IFACE_MANAGER,   &info_manager },
         { XML_IO,         PM_IFACE_IO,        &info_io },
         { XML_BLOCK_DEVICE, PM_IFACE_BLOCK_DEVICE, &info_block_device },
@@ -346,6 +364,16 @@ void pm_obj_report_failure(PmObj *o, const gchar *strategy, const gchar *reason)
     pm_app_persist_state(o->app);
 }
 
+/* The mode a state dump records: while automatic mode is disabled the
+ * daemon does not manage modes at all, so it writes no record rather than
+ * overwriting one it only reports as "manual" anyway. */
+static const gchar *pm_state_mode(PmObj *o)
+{
+    if (!o || !o->app->cfg.auto_enabled)
+        return NULL;
+    return pm_obj_mode(o);
+}
+
 void pm_app_persist_state(PmApp *app)
 {
     GHashTable *io;
@@ -367,9 +395,12 @@ void pm_app_persist_state(PmApp *app)
     if (app->io && app->io->current && *app->io->current)
         io_global = app->io->current;
     text = pm_state_dump(app->cpu->current, app->cpu->current_params,
+                         pm_state_mode(app->cpu),
                          app->cache ? app->cache->current : NULL,
                          app->cache ? app->cache->current_params : NULL,
-                         io_global, io);
+                         pm_state_mode(app->cache),
+                         io_global, io,
+                         pm_state_mode(app->io));
     /* the poll re-persists every cycle; skip the disk write when the
      * serialized state has not changed since the last save */
     if (app->state_cache && g_strcmp0(text, app->state_cache) == 0) {
@@ -388,6 +419,66 @@ void pm_app_persist_state(PmApp *app)
     }
     g_free(text);
     g_hash_table_destroy(io);
+}
+
+/* A block device does not own a mode: the elevator it runs was set either
+ * by the Io domain's automatic evaluation or by an explicit request, so
+ * it reports and pins the Io domain it belongs to. */
+static PmObj *domain_of(PmObj *o)
+{
+    if (o && o->kind == PM_KIND_DEVICE)
+        return o->app->io;
+    return o;
+}
+
+const gchar *pm_obj_mode(PmObj *o)
+{
+    PmObj *d = domain_of(o);
+
+    if (!d || !d->app->cfg.auto_enabled || !d->auto_on)
+        return "manual";
+    return "auto";
+}
+
+void pm_obj_set_auto_mode(PmObj *o, gboolean auto_on)
+{
+    PmObj *d = domain_of(o);
+    const gchar *after;
+    gchar *before;
+
+    if (!d || d->auto_on == auto_on)
+        return;
+    before = g_strdup(pm_obj_mode(d));
+    d->auto_on = auto_on;
+    after = pm_obj_mode(d);
+    if (g_strcmp0(before, after) != 0) {
+        /* the signal precedes the property announcement, so a client that
+         * watches both sees the same ordering as StrategyChanged */
+        emit_signal_all(d->app, d->path, PM_IFACE_POLICY, "ModeChanged",
+                        g_variant_new("(s)", after));
+        emit_property_changed(d->app, d->path, PM_IFACE_POLICY, "Mode",
+                              g_variant_new_string(after));
+    }
+    g_free(before);
+    pm_app_persist_state(d->app);
+}
+
+void pm_auto_set_eval_cb(PmApp *app, PmAutoEvalFn cb, gpointer user_data)
+{
+    app->auto_eval = cb;
+    app->auto_eval_ud = user_data;
+}
+
+void pm_app_set_scene(PmApp *app, const gchar *scene)
+{
+    const gchar *s = scene ? scene : "";
+
+    if (g_strcmp0(app->scene, s) == 0)
+        return;
+    g_free(app->scene);
+    app->scene = g_strdup(s);
+    emit_property_changed(app, PM_ROOT_PATH, PM_IFACE_MANAGER, "Scene",
+                          g_variant_new_string(app->scene));
 }
 
 /* unregister every interface of o from every connection and release
@@ -436,6 +527,10 @@ PmObj *pm_obj_new(PmApp *app, PmObjKind kind, const gchar *name)
     o->status_message = g_strdup("");
     o->default_strategy = g_strdup("");
     o->name = g_strdup(name);
+    /* a domain without a record in state.ini starts automatic whenever
+     * automatic mode is enabled; the system backend replaces this from the
+     * state file when a record exists */
+    o->auto_on = app->cfg.auto_enabled;
 
     switch (kind) {
     case PM_KIND_ROOT:
@@ -690,6 +785,7 @@ typedef struct {
     GCancellable *cancellable;
     gchar *strategy;             /* owned; NULL means "stop" */
     gchar **params;              /* owned */
+    gboolean use_auto;           /* the request is UseAuto(), not a switch */
     gboolean aborted;
 } PmAuthReq;
 
@@ -709,6 +805,19 @@ static void auth_req_free(PmAuthReq *r)
     g_free(r->strategy);
     g_strfreev(r->params);
     g_free(r);
+}
+
+/* An explicit request for one domain is a manual choice: the domain stops
+ * following the automatic mapping until UseAuto() returns it.  The pin
+ * covers the five state-changing methods (the two apply variants, Stop,
+ * Restart and RestoreDefault); polkit_finish() runs it only once the request
+ * is authorized and about to be executed, so a request that authorization
+ * turned down leaves the domain's mode alone.  A switch a client asks for is
+ * never automatic.  A request rejected by validation never reaches this
+ * point. */
+static void pin_for_manual(PmObj *o)
+{
+    pm_obj_set_auto_mode(o, FALSE);
 }
 
 static void polkit_check(PmAuthReq *r);
@@ -739,6 +848,25 @@ static void polkit_finish(PmAuthReq *r, gboolean authorized, const gchar *why)
         auth_req_free(r);
         return;
     }
+    if (r->use_auto) {
+        /* UseAuto: the mode moves before the method returns, and the
+         * evaluation hook — not this layer — decides what to apply.  The
+         * operation slot is released first, because the hook starts its
+         * own internal switch through the regular entry. */
+        PmObj *d = domain_of(r->o);
+
+        r->o->op_busy = FALSE;
+        pm_obj_set_auto_mode(r->o, TRUE);
+        if (r->app->auto_eval)
+            r->app->auto_eval(r->app, d, r->app->auto_eval_ud);
+        if (r->inv)
+            g_dbus_method_invocation_return_value(r->inv, NULL);
+        auth_req_free(r);
+        return;
+    }
+    /* the request is authorized and about to run: that is the point where an
+     * explicit switch takes the domain away from the automatic mode */
+    pin_for_manual(r->o);
     if (r->strategy)
         begin_confirmed_apply(r->o, r->strategy, r->params, r->inv);
     else
@@ -909,6 +1037,22 @@ static void polkit_then(PmObj *o, GDBusMethodInvocation *inv,
     polkit_check(r);
 }
 
+/* UseAuto() takes the same authorization action as a strategy switch, so
+ * the caller of one may also leave the automatic mode of the same domain */
+static void polkit_then_use_auto(PmObj *o, GDBusMethodInvocation *inv)
+{
+    PmAuthReq *r = g_new0(PmAuthReq, 1);
+
+    r->app = o->app;
+    r->o = o;
+    r->inv = inv;
+    r->cancellable = g_cancellable_new();
+    r->use_auto = TRUE;
+    o->op_busy = TRUE;
+    g_ptr_array_add(auth_live(), r);
+    polkit_check(r);
+}
+
 /* ---------------- Sched1 methods ---------------- */
 
 static gboolean strategy_in_list(PmApp *app, PmObj *o, const gchar *name)
@@ -1041,6 +1185,24 @@ static void default_requested(PmObj *o, GDBusMethodInvocation *inv)
     polkit_then(o, inv, g_strdup(o->default_strategy), NULL);
 }
 
+/* UseAuto(): give the domain back to the automatic mode.  The mode switch
+ * is the whole effect when no evaluation hook is installed; with one, the
+ * hook runs right after and may apply the current scene. */
+static void use_auto_requested(PmObj *o, GDBusMethodInvocation *inv)
+{
+    GError *e = NULL;
+
+    if (!o->app->cfg.auto_enabled) {
+        e = g_error_new(PM_ERROR, PM_ERR_NOT_SUPPORTED,
+                        "automatic mode is disabled in the configuration "
+                        "([Auto] Enable=false); set Enable=true and restart "
+                        "schedmgrd to use it");
+        return_pm_error(inv, e);
+        return;
+    }
+    polkit_then_use_auto(o, inv);
+}
+
 static void policy_method_call(PmObj *o, const gchar *method, GVariant *params,
                                GDBusMethodInvocation *inv)
 {
@@ -1052,7 +1214,8 @@ static void policy_method_call(PmObj *o, const gchar *method, GVariant *params,
          g_strcmp0(method, "ApplyStrategyWithParams") == 0 ||
          g_strcmp0(method, "StopStrategy") == 0 ||
          g_strcmp0(method, "RestartStrategy") == 0 ||
-         g_strcmp0(method, "RestoreDefault") == 0)) {
+         g_strcmp0(method, "RestoreDefault") == 0 ||
+         g_strcmp0(method, "UseAuto") == 0)) {
         g_dbus_method_invocation_return_dbus_error(
             inv, pm_err_name(PM_ERR_FAILED),
             "another strategy operation is in progress");
@@ -1112,6 +1275,8 @@ static void policy_method_call(PmObj *o, const gchar *method, GVariant *params,
         restart_requested(o, inv);
     } else if (g_strcmp0(method, "RestoreDefault") == 0) {
         default_requested(o, inv);
+    } else if (g_strcmp0(method, "UseAuto") == 0) {
+        use_auto_requested(o, inv);
     } else {
         gchar *m = g_strdup_printf("Unknown method %s on " PM_IFACE_POLICY,
                                    method);
@@ -1146,6 +1311,8 @@ static GVariant *obj_prop_value(PmObj *o, const gchar *iface,
         if (g_strcmp0(name, "StatusMessage") == 0)
             return g_variant_new_string(o->status_message ?
                                         o->status_message : "");
+        if (g_strcmp0(name, "Mode") == 0 && o->kind != PM_KIND_DEVICE)
+            return g_variant_new_string(pm_obj_mode(o));
     } else if (g_strcmp0(iface, PM_IFACE_BLOCK_DEVICE) == 0 &&
                o->kind == PM_KIND_DEVICE) {
         if (g_strcmp0(name, "Name") == 0)
@@ -1167,21 +1334,32 @@ static GVariant *obj_prop_value(PmObj *o, const gchar *iface,
         if (g_strcmp0(name, "KernelRelease") == 0)
             return g_variant_new_string(o->app->kernel_release ?
                                         o->app->kernel_release : "unknown");
+        if (g_strcmp0(name, "AutoEnabled") == 0)
+            return g_variant_new_boolean(o->app->cfg.auto_enabled);
+        if (g_strcmp0(name, "Scene") == 0)
+            return g_variant_new_string(o->app->scene ? o->app->scene : "");
     }
     g_set_error(error, PM_ERROR, PM_ERR_FAILED,
                 "no such property %s on %s", name, iface);
     return NULL;
 }
 
-static const gchar *const *iface_prop_names(const gchar *iface)
+static const gchar *const *iface_prop_names(const gchar *iface,
+                                            PmObjKind kind)
 {
     static const gchar *const manager[] = { "Version", "Backend",
-                                            "KernelRelease", NULL };
+                                            "KernelRelease", "AutoEnabled",
+                                            "Scene", NULL };
     static const gchar *const policy[] = { "CurrentStrategy", "CurrentParams",
                                            "DefaultStrategy",
                                            "PreviousStrategy", "LastChangedAt",
                                            "Description", "Available",
                                            "StatusMessage", NULL };
+    static const gchar *const domain[] = { "CurrentStrategy", "CurrentParams",
+                                           "DefaultStrategy",
+                                           "PreviousStrategy", "LastChangedAt",
+                                           "Description", "Available",
+                                           "StatusMessage", "Mode", NULL };
     static const gchar *const block_device[] = { "Name", "Model", "SizeBytes",
                                                  NULL };
     static const gchar *const io[] = { "Devices", NULL };
@@ -1189,7 +1367,7 @@ static const gchar *const *iface_prop_names(const gchar *iface)
     if (g_strcmp0(iface, PM_IFACE_MANAGER) == 0)
         return manager;
     if (g_strcmp0(iface, PM_IFACE_POLICY) == 0)
-        return policy;
+        return kind == PM_KIND_DEVICE ? policy : domain;
     if (g_strcmp0(iface, PM_IFACE_IO) == 0)
         return io;
     if (g_strcmp0(iface, PM_IFACE_BLOCK_DEVICE) == 0)
@@ -1221,7 +1399,7 @@ static void props_method_call(PmObj *o, const gchar *method, GVariant *params,
         gint i;
 
         g_variant_get(params, "(&s)", &iface);
-        names = iface_prop_names(iface);
+        names = iface_prop_names(iface, o->kind);
         if (!names) {
             gchar *m = g_strdup_printf("no such interface %s", iface);
             g_dbus_method_invocation_return_dbus_error(
@@ -1310,7 +1488,7 @@ static gchar *build_introspection(PmObj *o)
         break;
     case PM_KIND_IO:
         g_string_append_printf(s, "  %s\n  %s\n  %s\n  %s\n  %s\n",
-                               XML_POLICY, XML_IO, XML_PROPS,
+                               XML_DOMAIN, XML_IO, XML_PROPS,
                                XML_INTROSPECT, XML_PEER);
         {
             guint i;
@@ -1327,7 +1505,7 @@ static gchar *build_introspection(PmObj *o)
         break;
     default:
         g_string_append_printf(s, "  %s\n  %s\n  %s\n  %s\n",
-                               XML_POLICY, XML_PROPS, XML_INTROSPECT,
+                               XML_DOMAIN, XML_PROPS, XML_INTROSPECT,
                                XML_PEER);
         break;
     }
@@ -1536,7 +1714,7 @@ static void register_obj_ifaces(PmApp *app, GDBusConnection *conn, PmObj *o)
         register_iface(o, conn, info_peer, &root_vtable);
         break;
     case PM_KIND_IO:
-        register_iface(o, conn, info_policy, &obj_vtable);
+        register_iface(o, conn, info_domain, &obj_vtable);
         register_iface(o, conn, info_io, &obj_vtable);
         register_iface(o, conn, info_props, &obj_vtable);
         register_iface(o, conn, info_introspect, &obj_vtable);
@@ -1550,7 +1728,7 @@ static void register_obj_ifaces(PmApp *app, GDBusConnection *conn, PmObj *o)
         register_iface(o, conn, info_peer, &obj_vtable);
         break;
     default:
-        register_iface(o, conn, info_policy, &obj_vtable);
+        register_iface(o, conn, info_domain, &obj_vtable);
         register_iface(o, conn, info_props, &obj_vtable);
         register_iface(o, conn, info_introspect, &obj_vtable);
         register_iface(o, conn, info_peer, &obj_vtable);

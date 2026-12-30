@@ -55,6 +55,14 @@
 #define PM_STRATEGIES_PATH   "/usr/share/kleinia/schedmgr/strategies.ini"
 #endif
 
+/* PM_SCENE_TABLE_PATH is the default of [Auto] Table: the scene→policy
+ * mapping table shipped with the package.  The admin override of [Auto]
+ * Override replaces whole scene entries of it and is read only when the
+ * file exists. */
+#ifndef PM_SCENE_TABLE_PATH
+#define PM_SCENE_TABLE_PATH  "/usr/share/kleinia/schedmgr/scene-policies.ini"
+#endif
+
 /* gettext domain of the daemon's user-visible data strings (object
  * descriptions, status messages, strategy metadata); the template and
  * translations live in daemon/locale/.  The daemon returns those strings
@@ -97,10 +105,30 @@ typedef struct {
     gchar *cache_cgroup;      /* [Cache] Cgroup, default
                                * /sys/fs/cgroup/cache_ext_schedmgr */
     GHashTable *io_dev_defaults; /* dev -> strategy, may be empty */
+
+    /* [Auto]: scene-driven automatic policy selection.  Enable is the
+     * master switch; while it is false the daemon exposes Mode=manual on
+     * every domain and never touches the mapping table. */
+    gboolean auto_enabled;    /* default FALSE */
+    gint     auto_cooldown_sec; /* minimum distance between two automatic
+                                 * switches in seconds, >= 0, default 60;
+                                 * the first evaluation after startup is
+                                 * not held back by it */
+    gchar *auto_table;        /* default PM_SCENE_TABLE_PATH */
+    gchar *auto_override;     /* default
+                               * /etc/kleinia/schedmgr/scene-policies.ini */
 } PmConfig;
 
 void pm_config_defaults(PmConfig *cfg);
-void pm_config_load(PmConfig *cfg, const gchar *path); /* path may be NULL */
+/* Load @path on top of the compiled-in defaults (NULL keeps the defaults
+ * alone; a missing file is not an error).  Invalid values of the [Auto]
+ * section are fatal instead of silently replaced: a non-boolean Enable, a
+ * CooldownSec that is not an integer >= 0, an empty or relative Table /
+ * Override.  FALSE is then returned and @error reads "[Auto] <Key>:
+ * <reason>", so the daemon can name the section and the key before it
+ * refuses to start.  The other sections keep their historical lenient
+ * treatment. */
+gboolean pm_config_load(PmConfig *cfg, const gchar *path, GError **error);
 void pm_config_free(PmConfig *cfg);
 
 /* ---- persisted state (state.ini) ---- */
@@ -108,28 +136,40 @@ typedef struct {
     gboolean   existed;       /* state file was found */
     gchar     *cpu_strategy;  /* NULL when absent */
     gchar    **cpu_params;    /* NULL-terminated or NULL */
+    gchar     *cpu_mode;      /* [cpu] Mode: "auto"/"manual", NULL when
+                               * absent (no record yet) */
     gchar     *cache_strategy; /* [cache] Strategy, NULL when absent */
     gchar    **cache_params;
+    gchar     *cache_mode;    /* [cache] Mode, NULL when absent */
     gchar     *io_global;     /* [io] Global (running iox loader), NULL/""=none */
     GHashTable *io;           /* dev -> strategy, may be NULL; never
-                               * contains the "Global" key */
+                               * contains the "Global" or "Mode" key */
+    gchar     *io_mode;       /* [io] Mode, NULL when absent */
 } PmState;
 
 void pm_state_load(PmState *st, const gchar *state_dir);
 /* serialize persisted state exactly as pm_state_save() writes it; the
  * device table is sorted so equal content always dumps to equal text
- * (callers compare dumps to skip unchanged writes).  Never returns
- * NULL; freshly dumped text is owned by the caller. */
+ * (callers compare dumps to skip unchanged writes).  A *mode argument
+ * writes "<domain> Mode=" when it is "auto"/"manual" and omits the key
+ * when it is NULL, so a daemon whose automatic mode is disabled never
+ * creates a record for a mode it does not manage.  Never returns NULL;
+ * freshly dumped text is owned by the caller. */
 gchar *pm_state_dump(const gchar *cpu_strategy, gchar **cpu_params,
+                     const gchar *cpu_mode,
                      const gchar *cache_strategy, gchar **cache_params,
-                     const gchar *io_global, GHashTable *io);
+                     const gchar *cache_mode,
+                     const gchar *io_global, GHashTable *io,
+                     const gchar *io_mode);
 gboolean pm_state_save_text(const gchar *state_dir, const gchar *text,
                             GError **error);
 gboolean pm_state_save(const gchar *state_dir,
                        const gchar *cpu_strategy, gchar **cpu_params,
+                       const gchar *cpu_mode,
                        const gchar *cache_strategy, gchar **cache_params,
-                       const gchar *io_global,
-                       GHashTable *io, GError **error);
+                       const gchar *cache_mode,
+                       const gchar *io_global, GHashTable *io,
+                       const gchar *io_mode, GError **error);
 void pm_state_clear(PmState *st);
 
 /* ---- scheduler list parsing ("none mq-deadline [kyber] bfq") ---- */
@@ -274,6 +314,69 @@ void pm_strategy_group_free(gpointer g);  /* GDestroyNotify compatible */
  * returned array owns its entries (pm_strategy_group_free). */
 GPtrArray *pm_strategy_groups(const PmCatalog *c, const GPtrArray *strategies);
 
+/* ---- scene→policy mapping table ([Auto] Table / Override) ---- */
+/* One domain of one scene: the strategy id the loader domain runs ("none"
+ * = no policy running) plus the extra argv the table names for it.  The
+ * argv is appended after the daemon's own preset arguments (the cache
+ * domain's "-c <cgroup> [-w <dir>]"), which it may therefore override. */
+typedef struct {
+    gchar  *id;
+    gchar **params;      /* NULL-terminated, NULL when the scene names none */
+} PmSceneTarget;
+
+/* One [Scene.<id>] group.  dev_elevators maps a block device name to the
+ * elevator the scene asks for; a device the kernel does not (or no longer
+ * does) have is skipped at apply time, never a reason to reject the
+ * table. */
+typedef struct {
+    gchar        *id;
+    PmSceneTarget cpu, cache, io;
+    GHashTable   *dev_elevators;   /* dev -> elevator name */
+} PmScenePolicy;
+
+typedef struct {
+    GPtrArray  *scenes;   /* PmScenePolicy*, table order, overrides in place */
+    GHashTable *index;    /* scene id -> PmScenePolicy* (borrowed) */
+} PmSceneTable;
+
+/* The ids a scene table may name, built from the same sources the daemon
+ * lists strategies from: the executable names the configured strategy
+ * directories hold, and the elevator names the catalog registers under
+ * Device.*.  "none" is additionally accepted for every domain without
+ * being listed here. */
+typedef struct {
+    GPtrArray *cpu;        /* scx_* names found under [Cpu] SchedDirs */
+    GPtrArray *cache;      /* cax_* names found under [Cache] CaxDirs */
+    GPtrArray *io;         /* iox_* names found under [Io] IoxDirs */
+    GPtrArray *elevators;  /* Device.* ids of the catalog, plus "none" */
+} PmSceneAllowed;
+
+PmSceneAllowed *pm_scene_allowed_new(const PmConfig *cfg,
+                                     const PmCatalog *catalog);
+void pm_scene_allowed_free(PmSceneAllowed *a);
+
+/* Load and validate the mapping table at @table and merge the admin
+ * override at @override on top.  Every scene must name Cpu, Cache and Io
+ * explicitly (a missing key, an unparsable *Params value, a strategy id
+ * outside @allowed, an elevator id outside @allowed->elevators or any
+ * unknown key inside the group is fatal: FALSE is returned and @error
+ * reads "[<group>] <key>: <reason>").  A group of @override whose scene
+ * id the table already has replaces that entry as a whole, including its
+ * IoDevice.* lines; an id the table lacks adds the scene at the end.  A
+ * missing @override file is not an error (the override is simply not in
+ * effect).  The merged table must contain the "desktop" scene, the
+ * fallback for an unknown, missing or failed scene; when @table itself is
+ * absent or unparsable @error names "[Auto] Table".  Never returns NULL
+ * without setting @error. */
+PmSceneTable *pm_scene_table_load(const gchar *table, const gchar *override,
+                                  const PmSceneAllowed *allowed,
+                                  GError **error);
+void pm_scene_table_free(PmSceneTable *t);
+/* The targets the table holds for @scene, or NULL when it has no entry
+ * for it.  The mapping is deliberately not resolved here: an unknown
+ * scene is the caller's decision (the daemon falls back to "desktop"). */
+const PmScenePolicy *pm_scene_lookup(const PmSceneTable *t, const gchar *scene);
+
 guint64 pm_proc_starttime(pid_t pid);   /* 0 on failure (for polkit) */
 
 /* ---- misc ---- */
@@ -360,6 +463,14 @@ typedef void (*PmDoneFn)(PmApp *app, PmObj *o, const gchar *confirmed,
  * backend */
 typedef void (*PmNotifyFn)(PmApp *app, PmObj *o, gboolean ok, gpointer user_data);
 
+/* Evaluation hook of the automatic decision module.  It is installed once
+ * with pm_auto_set_eval_cb() and called on a domain object right after
+ * UseAuto() put that domain back into automatic mode; while none is
+ * installed UseAuto() only flips the mode.  The callback owns everything
+ * it starts: it must not assume the object's operation slot is free (it
+ * is released before the callback runs) and it must not pin the domain. */
+typedef void (*PmAutoEvalFn)(PmApp *app, PmObj *o, gpointer user_data);
+
 typedef struct {
     const gchar *id;          /* "system" / "sim" */
     void (*list_strategies)(PmApp *app, PmObj *o, GPtrArray *out);
@@ -397,6 +508,11 @@ struct _PmObj {
     gchar      *raw;             /* devices: raw sysfs elevator (backend use) */
     gchar      *model;           /* devices: BlockDevice1.Model, "" unknown */
     guint64     size_bytes;      /* devices: BlockDevice1.SizeBytes, 0 unknown */
+    gboolean    auto_on;         /* domain: stored Mode flag; TRUE means the
+                                  * domain is automatic whenever automatic
+                                  * mode is enabled.  Reported through
+                                  * pm_obj_mode(), which forces "manual"
+                                  * while [Auto] Enable is false */
     GPtrArray  *regs;            /* PmReg */
     gboolean    op_busy;         /* an authorization or strategy operation
                                   * is in flight on this object; further
@@ -439,6 +555,14 @@ struct _PmApp {
     GPtrArray   *graveyard;      /* removed objects, freed at shutdown */
     guint        io_poll_id;
     gboolean     running;
+
+    /* automatic mode ([Auto] Enable) */
+    PmSceneTable *scene_table;   /* [Auto] Table merged with Override; NULL
+                                  * while automatic mode is disabled */
+    gchar       *scene;          /* Manager1.Scene: the dominant scene wident
+                                  * last reported, "" when there is none */
+    PmAutoEvalFn auto_eval;      /* decision-module hook; NULL until installed */
+    gpointer     auto_eval_ud;
 };
 
 /* provided by dbus-server.c, used by backends and main */
@@ -461,6 +585,22 @@ void pm_obj_report_failure(PmObj *o, const gchar *strategy, const gchar *reason)
 void pm_obj_set_status_message(PmObj *o, const gchar *format,
                                ...) G_GNUC_PRINTF(2, 3);
 void pm_obj_set_available(PmObj *o, gboolean available, const gchar *status);
+/* The internal apply entry every daemon-side switch goes through: cold
+ * start recovery, the device→global iox chaining, and (from the next phase
+ * on) the automatic decision module.  @inv NULL marks an internal request:
+ * no polkit check, no method reply, no mode pin, and no StrategyFailed
+ * signal (a failure is only logged and handed to @notify, if any).  With
+ * a non-NULL @inv the call is the tail of a D-Bus method.
+ *
+ * @strategy is the strategy id of the domain ("none" = no policy running,
+ * handled like a stop) and @params the argv appended after the daemon's
+ * preset arguments; both are owned by the callee, @params may be NULL.
+ * The object's single operation slot (op_busy) is claimed for the duration
+ * of the switch and released in the completion callback, so a caller that
+ * needs to chain several switches must wait for its completion — a second
+ * request while an operation is in flight is not queued by this layer.
+ * Every switch started here reports back through @done / @notify with the
+ * confirmed strategy and the failure (if any). */
 void pm_backend_apply_async(PmObj *o, const gchar *strategy,
                             gchar **params /*owned, NULL ok*/,
                             gpointer inv /* GDBusMethodInvocation*, NULL for internal */);
@@ -478,6 +618,34 @@ PmObj *pm_app_find_device(PmApp *app, const gchar *dev);
 void pm_app_persist_state(PmApp *app);
 void pm_app_refresh_io_devices(PmApp *app);
 void pm_obj_free(PmObj *o);
+
+/* ---- automatic mode (Sched1.Mode, Manager1.Scene) ---- */
+
+/* Install the evaluation hook of the decision module: it runs after
+ * UseAuto() returned a domain to automatic mode and may apply the current
+ * scene's targets through pm_backend_apply_async_notify().  Installing
+ * NULL removes it, after which UseAuto() only flips the mode. */
+void pm_auto_set_eval_cb(PmApp *app, PmAutoEvalFn cb, gpointer user_data);
+
+/* The mode a domain object reports: "auto" while the domain's stored flag
+ * is set and [Auto] Enable is true, "manual" otherwise — with automatic
+ * mode disabled every domain reports "manual" no matter what the state
+ * file holds.  A block device answers for the Io domain it belongs to. */
+const gchar *pm_obj_mode(PmObj *o);
+
+/* Store a domain's mode flag: FALSE pins it to manual (an explicit
+ * request), TRUE returns it to automatic.  Announces ModeChanged and the
+ * PropertiesChanged of "Mode" when the reported value moves, persists the
+ * result to state.ini, and does nothing else — in particular it does not
+ * evaluate the current scene; UseAuto() is the only caller that follows a
+ * switch to automatic with pm_auto_set_eval_cb()'s hook. */
+void pm_obj_set_auto_mode(PmObj *o, gboolean auto_on);
+
+/* Manager1.Scene: the dominant scene id wident last reported.  "" means
+ * "no dominant scene" (wident absent, no subject dominant, or none of the
+ * ids it names is usable).  Announces the property; the decision module
+ * calls this whenever its view of the dominant scene changes. */
+void pm_app_set_scene(PmApp *app, const gchar *scene);
 
 /* backends */
 extern const PmBackend pm_sim_backend;

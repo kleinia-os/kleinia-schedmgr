@@ -60,9 +60,101 @@ void pm_config_defaults(PmConfig *cfg)
     cfg->cache_cgroup = g_strdup("/sys/fs/cgroup/cache_ext_schedmgr");
     cfg->io_dev_defaults = g_hash_table_new_full(g_str_hash, g_str_equal,
                                                  g_free, g_free);
+    cfg->auto_enabled = FALSE;
+    cfg->auto_cooldown_sec = 60;
+    cfg->auto_table = g_strdup(PM_SCENE_TABLE_PATH);
+    cfg->auto_override = g_strdup("/etc/kleinia/schedmgr/scene-policies.ini");
 }
 
-void pm_config_load(PmConfig *cfg, const gchar *path)
+/* ---- [Auto] values ---- */
+
+/* An absent key keeps the compiled-in default; a key that is present but
+ * cannot be read as its type is fatal, because a value the daemon cannot
+ * honour must not be replaced by a guess. */
+static gboolean auto_key_boolean(GKeyFile *kf, const gchar *key,
+                                 gboolean *out, GError **error)
+{
+    GError *e = NULL;
+    gboolean v;
+
+    if (!g_key_file_has_key(kf, "Auto", key, NULL))
+        return TRUE;
+    v = g_key_file_get_boolean(kf, "Auto", key, &e);
+    if (e) {
+        g_set_error(error, PM_ERROR, PM_ERR_FAILED,
+                    "[Auto] %s: expected true or false: %s", key, e->message);
+        g_error_free(e);
+        return FALSE;
+    }
+    *out = v;
+    return TRUE;
+}
+
+static gboolean auto_key_int(GKeyFile *kf, const gchar *key, gint min,
+                             gint *out, GError **error)
+{
+    GError *e = NULL;
+    gint v;
+
+    if (!g_key_file_has_key(kf, "Auto", key, NULL))
+        return TRUE;
+    v = g_key_file_get_integer(kf, "Auto", key, &e);
+    if (e) {
+        g_set_error(error, PM_ERROR, PM_ERR_FAILED,
+                    "[Auto] %s: expected an integer >= %d: %s", key, min,
+                    e->message);
+        g_error_free(e);
+        return FALSE;
+    }
+    if (v < min) {
+        g_set_error(error, PM_ERROR, PM_ERR_FAILED,
+                    "[Auto] %s: expected an integer >= %d, got %d", key, min,
+                    v);
+        return FALSE;
+    }
+    *out = v;
+    return TRUE;
+}
+
+/* Paths are used as given: a relative one would silently resolve against
+ * the service's working directory, so it is rejected here. */
+static gboolean auto_key_path(GKeyFile *kf, const gchar *key, gchar **out,
+                              GError **error)
+{
+    gchar *s;
+
+    if (!g_key_file_has_key(kf, "Auto", key, NULL))
+        return TRUE;
+    s = g_key_file_get_string(kf, "Auto", key, NULL);
+    if (!s || !*s) {
+        g_free(s);
+        g_set_error(error, PM_ERROR, PM_ERR_FAILED,
+                    "[Auto] %s: expected an absolute path, got an empty "
+                    "value", key);
+        return FALSE;
+    }
+    if (!g_path_is_absolute(s)) {
+        g_set_error(error, PM_ERROR, PM_ERR_FAILED,
+                    "[Auto] %s: expected an absolute path, got '%s'", key, s);
+        g_free(s);
+        return FALSE;
+    }
+    g_free(*out);
+    *out = s;
+    return TRUE;
+}
+
+static gboolean config_auto_load(PmConfig *cfg, GKeyFile *kf, GError **error)
+{
+    if (!g_key_file_has_group(kf, "Auto"))
+        return TRUE;
+    return auto_key_boolean(kf, "Enable", &cfg->auto_enabled, error) &&
+           auto_key_int(kf, "CooldownSec", 0, &cfg->auto_cooldown_sec, error) &&
+           auto_key_path(kf, "Table", &cfg->auto_table, error) &&
+           auto_key_path(kf, "Override", &cfg->auto_override, error);
+}
+
+gboolean pm_config_load(PmConfig *cfg, const gchar *path, GError **error)
 {
     GKeyFile *kf;
     gchar *s;
@@ -70,13 +162,13 @@ void pm_config_load(PmConfig *cfg, const gchar *path)
 
     pm_config_defaults(cfg);
     if (!path || !g_file_test(path, G_FILE_TEST_EXISTS))
-        return;
+        return TRUE;
 
     kf = g_key_file_new();
     if (!g_key_file_load_from_file(kf, path, G_KEY_FILE_NONE, NULL)) {
         g_key_file_free(kf);
         g_warning("schedmgrd: cannot parse config file %s, using defaults", path);
-        return;
+        return TRUE;
     }
 
     s = g_key_file_get_string(kf, "Cpu", "SchedDirs", NULL);
@@ -117,7 +209,13 @@ void pm_config_load(PmConfig *cfg, const gchar *path)
         g_strfreev(keys);
     }
 
+    if (!config_auto_load(cfg, kf, error)) {
+        g_key_file_free(kf);
+        return FALSE;
+    }
+
     g_key_file_free(kf);
+    return TRUE;
 }
 
 void pm_config_free(PmConfig *cfg)
@@ -132,6 +230,8 @@ void pm_config_free(PmConfig *cfg)
     g_free(cfg->cax_dirs);
     g_free(cfg->cache_watch_dir);
     g_free(cfg->cache_cgroup);
+    g_free(cfg->auto_table);
+    g_free(cfg->auto_override);
     g_clear_pointer(&cfg->io_dev_defaults, g_hash_table_destroy);
     memset(cfg, 0, sizeof(*cfg));
 }
@@ -147,9 +247,12 @@ void pm_state_clear(PmState *st)
 {
     g_free(st->cpu_strategy);
     g_strfreev(st->cpu_params);
+    g_free(st->cpu_mode);
     g_free(st->cache_strategy);
     g_strfreev(st->cache_params);
+    g_free(st->cache_mode);
     g_free(st->io_global);
+    g_free(st->io_mode);
     g_clear_pointer(&st->io, g_hash_table_destroy);
     memset(st, 0, sizeof(*st));
 }
@@ -180,6 +283,9 @@ void pm_state_load(PmState *st, const gchar *state_dir)
     st->cpu_params = g_key_file_get_string_list(kf, "cpu", "Params", &len, NULL);
     if (!st->cpu_params)
         st->cpu_params = g_key_file_get_string_list(kf, "cpu", "params", &len, NULL);
+    st->cpu_mode = g_key_file_get_string(kf, "cpu", "Mode", NULL);
+    if (!st->cpu_mode)
+        st->cpu_mode = g_key_file_get_string(kf, "cpu", "mode", NULL);
 
     st->cache_strategy = g_key_file_get_string(kf, "cache", "Strategy", NULL);
     if (!st->cache_strategy)
@@ -187,6 +293,9 @@ void pm_state_load(PmState *st, const gchar *state_dir)
     st->cache_params = g_key_file_get_string_list(kf, "cache", "Params", &len, NULL);
     if (!st->cache_params)
         st->cache_params = g_key_file_get_string_list(kf, "cache", "params", &len, NULL);
+    st->cache_mode = g_key_file_get_string(kf, "cache", "Mode", NULL);
+    if (!st->cache_mode)
+        st->cache_mode = g_key_file_get_string(kf, "cache", "mode", NULL);
 
     keys = g_key_file_get_keys(kf, "io", &len, NULL);
     if (keys) {
@@ -197,6 +306,13 @@ void pm_state_load(PmState *st, const gchar *state_dir)
                 /* [io] Global = running iox loader */
                 g_free(st->io_global);
                 st->io_global = v ? v : g_strdup("");
+                continue;
+            }
+            if (g_strcmp0(keys[i], "Mode") == 0 ||
+                g_strcmp0(keys[i], "mode") == 0) {
+                /* [io] Mode = the Io domain's mode, not a device */
+                g_free(st->io_mode);
+                st->io_mode = v ? v : g_strdup("");
                 continue;
             }
             if (v && *v)
@@ -210,9 +326,21 @@ void pm_state_load(PmState *st, const gchar *state_dir)
     g_free(path);
 }
 
+/* a domain's "Mode=" line is written only for a real value: a NULL mode
+ * means "this daemon does not manage the domain's mode right now" */
+static void state_set_mode(GKeyFile *kf, const gchar *group, const gchar *mode)
+{
+    if (mode && (g_strcmp0(mode, "auto") == 0 ||
+                 g_strcmp0(mode, "manual") == 0))
+        g_key_file_set_string(kf, group, "Mode", mode);
+}
+
 gchar *pm_state_dump(const gchar *cpu_strategy, gchar **cpu_params,
+                     const gchar *cpu_mode,
                      const gchar *cache_strategy, gchar **cache_params,
-                     const gchar *io_global, GHashTable *io)
+                     const gchar *cache_mode,
+                     const gchar *io_global, GHashTable *io,
+                     const gchar *io_mode)
 {
     GKeyFile *kf = g_key_file_new();
     GList *keys, *l;
@@ -231,6 +359,7 @@ gchar *pm_state_dump(const gchar *cpu_strategy, gchar **cpu_params,
         g_key_file_set_string_list(kf, "cpu", "Params",
                                    (const gchar *const *)cpu_params,
                                    g_strv_length(cpu_params));
+    state_set_mode(kf, "cpu", cpu_mode);
 
     if (cache_strategy && *cache_strategy) {
         g_key_file_set_string(kf, "cache", "Strategy", cache_strategy);
@@ -241,9 +370,11 @@ gchar *pm_state_dump(const gchar *cpu_strategy, gchar **cpu_params,
     } else {
         g_key_file_set_string(kf, "cache", "Strategy", "");
     }
+    state_set_mode(kf, "cache", cache_mode);
 
     if (io_global && *io_global)
         g_key_file_set_string(kf, "io", "Global", io_global);
+    state_set_mode(kf, "io", io_mode);
     if (io) {
         /* sort the device keys: GHashTable iteration order is not
          * stable, and equal state must always dump to equal text */
@@ -284,12 +415,14 @@ gboolean pm_state_save_text(const gchar *state_dir, const gchar *text,
 }
 
 gboolean pm_state_save(const gchar *state_dir, const gchar *cpu_strategy,
-                       gchar **cpu_params, const gchar *cache_strategy,
-                       gchar **cache_params, const gchar *io_global,
-                       GHashTable *io, GError **error)
+                       gchar **cpu_params, const gchar *cpu_mode,
+                       const gchar *cache_strategy, gchar **cache_params,
+                       const gchar *cache_mode, const gchar *io_global,
+                       GHashTable *io, const gchar *io_mode, GError **error)
 {
-    gchar *text = pm_state_dump(cpu_strategy, cpu_params, cache_strategy,
-                                cache_params, io_global, io);
+    gchar *text = pm_state_dump(cpu_strategy, cpu_params, cpu_mode,
+                                cache_strategy, cache_params, cache_mode,
+                                io_global, io, io_mode);
     gboolean ok = pm_state_save_text(state_dir, text, error);
 
     g_free(text);
@@ -906,6 +1039,359 @@ GPtrArray *pm_strategy_groups(const PmCatalog *c, const GPtrArray *strategies)
     }
     g_hash_table_destroy(seen);
     return out;
+}
+
+/* ---------------- scene→policy mapping table ---------------- */
+
+#define SCENE_GROUP_PREFIX "Scene."
+
+/* the ids a scene group uses: "none" is always available for every
+ * domain, whether or not the daemon lists it */
+static gboolean scene_id_allowed(const GPtrArray *ids, const gchar *id)
+{
+    guint i;
+
+    if (g_strcmp0(id, "none") == 0)
+        return TRUE;
+    for (i = 0; ids && i < ids->len; i++)
+        if (g_strcmp0(g_ptr_array_index(ids, i), id) == 0)
+            return TRUE;
+    return FALSE;
+}
+
+PmSceneAllowed *pm_scene_allowed_new(const PmConfig *cfg,
+                                     const PmCatalog *catalog)
+{
+    PmSceneAllowed *a = g_new0(PmSceneAllowed, 1);
+    const GPtrArray *dev;
+    guint i;
+
+    /* the same directory scans the domain strategy lists come from */
+    a->cpu = pm_scan_prefix_exes(cfg->sched_dirs, "scx_");
+    a->cache = pm_scan_prefix_exes(cfg->cax_dirs, "cax_");
+    a->io = pm_scan_prefix_exes(cfg->iox_dirs, "iox_");
+
+    /* per-device elevators are the Device.* entries of the catalog; "none"
+     * stays available even on a catalog that does not register it */
+    a->elevators = g_ptr_array_new_with_free_func(g_free);
+    dev = catalog ? catalog->sections[PM_SECTION_DEVICE] : NULL;
+    for (i = 0; dev && i < dev->len; i++) {
+        const PmStrategyInfo *si = g_ptr_array_index(dev, i);
+
+        g_ptr_array_add(a->elevators, g_strdup(si->id));
+    }
+    if (!scene_id_allowed(a->elevators, "none"))
+        g_ptr_array_add(a->elevators, g_strdup("none"));
+    return a;
+}
+
+void pm_scene_allowed_free(PmSceneAllowed *a)
+{
+    if (!a)
+        return;
+    g_ptr_array_free(a->cpu, TRUE);
+    g_ptr_array_free(a->cache, TRUE);
+    g_ptr_array_free(a->io, TRUE);
+    g_ptr_array_free(a->elevators, TRUE);
+    g_free(a);
+}
+
+static void scene_policy_free(gpointer data)
+{
+    PmScenePolicy *p = data;
+
+    if (!p)
+        return;
+    g_free(p->id);
+    g_free(p->cpu.id);
+    g_strfreev(p->cpu.params);
+    g_free(p->cache.id);
+    g_strfreev(p->cache.params);
+    g_free(p->io.id);
+    g_strfreev(p->io.params);
+    g_clear_pointer(&p->dev_elevators, g_hash_table_destroy);
+    g_free(p);
+}
+
+/* one "<id>=<strategy or none>" line plus its optional argv line */
+static gboolean scene_target_parse(GKeyFile *kf, const gchar *group,
+                                   const gchar *key, const gchar *params_key,
+                                   const GPtrArray *allowed,
+                                   PmSceneTarget *out, GError **error)
+{
+    gchar *id, *ps;
+    gchar **argv = NULL;
+    gint argc = 0;
+
+    if (!g_key_file_has_key(kf, group, key, NULL)) {
+        g_set_error(error, PM_ERROR, PM_ERR_FAILED,
+                    "[%s] %s: missing; every scene names all three domains "
+                    "(write 'none' for a domain it does not use)", group, key);
+        return FALSE;
+    }
+    id = g_key_file_get_string(kf, group, key, NULL);
+    if (!id || !*id) {
+        g_free(id);
+        g_set_error(error, PM_ERROR, PM_ERR_FAILED,
+                    "[%s] %s: empty value; write a strategy id or 'none'",
+                    group, key);
+        return FALSE;
+    }
+    if (!scene_id_allowed(allowed, id)) {
+        g_set_error(error, PM_ERROR, PM_ERR_FAILED,
+                    "[%s] %s: '%s' is not a strategy the daemon can run "
+                    "(neither 'none' nor a policy the configured strategy "
+                    "directory holds)", group, key, id);
+        g_free(id);
+        return FALSE;
+    }
+
+    ps = g_key_file_get_string(kf, group, params_key, NULL);
+    if (ps && *ps) {
+        GError *e = NULL;
+
+        if (!g_shell_parse_argv(ps, &argc, &argv, &e)) {
+            g_set_error(error, PM_ERROR, PM_ERR_FAILED,
+                        "[%s] %s: cannot be split into arguments: %s",
+                        group, params_key, e->message);
+            g_free(ps);
+            g_free(id);
+            g_error_free(e);
+            return FALSE;
+        }
+        if (argc == 0) {
+            g_strfreev(argv);
+            argv = NULL;
+        }
+    }
+    g_free(ps);
+
+    if (argv && g_strcmp0(id, "none") == 0) {
+        /* the daemon rejects parameters for "none" on every loader
+         * domain, so a table that carries them can never be applied */
+        g_set_error(error, PM_ERROR, PM_ERR_FAILED,
+                    "[%s] %s: strategy 'none' takes no arguments", group,
+                    params_key);
+        g_strfreev(argv);
+        g_free(id);
+        return FALSE;
+    }
+
+    out->id = id;
+    out->params = argv;
+    return TRUE;
+}
+
+static PmScenePolicy *scene_policy_parse(GKeyFile *kf, const gchar *group,
+                                         const PmSceneAllowed *allowed,
+                                         GError **error)
+{
+    static const gchar *const documented[] = { "Cpu", "CpuParams", "Cache",
+                                               "CacheParams", "Io", "IoParams",
+                                               NULL };
+    PmScenePolicy *p = g_new0(PmScenePolicy, 1);
+    gchar **keys;
+    gsize len = 0, i;
+    guint k;
+
+    p->id = g_strdup(group + strlen(SCENE_GROUP_PREFIX));
+    p->dev_elevators = g_hash_table_new_full(g_str_hash, g_str_equal,
+                                             g_free, g_free);
+
+    if (!scene_target_parse(kf, group, "Cpu", "CpuParams", allowed->cpu,
+                            &p->cpu, error) ||
+        !scene_target_parse(kf, group, "Cache", "CacheParams", allowed->cache,
+                            &p->cache, error) ||
+        !scene_target_parse(kf, group, "Io", "IoParams", allowed->io,
+                            &p->io, error)) {
+        scene_policy_free(p);
+        return NULL;
+    }
+
+    /* unknown keys are almost always typos that would silently change what
+     * the scene does, so the group is closed: only the documented keys and
+     * the open IoDevice.* set are accepted */
+    keys = g_key_file_get_keys(kf, group, &len, NULL);
+    for (i = 0; keys && i < len; i++) {
+        gboolean known = FALSE;
+
+        for (k = 0; documented[k]; k++)
+            if (g_strcmp0(keys[i], documented[k]) == 0)
+                known = TRUE;
+        if (known)
+            continue;
+        if (g_str_has_prefix(keys[i], "IoDevice.")) {
+            const gchar *dev = keys[i] + strlen("IoDevice.");
+            gchar *ev = g_key_file_get_string(kf, group, keys[i], NULL);
+
+            if (!pm_dev_name_valid(dev)) {
+                g_set_error(error, PM_ERROR, PM_ERR_FAILED,
+                            "[%s] %s: '%s' is not a block device name", group,
+                            keys[i], dev);
+                g_free(ev);
+                goto fail;
+            }
+            if (!ev || !scene_id_allowed(allowed->elevators, ev)) {
+                g_set_error(error, PM_ERROR, PM_ERR_FAILED,
+                            "[%s] %s: '%s' is not an elevator the catalog "
+                            "registers under Device.*", group, keys[i],
+                            ev ? ev : "");
+                g_free(ev);
+                goto fail;
+            }
+            g_hash_table_insert(p->dev_elevators, g_strdup(dev), ev);
+            continue;
+        }
+        g_set_error(error, PM_ERROR, PM_ERR_FAILED,
+                    "[%s] %s: unknown key (the group takes Cpu, CpuParams, "
+                    "Cache, CacheParams, Io, IoParams and IoDevice.<dev>)",
+                    group, keys[i]);
+        goto fail;
+    }
+    g_strfreev(keys);
+    return p;
+
+fail:
+    g_strfreev(keys);
+    scene_policy_free(p);
+    return NULL;
+}
+
+/* read one mapping file; *absent is set when the file does not exist, which
+ * is an error for the table and "not in effect" for the admin override */
+static GKeyFile *scene_file_open(const gchar *path, const gchar *key,
+                                 gboolean *absent, GError **error)
+{
+    GKeyFile *kf = g_key_file_new();
+    GError *e = NULL;
+
+    *absent = FALSE;
+    if (!g_file_test(path, G_FILE_TEST_EXISTS)) {
+        g_key_file_free(kf);
+        *absent = TRUE;
+        return NULL;
+    }
+    if (!g_key_file_load_from_file(kf, path, G_KEY_FILE_NONE, &e)) {
+        g_set_error(error, PM_ERROR, PM_ERR_FAILED,
+                    "[Auto] %s: cannot parse %s: %s", key, path, e->message);
+        g_key_file_free(kf);
+        g_error_free(e);
+        return NULL;
+    }
+    return kf;
+}
+
+/* merge one file into the table; an id the table already holds replaces
+ * the entry as a whole (its IoDevice.* lines go with it) */
+static gboolean scene_file_merge(GKeyFile *kf, const gchar *key,
+                                 PmSceneTable *t,
+                                 const PmSceneAllowed *allowed, GError **error)
+{
+    gchar **groups = g_key_file_get_groups(kf, NULL);
+    guint i;
+
+    for (i = 0; groups && groups[i]; i++) {
+        const gchar *group = groups[i];
+        PmScenePolicy *p, *old;
+        guint pos;
+
+        if (!g_str_has_prefix(group, SCENE_GROUP_PREFIX) ||
+            !group[strlen(SCENE_GROUP_PREFIX)]) {
+            g_set_error(error, PM_ERROR, PM_ERR_FAILED,
+                        "[Auto] %s: [%s] is not a scene group (the table "
+                        "holds [Scene.<scene id>] groups only)", key, group);
+            g_strfreev(groups);
+            return FALSE;
+        }
+        p = scene_policy_parse(kf, group, allowed, error);
+        if (!p) {
+            g_strfreev(groups);
+            return FALSE;
+        }
+        old = g_hash_table_lookup(t->index, p->id);
+        if (!old) {
+            g_ptr_array_add(t->scenes, p);
+        } else {
+            pos = 0;
+            while (pos < t->scenes->len &&
+                   g_ptr_array_index(t->scenes, pos) != old)
+                pos++;
+            g_ptr_array_remove_index(t->scenes, pos);   /* frees old */
+            g_ptr_array_insert(t->scenes, pos, p);
+        }
+        g_hash_table_insert(t->index, p->id, p);
+    }
+    g_strfreev(groups);
+    return TRUE;
+}
+
+PmSceneTable *pm_scene_table_load(const gchar *table, const gchar *override,
+                                  const PmSceneAllowed *allowed,
+                                  GError **error)
+{
+    PmSceneTable *t = g_new0(PmSceneTable, 1);
+    GKeyFile *kf;
+    gboolean absent;
+
+    t->scenes = g_ptr_array_new_with_free_func(scene_policy_free);
+    t->index = g_hash_table_new(g_str_hash, g_str_equal);
+
+    kf = scene_file_open(table, "Table", &absent, error);
+    if (!kf) {
+        if (absent)
+            g_set_error(error, PM_ERROR, PM_ERR_FAILED,
+                        "[Auto] Table: no such file: %s", table);
+        goto fail;
+    }
+    if (!scene_file_merge(kf, "Table", t, allowed, error)) {
+        g_key_file_free(kf);
+        goto fail;
+    }
+    g_key_file_free(kf);
+
+    if (override && *override) {
+        kf = scene_file_open(override, "Override", &absent, error);
+        if (!kf && !absent)
+            goto fail;      /* unreadable override: an admin error */
+        if (kf) {           /* absent override: simply not in effect */
+            if (!scene_file_merge(kf, "Override", t, allowed, error)) {
+                g_key_file_free(kf);
+                goto fail;
+            }
+            g_key_file_free(kf);
+        }
+    }
+
+    /* "desktop" carries the mapping of "no dominant scene", an unknown
+     * scene id, a wident that is not on the bus and a scene that failed to
+     * apply; a table without it leaves the daemon nothing to fall back to */
+    if (!g_hash_table_contains(t->index, "desktop")) {
+        g_set_error(error, PM_ERROR, PM_ERR_FAILED,
+                    "[Scene.desktop]: the table has no desktop entry; every "
+                    "unknown, missing or failed scene falls back to it");
+        goto fail;
+    }
+    return t;
+
+fail:
+    pm_scene_table_free(t);
+    return NULL;
+}
+
+void pm_scene_table_free(PmSceneTable *t)
+{
+    if (!t)
+        return;
+    g_clear_pointer(&t->index, g_hash_table_destroy);
+    g_clear_pointer(&t->scenes, g_ptr_array_unref);
+    g_free(t);
+}
+
+const PmScenePolicy *pm_scene_lookup(const PmSceneTable *t, const gchar *scene)
+{
+    if (!t || !scene)
+        return NULL;
+    return g_hash_table_lookup(t->index, scene);
 }
 
 /* read the process start time (field 22 of /proc/<pid>/stat) */

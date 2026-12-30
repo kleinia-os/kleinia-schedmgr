@@ -164,9 +164,10 @@ static gchar **get_prop_as(const gchar *path, const gchar *iface,
 
 /* The daemon returns every user-visible string as an untranslated English
  * msgid of the "kleinia-schedmgrd" gettext domain; this client translates
- * them in its own locale.  KLEINIA_SCHEDMGRD_LOCALEDIR overrides the
- * compiled-in locale directory, which development trees and tests use to
- * reach the catalog compiled into daemon/locale. */
+ * them in its own locale.  The client's own strings are msgids of the same
+ * catalog and domain, so t() serves both.  KLEINIA_SCHEDMGRD_LOCALEDIR
+ * overrides the compiled-in locale directory, which development trees and
+ * tests use to reach the catalog compiled into daemon/locale. */
 static const gchar *t(const gchar *msgid)
 {
     if (!msgid || !*msgid)
@@ -274,16 +275,46 @@ static gchar *device_obj_path(const gchar *dev)
 
 /* ---------------- commands ---------------- */
 
+/* Sched1.Mode of a domain paired with the root Scene.  The daemon reports
+ * "auto" only while the scene table drives the domain, which it does not
+ * while [Auto] Enable is off: every domain then reports "manual" whatever
+ * the stored state says.  Scene is the dominant scene wident last reported
+ * and is empty when there is none or wident is not running; the daemon
+ * still applies the desktop entry of the table in that case. */
+static gchar *domain_mode_text(const gchar *path, const gchar *scene)
+{
+    gchar *mode = get_prop_s(path, PM_IFACE_POLICY, "Mode");
+    gchar *text;
+
+    if (g_strcmp0(mode, "auto") != 0)
+        text = g_strdup(_("manual"));
+    else if (scene && *scene)
+        text = g_strdup_printf(_("auto · scene: %s"), scene);
+    else
+        text = g_strdup(_("auto · scene: none"));
+    g_free(mode);
+    return text;
+}
+
 static void cmd_status(void)
 {
     guint version = get_prop_u(PM_ROOT_PATH, PM_IFACE_MANAGER, "Version");
     gchar *backend = get_prop_s(PM_ROOT_PATH, PM_IFACE_MANAGER, "Backend");
     gchar *kernel = get_prop_s(PM_ROOT_PATH, PM_IFACE_MANAGER, "KernelRelease");
+    gboolean auto_enabled = get_prop_b(PM_ROOT_PATH, PM_IFACE_MANAGER,
+                                      "AutoEnabled");
+    gchar *scene = get_prop_s(PM_ROOT_PATH, PM_IFACE_MANAGER, "Scene");
     gint i;
 
     printf("schedmgrd: %s (version %u)\n", PM_BUS_NAME, version);
     printf("  Backend:       %s\n", backend);
     printf("  Kernel:        %s\n", kernel);
+    if (!auto_enabled) {
+        const gchar *off =
+            _("disabled in the configuration ([Auto] Enable=false)");
+
+        printf("  Auto mode:     %s\n", off);
+    }
 
     for (i = 0; domains[i].cmd; i++) {
         gchar *path = domain_obj_path(domains[i].cmd);
@@ -299,6 +330,12 @@ static void cmd_status(void)
         gint64 changed = 0;
 
         printf("\nDomain: %s (%s)\n", domains[i].display, path);
+        {
+            gchar *mode = domain_mode_text(path, scene);
+
+            printf("  Mode:          %s\n", mode);
+            g_free(mode);
+        }
         printf("  Description:   %s\n", t(desc));
         if (cur && *cur) {
             gchar *label = strategy_label(strat, cur);
@@ -375,6 +412,7 @@ static void cmd_status(void)
     }
     g_free(backend);
     g_free(kernel);
+    g_free(scene);
 }
 
 static void cmd_list_path(const gchar *path, const gchar *label)
@@ -718,13 +756,16 @@ int main(int argc, char **argv)
     gint first = 1;
     GError *e = NULL;
 
-    /* translate the daemon's msgids in this process's locale */
+    /* translate the daemon's msgids and this client's own in this
+     * process's locale; both live in PM_GETTEXT_DOMAIN, which t() names
+     * explicitly and _() reaches through the default domain set here */
     setlocale(LC_ALL, "");
     {
         const gchar *dir = g_getenv("KLEINIA_SCHEDMGRD_LOCALEDIR");
 
         bindtextdomain(PM_GETTEXT_DOMAIN,
                        (dir && *dir) ? dir : PM_LOCALE_DIR);
+        textdomain(PM_GETTEXT_DOMAIN);
     }
 
     while (first < argc && argv[first][0] == '-') {

@@ -53,11 +53,11 @@ msgstr ""
 msgid "Bulk scans do not push the data you use out of the way. The scanning threads have to be registered first."
 msgstr ""
 
-#: schedmgr-core.c:1130
+#: schedmgr-core.c:1616
 msgid "CPU"
 msgstr ""
 
-#: dbus-server.c:447
+#: dbus-server.c:542
 msgid "CPU scheduler"
 msgstr ""
 
@@ -93,7 +93,7 @@ msgstr ""
 msgid "Desktop"
 msgstr ""
 
-#: schedmgr-core.c:1132
+#: schedmgr-core.c:1618
 msgid "Disk"
 msgstr ""
 
@@ -189,7 +189,7 @@ msgstr ""
 msgid "High throughput"
 msgstr ""
 
-#: dbus-server.c:459
+#: dbus-server.c:554
 msgid "IO policy"
 msgstr ""
 
@@ -277,11 +277,11 @@ msgstr ""
 msgid "Nothing is reordered, so the cost is the lowest."
 msgstr ""
 
-#: schedmgr-core.c:1131
+#: schedmgr-core.c:1617
 msgid "Page Cache"
 msgstr ""
 
-#: dbus-server.c:453
+#: dbus-server.c:548
 msgid "Page cache policy"
 msgstr ""
 
@@ -381,7 +381,7 @@ msgstr ""
 msgid "Stay on the same core"
 msgstr ""
 
-#: dbus-server.c:342 backend-system.c:294
+#: dbus-server.c:360 backend-system.c:294
 msgid "Strategy '%s' failed: %s"
 msgstr ""
 
@@ -461,12 +461,24 @@ msgstr ""
 msgid "agent-aware sched_ext scheduler (acb build)"
 msgstr ""
 
+#: schedmgr.c:292
+msgid "auto · scene: %s"
+msgstr ""
+
+#: schedmgr.c:294
+msgid "auto · scene: none"
+msgstr ""
+
 #: backend-system.c:1710
 msgid "cannot read scheduler file"
 msgstr ""
 
 #: strategies.ini:116
 msgid "central-pool sched_ext scheduler"
+msgstr ""
+
+#: schedmgr.c:314
+msgid "disabled in the configuration ([Auto] Enable=false)"
 msgstr ""
 
 #: strategies.ini:119
@@ -477,12 +489,16 @@ msgstr ""
 msgid "hot-core (big-core) scheduler"
 msgstr ""
 
-#: backend-system.c:1933
+#: backend-system.c:1950
 msgid "kernel lacks iosched_ext (scx_io elevator)"
 msgstr ""
 
 #: strategies.ini:134
 msgid "layered user-defined scheduling policy"
+msgstr ""
+
+#: schedmgr.c:290
+msgid "manual"
 msgstr ""
 
 #: strategies.ini:140
@@ -497,7 +513,7 @@ msgstr ""
 msgid "multiqueue deadline scheduler"
 msgstr ""
 
-#: backend-system.c:1918
+#: backend-system.c:1935
 msgid "no cache policy loaders are installed"
 msgstr ""
 
@@ -517,15 +533,15 @@ msgstr ""
 msgid "sched_ext IO scheduler"
 msgstr ""
 
-#: backend-system.c:1899
+#: backend-system.c:1916
 msgid "sched_ext is not enabled in this kernel"
 msgstr ""
 
-#: dbus-server.c:443
+#: dbus-server.c:538
 msgid "schedmgr policy manager"
 msgstr ""
 
-#: schedmgr-core.c:1163
+#: schedmgr-core.c:1649
 msgid "scx_io scheduler selected but no iox policy is running"
 msgstr ""
 
@@ -537,7 +553,7 @@ msgstr ""
 msgid "simulated block device (hotplug)"
 msgstr ""
 
-#: dbus-server.c:1475
+#: dbus-server.c:1653
 msgid "simulated unavailability"
 msgstr ""
 

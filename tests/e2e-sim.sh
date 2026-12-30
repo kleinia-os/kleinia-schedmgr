@@ -407,6 +407,17 @@ EOF
     check_grep "BlockDevice1.SizeBytes" "uint64 512000000000" \
         "${GDBUS[@]}" --object-path /io/kleinia/SchedMgr/Io/sda \
         --method org.freedesktop.DBus.Properties.Get io.kleinia.BlockDevice1 SizeBytes
+    # automatic mode is off in this configuration: the domains report
+    # Mode=manual and the manager answers AutoEnabled=false
+    check_grep "a domain reports Mode=manual while [Auto] Enable is false" "'manual'" \
+        "${GDBUS[@]}" --object-path /io/kleinia/SchedMgr/Cpu \
+        --method org.freedesktop.DBus.Properties.Get io.kleinia.Sched1 Mode
+    check_grep "Manager1 reports AutoEnabled=false" "false" \
+        "${GDBUS[@]}" --object-path /io/kleinia/SchedMgr \
+        --method org.freedesktop.DBus.Properties.Get io.kleinia.Manager1 AutoEnabled
+    check_grep "Manager1 reports an empty Scene" "''" \
+        "${GDBUS[@]}" --object-path /io/kleinia/SchedMgr \
+        --method org.freedesktop.DBus.Properties.Get io.kleinia.Manager1 Scene
 
     # --- 14. gjs cross-client check against the same daemon ------
     if ! command -v gjs >/dev/null 2>&1; then

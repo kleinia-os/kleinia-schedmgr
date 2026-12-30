@@ -17,6 +17,7 @@
 #include <string.h>
 
 #include "schedmgr-core.h"
+#include "scene-auto.h"
 
 static volatile sig_atomic_t stop_flag;
 
@@ -61,6 +62,7 @@ static gboolean stop_check_cb(gpointer ud)
 int main(int argc, char **argv)
 {
     PmApp app;
+    PmAuto *auto_mod = NULL;
     const gchar *config = NULL, *state_dir = NULL, *backend = "system";
     const gchar *strategies = PM_STRATEGIES_PATH;
     const gchar *bus_address = NULL;
@@ -126,8 +128,23 @@ int main(int argc, char **argv)
 
     /* pm_config_load applies the compiled-in defaults and then reads
      * /etc/kleinia/schedmgr.conf (explicitly, because a NULL path
-     * would keep only the compiled-in values) */
-    pm_config_load(&app.cfg, config ? config : "/etc/kleinia/schedmgr.conf");
+     * would keep only the compiled-in values); an unusable [Auto] value is
+     * fatal and names the section and the key */
+    {
+        GError *e = NULL;
+
+        if (!pm_config_load(&app.cfg,
+                            config ? config : "/etc/kleinia/schedmgr.conf",
+                            &e)) {
+            fprintf(stderr, "schedmgrd: %s\n",
+                    e ? e->message : "cannot load the configuration");
+            g_clear_error(&e);
+            pm_config_free(&app.cfg);
+            g_free(app.kernel_release);
+            g_main_loop_unref(app.loop);
+            return 1;
+        }
+    }
     /* the catalog is a hard startup input: a missing or broken file would
      * silently degrade every client's strategy list, so it aborts instead */
     {
@@ -139,6 +156,28 @@ int main(int argc, char **argv)
                     e ? e->message : "cannot load the strategy catalog");
             g_clear_error(&e);
             pm_config_free(&app.cfg);
+            g_free(app.kernel_release);
+            g_main_loop_unref(app.loop);
+            return 1;
+        }
+    }
+    /* the scene mapping table is read only when automatic mode is on: a
+     * table that is missing or names a policy the daemon cannot run would
+     * make every automatic switch fail, so it aborts the startup instead */
+    if (app.cfg.auto_enabled) {
+        GError *e = NULL;
+        PmSceneAllowed *allowed = pm_scene_allowed_new(&app.cfg, app.catalog);
+
+        app.scene_table = pm_scene_table_load(app.cfg.auto_table,
+                                             app.cfg.auto_override, allowed,
+                                             &e);
+        pm_scene_allowed_free(allowed);
+        if (!app.scene_table) {
+            fprintf(stderr, "schedmgrd: %s\n",
+                    e ? e->message : "cannot load the scene policy table");
+            g_clear_error(&e);
+            pm_config_free(&app.cfg);
+            pm_catalog_free(app.catalog);
             g_free(app.kernel_release);
             g_main_loop_unref(app.loop);
             return 1;
@@ -161,6 +200,13 @@ int main(int argc, char **argv)
     pm_dbus_setup(&app);
     app.backend->startup(&app);
 
+    /* the scene-driven decision module owns the automatic mode: it is
+     * installed only when [Auto] Enable is true, and it starts from an idle
+     * callback so the whole object tree exists when it evaluates the desktop
+     * scene for the first time */
+    if (app.cfg.auto_enabled)
+        auto_mod = pm_auto_start(&app);
+
     g_print("schedmgrd: starting (backend=%s, bus=%s)\n", backend,
             app.direct_mode ? app.bus_address :
             (app.session_bus ? "session" : "system"));
@@ -176,6 +222,10 @@ int main(int argc, char **argv)
     g_print("schedmgrd: shutting down\n");
     if (app.backend->shutdown)
         app.backend->shutdown(&app);
+    /* the module goes away after the backend settled (its completion
+     * callbacks still reach the module) and before the D-Bus layer aborts the
+     * in-flight operations */
+    pm_auto_stop(auto_mod);
     /* pm_dbus_teardown answers in-flight invocations, unregisters and
      * frees the whole object tree while the connections are alive,
      * then releases the connections */
@@ -189,6 +239,8 @@ int main(int argc, char **argv)
     g_free(app.kernel_release);
     g_free(app.bus_address);
     g_free(app.state_cache);
+    g_free(app.scene);
+    pm_scene_table_free(app.scene_table);
     g_main_loop_unref(app.loop);
     return app.exit_code;
 }

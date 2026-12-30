@@ -1880,11 +1880,28 @@ static void sys_global_io_settled(PmApp *app, PmObj *o, gboolean ok,
     sys_restore_devices(app, ud);
 }
 
+/* [Auto] Mode of one domain from state.ini: an absent record leaves the
+ * default pm_obj_new() installed (automatic while [Auto] Enable is on), and
+ * a cold-start restore never pins a domain — it replays what the daemon
+ * last confirmed, it does not take a manual decision. */
+static void sys_restore_mode(PmObj *o, const gchar *record)
+{
+    if (!o || !record || !*record)
+        return;
+    if (g_strcmp0(record, "auto") == 0)
+        o->auto_on = TRUE;
+    else if (g_strcmp0(record, "manual") == 0)
+        o->auto_on = FALSE;
+    else
+        g_warning("schedmgrd: state.ini holds an unknown Mode '%s' for %s, "
+                  "keeping the default", record, o->name);
+}
+
 static void sys_startup(PmApp *app)
 {
     PmState st;
     gchar *state;
-    gboolean had_state;
+    gboolean had_state, auto_cpu, auto_cache, auto_io;
     guint i;
 
     /* CPU */
@@ -1945,6 +1962,19 @@ static void sys_startup(PmApp *app)
     /* cold start (best effort; failures are logged, not fatal) */
     pm_state_load(&st, app->cfg.state_dir);
     had_state = st.existed;
+    /* the modes are restored before anything is applied, so a domain that
+     * is manual never looks automatic to a later evaluation */
+    sys_restore_mode(app->cpu, st.cpu_mode);
+    sys_restore_mode(app->cache, st.cache_mode);
+    sys_restore_mode(app->io, st.io_mode);
+    /* [Auto] Enable with a domain stored as automatic: the decision module
+     * owns that domain's state from startup and evaluates the desktop scene
+     * right away, so replaying the recorded strategy would only keep a loader
+     * alive until it is replaced.  A domain stored as manual replays what the
+     * daemon last confirmed, exactly as before. */
+    auto_cpu = app->cfg.auto_enabled && app->cpu->auto_on;
+    auto_cache = app->cfg.auto_enabled && app->cache->auto_on;
+    auto_io = app->cfg.auto_enabled && app->io->auto_on;
     state = sys_sched_ext_state();
     if (state && g_strcmp0(state, "enabled") == 0) {
         if (st.cpu_strategy && *st.cpu_strategy &&
@@ -1966,13 +1996,14 @@ static void sys_startup(PmApp *app)
             g_free(app->cpu->current);
             app->cpu->current = g_strdup("unknown");
         }
-    } else if (had_state && st.cpu_strategy && *st.cpu_strategy &&
+    } else if (!auto_cpu && had_state && st.cpu_strategy && *st.cpu_strategy &&
                g_strcmp0(st.cpu_strategy, "none") != 0 &&
                sys_backend_strategy_known(app, app->cpu, st.cpu_strategy)) {
         /* state file says a scheduler should be running — re-apply it */
         pm_backend_apply_async(app->cpu, st.cpu_strategy,
                                g_strdupv(st.cpu_params), NULL);
-    } else if (!had_state && app->cfg.cpu_default && *app->cfg.cpu_default &&
+    } else if (!auto_cpu && !had_state && app->cfg.cpu_default &&
+               *app->cfg.cpu_default &&
                g_strcmp0(app->cfg.cpu_default, "none") != 0) {
         pm_backend_apply_async(app->cpu, app->cfg.cpu_default, NULL, NULL);
     }
@@ -1981,7 +2012,7 @@ static void sys_startup(PmApp *app)
     /* cache before the global iox policy: the per-device pass below
      * restores iox_* device entries through the combined device apply,
      * which needs the global IO policy in its final state first */
-    if (app->cache->available) {
+    if (app->cache->available && !auto_cache) {
         if (had_state)
             sys_restore_loader(app, app->cache, st.cache_strategy,
                                st.cache_params, NULL, NULL);
@@ -1992,7 +2023,7 @@ static void sys_startup(PmApp *app)
                                    NULL, NULL);
     }
 
-    if (had_state) {
+    if (had_state && !auto_io) {
         /* devices: replay the activation names recorded in state.ini.
          * wants is consumed by sys_restore_devices — directly when the
          * global iox policy has nothing to restore or adopts a running
@@ -2012,7 +2043,7 @@ static void sys_startup(PmApp *app)
                                sys_global_io_settled, wants);
         else
             sys_restore_devices(app, wants);
-    } else {
+    } else if (!had_state && !auto_io) {
         /* device defaults when starting from a clean slate */
         for (i = 0; i < app->devices->len; i++) {
             PmObj *d = g_ptr_array_index(app->devices, i);
